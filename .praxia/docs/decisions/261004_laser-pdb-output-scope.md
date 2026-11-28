@@ -9,8 +9,8 @@ backlog_ids: ''
 ---
 # LASEr PDB output: the spec understates upstream's output pipeline
 
-**Status: decided 2026-11-23. Option C, with the writer living in proxide** (see "Decision" at the end).
-Nothing has been built yet.
+**Status: decided 2026-11-23. Option C, done by extending proxide's `write_pdb` (proxide 0.3.0) and adding an aminx sink (aminx#307).** See "Decision" at the end.
+Option B, the hydrogen parity port, is still open.
 
 ## Where things stand
 
@@ -68,26 +68,39 @@ Related open decisions: `261003_laser-score-tier3-f32-design.md`,
 `261004_sample-dist-pilot-fixtures-and-low-t.md`.
 
 
-## Decision (2026-11-23, user)
+## Decision (2026-11-23, user; revised the same day)
 
-**C, with one change: the full-atom PDB writer and its configurability belong in proxide, not aminx.**
+**C, with the PDB writer in proxide. The decision is to extend proxide's existing `write_pdb`, not to port aminx's
+`laser_pdb.py` into proxide.**
 
-- **Writer: proxide debt #3583.** A configurable writer: per-residue or per-atom B-factors and occupancy, input
-  residue identifiers (chain, resnum, icode), optional HETATM ligand atoms, hydrogens, correct atom-name columns, and a
-  loud failure on missing data. proxide's current `write_pdb` (`src/proxide/io/writing.py:87-160`) has none of these:
-  it hard-codes B-factor 0.00, writes no HETATM, no insertion codes, and silently falls back to CA/UNK.
-- **Source to port, not reinvent:** aminx local tag `archive/wt/260929-laser-rotamers-wave`, commit `095a49e0`.
-  Its `src/aminx/io/laser_pdb.py` (314 lines, with ligand HETATM, per-residue B-factors and upstream atom names) and
-  `tests/io/test_laser_pdb.py` move to proxide. Do not merge that commit into aminx.
-- **B-factor: the sampled token's probability per residue**, as upstream LASErMPNN does. The aminx LASEr sample path
-  passes it to the proxide writer. This removes one of A's documented divergences.
-- **aminx side (debt #3565):** once #3583 lands, add a thin call from the LASEr sample path, honouring
-  `output_fasta` / `output_fasta_only`, into the proxide writer. Document the remaining divergences: no backbone N-H,
-  no titratable-H cleanup.
-- **B (the parity port of steps 2-3 plus a new oracle wave) stays a follow-up epic in aminx**, pre-registered
-  separately. It is about hydrogen placement, not writing.
+An earlier draft of this section said to port `src/aminx/io/laser_pdb.py` from commit `095a49e0` (local tag
+`archive/wt/260929-laser-rotamers-wave`) into proxide, and cited proxide `writing.py:87-160` for the writer's
+defects. Those line numbers came from a stale proxide branch (`fix/parameterize-solvent-atoms`). proxide `main` had
+already fixed most of the cited defects. Recon on 2026-11-23 (task `261123_proxide-pdb-writer`) found this, and the
+user re-decided: a ported writer would have been a third PDB writer in proxide.
+
+- **Writer: proxide (debt #3583), extending `write_pdb` on `main`.** It adds insertion codes, a per-atom hetero flag
+  that exists only on the Full layout, so Atom37 and Atom14 output stays byte-identical, and configurable options. It
+  also returns a `WriteReport` and can write an opt-in `.prov.toml` provenance sidecar. The tests from `095a49e0`
+  were ported as acceptance tests; its writer code was not. Spec: proxide
+  `.praxia/docs/specs/261123_pdb-writer-icode-hetero.md`. The work merged in maraxen/proxide#103 and shipped in
+  proxide 0.3.0 (tag `v0.3.0`).
+- **B-factor: the sampled token's probability per residue**, as upstream LASErMPNN does, repeated on each atom of
+  the residue.
+- **aminx side (debt #3565): done in aminx#307.** It adds `src/aminx/families/laser_mpnn/pdb_sink.py`, which
+  builds a Full-layout structure from a LASEr sample and writes it through `proxide.write_pdb`. aminx now requires
+  `proxide>=0.3.0`. Spec: `.praxia/docs/specs/261124_laser-pdb-sink.md`. The sink's module docstring lists the
+  remaining divergences from upstream: no backbone amide N-H, no titratable-H cleanup, slot-order atoms, and
+  canonical residue names.
+- **Commit `095a49e0` stays unmerged.** Its tag is kept only as a historical record.
+- **Option B is still a follow-up epic in aminx**, to be pre-registered separately. It covers the parity port of
+  upstream steps 2 and 3 (backbone N-H imputation and titratable-H cleanup) with a new oracle wave. It concerns
+  hydrogen placement, not writing.
 
 ### Where things stand, updated
 
-Commits `2f803547` (non-rotatable hydrogen placement, `families/laser_mpnn/featurize.py:795 build_rotamers`) and
-`54216d92` (the LaserDriver `sample` purpose) are now on main; the "Where things stand" section above predates their merge.
+- Commits `2f803547` (non-rotatable hydrogen placement, `families/laser_mpnn/featurize.py:795 build_rotamers`) and
+  `54216d92` (the LaserDriver `sample` purpose) are on main. The "Where things stand" section above predates their
+  merge.
+- The writer shipped in proxide 0.3.0, and the aminx sink merged in aminx#307 (`22eb9215`). Options A and C are
+  therefore complete. Only B remains open.
