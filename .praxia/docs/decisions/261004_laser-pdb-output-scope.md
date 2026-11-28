@@ -9,7 +9,7 @@ backlog_ids: ''
 ---
 # LASEr PDB output: the spec understates upstream's output pipeline
 
-**Status: decided 2026-11-23. Option C, done by extending proxide's `write_pdb` (proxide 0.3.0) and adding an aminx sink (aminx#307).** See "Decision" at the end.
+**Status: decided 2026-11-23. Option C, done by extending proxide's `write_pdb` (proxide 0.3.0) and adding an aminx sink (aminx#307), specified in `.praxia/docs/specs/261124_laser-pdb-sink.md`.** See "Decision" at the end.
 Option B, the hydrogen parity port, is still open.
 
 ## Where things stand
