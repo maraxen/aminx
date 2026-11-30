@@ -58,16 +58,16 @@ _MOVED = 1e-3
 
 # Golden hashes for EXISTING row kinds, computed on origin/main 86a41a03 with the planner calls in
 # _golden_rows(). A change here re-keys every live campaign's resume. The row hashes are unchanged
-# since 86a41a03; the input hashes were re-pinned for SAMPLING_NUMERICS_EPOCH 3 (#3510, 0.5.5),
-# a deliberate re-key so a resumed campaign never mixes 0.5.4 and 0.5.5 numerics.
+# since 86a41a03; the input hashes were re-pinned for sha256-only checkpoint identity (#3737) and
+# SAMPLING_NUMERICS_EPOCH 4 (#3501, size_unsized_tiles=True on legacy callers).
 _GOLDEN = {
   "sampling": (
     "927736fd2bbbff7d8e0b7084b0b8260ccadc2ead571db99117c49e31af0b1adf",
-    "e37dcca241ff6335b4b5338e3c89ec848fbe65a2ee4bb448d501966c1cb1ae17",
+    "809358461363dc0dfb71295b109e377377a1936ec0886f0585c873f14db64290",
   ),
   "thermompnn": (
     "56de24863539070943ac73a492b394bc267774af99938b1f98cc3aad30ca3c57",
-    "0b3b7065dcde380717f5a97329ff59091429e96f204024c96beb75902021d205",
+    "ea41bc887815b1333d502126c853b04163756b3c14a541a4f1f66c49b1d096df",
   ),
 }
 
@@ -524,3 +524,187 @@ def test_unit_result_carries_logits_for_the_sink(tmp_path: Path) -> None:
   rows = _plan(tmp_path, _unit(tmp_path))
   result = _run(tmp_path, rows)
   assert np.asarray(result["logits"]).shape == (3, 2, _L, 21)
+
+
+# --- side-chain conditioning (fixed_mask, #3534) --------------------------------------------------
+
+
+def test_score_conditionals_golden_stable_when_fixed_mask_unset(tmp_path: Path) -> None:
+  """Unset fixed_mask keeps exact pre-#3534 row hash, unit_spec keys, and gate fields."""
+  (row,) = _plan(tmp_path, _unit(tmp_path))
+  assert row["manifest_row_hash"] == "4a578f74333883baec5bcb68c5eef9c3b396426aea4afb81e9649c8353a68461"
+  assert row["sidechain_conditioning"] is False
+  assert "fixed_mask" not in row["unit_spec"]
+  assert "sidechain_conditioning" not in row["unit_spec"]
+  assert "ligand_mpnn_use_side_chain_context" not in row["unit_spec"]
+
+
+@pytest.mark.parametrize("checkpoint", [_CHECKPOINT, "solublempnn_v_48_020"])
+def test_fixed_mask_on_non_ligand_checkpoint_is_refused(tmp_path: Path, checkpoint: str) -> None:
+  fixed = (1 - _designable()).tolist()
+  with pytest.raises(ValueError, match="no side-chain/ligand channel"):
+    _plan(tmp_path, _unit(tmp_path, checkpoint_id=checkpoint, fixed_mask=fixed))
+
+
+@pytest.mark.parametrize(
+  "bad_mask",
+  [
+    [0] * (_L - 1),
+    [[0, 1]] * (_L // 2),
+    [2] + [0] * (_L - 1),
+    [-1] + [0] * (_L - 1),
+    [0.5] + [0.0] * (_L - 1),
+  ],
+)
+def test_invalid_fixed_mask_is_refused(tmp_path: Path, bad_mask: Any) -> None:
+  with pytest.raises(ValueError, match="fixed_mask"):
+    _plan(
+      tmp_path,
+      _unit(tmp_path, checkpoint_id="ligandmpnn_v_32_020_25", fixed_mask=bad_mask),
+    )
+
+
+def test_execute_refuses_inconsistent_sidechain_payloads(tmp_path: Path) -> None:
+  from aminx.host.campaign_score import execute_score_conditionals_unit  # noqa: PLC0415
+
+  (row,) = _plan(tmp_path, _unit(tmp_path))
+  payload_sc_without_mask = dict(row["unit_spec"], sidechain_conditioning=True)
+  with pytest.raises(ValueError, match="requires fixed_mask"):
+    execute_score_conditionals_unit(payload_sc_without_mask, tmp_path / "p1.zarr")
+
+  payload_wrong_ckpt = dict(row["unit_spec"], fixed_mask=(1 - _designable()).tolist())
+  with pytest.raises(ValueError, match="no side-chain/ligand channel"):
+    execute_score_conditionals_unit(payload_wrong_ckpt, tmp_path / "p2.zarr")
+
+
+def test_fixed_mask_hashes_gate_cell_and_compile_key(tmp_path: Path) -> None:
+  from aminx.host.campaign import _row_cell_key, row_compile_key  # noqa: PLC0415
+
+  masks_path = _write_masks(tmp_path / "m.npy", _masks(2))
+  fixed_a = (1 - _designable()).tolist()
+  fixed_b = list(fixed_a)
+  fixed_b[0] = 1
+  u_off = _unit(tmp_path, label="off", checkpoint_id="ligandmpnn_v_32_020_25", ar_masks_path=masks_path)
+  u_a = _unit(
+    tmp_path, label="off", checkpoint_id="ligandmpnn_v_32_020_25", ar_masks_path=masks_path, fixed_mask=fixed_a,
+  )
+  u_b = _unit(
+    tmp_path, label="off", checkpoint_id="ligandmpnn_v_32_020_25", ar_masks_path=masks_path, fixed_mask=fixed_b,
+  )
+  r_off, r_a, r_b = _plan(tmp_path, u_off, u_a, u_b)
+
+  # Distinct row hashes and unit input hashes across unset / mask A / mask B.
+  assert len({r_off["manifest_row_hash"], r_a["manifest_row_hash"], r_b["manifest_row_hash"]}) == 3
+  h_off = compute_unit_input_hash(r_off["unit_spec"])[0]
+  h_a = compute_unit_input_hash(r_a["unit_spec"])[0]
+  h_b = compute_unit_input_hash(r_b["unit_spec"])[0]
+  assert len({h_off, h_a, h_b}) == 3
+
+  # Gate cell separates sidechain_conditioning on/off.
+  assert r_off["sidechain_conditioning"] is False
+  assert r_a["sidechain_conditioning"] is True
+  assert _row_cell_key(r_off) != _row_cell_key(r_a)
+  assert _row_cell_key(r_a) == _row_cell_key(r_b)
+
+  # Compile key separates SC-on from SC-off, while SC rows with different fixed_mask values share a class.
+  k_off = row_compile_key(r_off)
+  k_a = row_compile_key(r_a)
+  k_b = row_compile_key(r_b)
+  assert k_off is not None and len(k_off) == 7
+  assert k_a == (*k_off, "sidechain")
+  assert k_b == k_a
+
+
+@pytest.mark.knob_differential
+@pytest.mark.requires_weights
+def test_fixed_mask_sidechain_conditioning_differential(tmp_path: Path) -> None:
+  """SC channel is live: fixed_mask moves logits > 1e-3; unset/zero fixed_mask stays unchanged (#3534)."""
+  from aminx.host._sampling_helper import _canonical_structure_ids_for_spec  # noqa: PLC0415
+  from aminx.host.campaign import execute_manifest  # noqa: PLC0415
+
+  ckpt = "ligandmpnn_v_32_020_25"
+  (structure_id,) = _canonical_structure_ids_for_spec(
+    ScoringSpecification(inputs=[_STRUCTURE], checkpoint_id=ckpt, sequences_to_score=[_UBIQUITIN]),
+  )
+  rng = np.random.default_rng(0)
+  lig = tmp_path / "lig.npz"
+  np.savez(
+    lig,
+    **{
+      f"{structure_id}::Y": rng.normal(scale=6.0, size=(_MAX_LENGTH, 8, 3)).astype(np.float32),
+      f"{structure_id}::Y_t": np.full((_MAX_LENGTH, 8), 6, dtype=np.int32),
+      f"{structure_id}::Y_m": np.ones((_MAX_LENGTH, 8), dtype=np.float32),
+    },
+  )
+  masks = _masks(2)
+  masks_path = _write_masks(tmp_path / "m.npy", masks)
+  fixed_peptide = (1 - _designable()).tolist()
+  fixed_zeros = [0] * _L
+
+  u_off = _unit(tmp_path, label="off", checkpoint_id=ckpt, ar_masks_path=masks_path, ligand_context_path=str(lig))
+  u_zero = _unit(
+    tmp_path, label="zero", checkpoint_id=ckpt, ar_masks_path=masks_path, ligand_context_path=str(lig),
+    fixed_mask=fixed_zeros,
+  )
+  u_on = _unit(
+    tmp_path, label="on", checkpoint_id=ckpt, ar_masks_path=masks_path, ligand_context_path=str(lig),
+    fixed_mask=fixed_peptide,
+  )
+  u_on_nolig = _unit(
+    tmp_path, label="on_nolig", checkpoint_id=ckpt, ar_masks_path=masks_path, fixed_mask=fixed_peptide,
+  )
+  rows = _plan(tmp_path, u_off, u_zero, u_on, u_on_nolig)
+  manifest = tmp_path / "manifest.json"
+  write_manifest(manifest, rows, metadata={"campaign_id": "sc"})
+
+  summary = execute_manifest(manifest)
+  assert summary["successful_rows"] == 4
+  assert summary["failed_rows"] == 0
+
+  stores = [read_score_conditionals_store(r["output_h5_path"]) for r in rows]
+  off, zero, on, on_nolig = (s["logits"] for s in stores)
+
+  # Positive control: revealing known side chains moves logits well past 1e-3 (including designable positions).
+  designable = _designable().astype(bool)
+  assert float(np.abs(on - off).max()) > _MOVED
+  assert float(np.abs(on - off)[..., designable, :].max()) > _MOVED
+  assert float(np.abs(on - zero).max()) > _MOVED
+
+  # Negative control 1: SC-on with zero revealed positions matches SC-off within float32 tolerance.
+  assert float(np.abs(zero - off).max()) < _MOVED
+
+  # Negative control 2: without fixed_mask, scores match direct runner.score bit-for-bit.
+  direct_off = score(
+    ScoringSpecification(
+      inputs=[_STRUCTURE],
+      checkpoint_id=ckpt,
+      sequences_to_score=list(u_off.sequences),
+      ar_masks=masks,
+      designable_mask=_designable(),
+      ligand_context_path=str(lig),
+      ligand_conditioning=True,
+      return_logits=True,
+      backbone_noise=0.0,
+      max_length=_MAX_LENGTH,
+    ),
+  )
+  np.testing.assert_array_equal(off, np.asarray(direct_off["logits"])[0][..., :_L, :])
+
+  # Ligand channel remains live simultaneously with side-chain conditioning.
+  assert float(np.abs(on - on_nolig).max()) > _MOVED
+
+  # Store provenance attrs.
+  assert "fixed_mask" not in stores[0]["attrs"]
+  assert "sidechain_conditioning" not in stores[0]["attrs"]
+  assert stores[2]["attrs"]["sidechain_conditioning"] is True
+  assert stores[2]["attrs"]["fixed_mask"] == fixed_peptide
+  assert stores[2]["attrs"]["ligand_context_sha256"] is not None
+
+  # Resume and gate state pass cleanly.
+  again = execute_manifest(manifest)
+  assert again["reused_rows"] == 4
+  assert again["recomputed_rows"] == 0
+  state = _collect_manifest_gate_state(manifest)
+  assert state.completed_rows == 4
+  assert not state.metadata_issues
+  assert not state.runtime_issues
