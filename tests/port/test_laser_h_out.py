@@ -21,14 +21,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 from port.a1_compare import names, open_dump, x64_context
-from port.reference.laser_h_out.algo import OracleAbsentError
+from port.reference.laser_h_out.algo import OracleAbsentError, near_miss
 from port.reference.laser_h_out.algo import load as load_h_out
 
-from aminx.families.laser_mpnn.featurize import (
-  _extend,  # same NeRF extension upstream extend_coordinates uses
-  build_rotamers,
-  featurize,
-)
+from aminx.families.laser_mpnn.featurize import build_rotamers, featurize
 from aminx.families.laser_mpnn.hydrogens_out import cleanup_titratable, impute_backbone_nh
 from aminx.families.laser_mpnn.pdb_sink import build_full_protein
 
@@ -133,21 +129,6 @@ def _kernel(
   nh = impute_backbone_nh(fa, sequence, phi, dtype=dtype)
   post = cleanup_titratable(fa, sequence, batch)
   return np.asarray(nh), np.asarray(post)
-
-
-def _near_miss(fa: np.ndarray, phi: np.ndarray, *, bond: float, plus_180: bool) -> np.ndarray:
-  working = np.dtype(np.float32)
-  coords = np.asarray(fa, dtype=working)
-  angle_phi = np.asarray(phi, dtype=working).reshape(-1, 1)
-  parents = np.stack((coords[:, 2], coords[:, 1], coords[:, 0]), axis=1)
-  length = np.full((coords.shape[0], 1), working.type(bond), dtype=working)
-  angle = np.full(
-    (coords.shape[0], 1),
-    np.deg2rad(np.asarray(working.type(120), dtype=working)),
-    dtype=working,
-  )
-  dihedral = angle_phi + working.type(180) if plus_180 else angle_phi
-  return np.asarray(_extend(parents, length, angle, np.deg2rad(dihedral), working), dtype=working)
 
 
 def _finite_error(got: np.ndarray, ref: np.ndarray) -> float:
@@ -383,13 +364,13 @@ def test_negative_controls_fail_against_the_oracle(oracle: object) -> None:
       for fixture in fixtures:
         prefix = f"{checkpoint}__{fixture}__"
         reference = _require(data, prefix + "nh")
-        guess_bond = _near_miss(
+        guess_bond = near_miss(
           _require(data, prefix + "fa_pre"),
           _require(data, prefix + "phi"),
           bond=1.001,
           plus_180=True,
         )
-        guess_dihedral = _near_miss(
+        guess_dihedral = near_miss(
           _require(data, prefix + "fa_pre"),
           _require(data, prefix + "phi"),
           bond=1.0,

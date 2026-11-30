@@ -1,8 +1,9 @@
 """Graded LASEr backbone-H and titratable-H parity (do not run from the fixer).
 
 Reads the sealed ``laser_h_out/h_out_{f32,f64}.npz`` dumps. Pass requires Tier K
-f32 and f64, Tier P, the writer check, and the synthetic rows, and requires
-every negative control to fail. Tolerances are the pre-registered values in
+f32 and f64, Tier P, the writer check, the synthetic rows, and coverage of the
+pinned checkpoints, fixtures and synthetic rows, and requires every negative
+control to fail. Tolerances are the pre-registered values in
 ``laser_h_out_parity.bth.toml`` and are not revised after measurement.
 
 A missing ``$BTH_RESULTS_PATH`` is fatal.
@@ -15,14 +16,20 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import tomllib
 from dataclasses import replace
 from pathlib import Path
 
+_TESTS = str(Path(__file__).resolve().parents[2] / "tests")
+if _TESTS not in sys.path:
+  sys.path.insert(0, _TESTS)
+
 import numpy as np
+from port.reference.laser_h_out.algo import near_miss
 
 from aminx.families.laser_mpnn.featurize import (
-  _extend,  # same NeRF extension upstream extend_coordinates uses
+  LASER_ALPHABET,
   build_rotamers,
   featurize,
 )
@@ -34,6 +41,25 @@ _K_ATOL = {"f32": 5e-5, "f64": 1e-9}
 _P_ATOL = 1e-4
 _PDB_ATOL = 5e-4
 _CASES = ("cys_2.0", "cys_2.5", "cys_3.0", "cys_self", "cys_many", "his")
+_SYNTHETIC_FIELDS = ("fa_pre", "fa_post", "sequence", "batch_indices")
+_FIXTURE_FIELDS = (
+  "fa_pre",
+  "phi",
+  "sequence",
+  "batch_indices",
+  "nh",
+  "fa_post",
+  "writer_names",
+  "writer_coords",
+  "writer_counts",
+)
+# Same three ids ``dump_laser_oracles.CHECKPOINTS`` writes into the npz.
+_PINNED_CHECKPOINTS = (
+  "nothing_heldout",
+  "noise_ligandmpnn_split",
+  "soluble_65000",
+)
+_HIS = LASER_ALPHABET.index("H")
 _N_CONTROLS = 3
 
 logger = logging.getLogger("laser_h_out_parity")
@@ -144,22 +170,6 @@ def _kernel(
   nh = impute_backbone_nh(fa, sequence, phi, dtype=dtype)
   post = cleanup_titratable(fa, sequence, batch)
   return np.asarray(nh), np.asarray(post)
-
-
-def _near_miss(fa: np.ndarray, phi: np.ndarray, *, bond: float, plus_180: bool) -> np.ndarray:
-  working = np.dtype(np.float32)
-  coords = np.asarray(fa, dtype=working)
-  angle_phi = np.asarray(phi, dtype=working).reshape(-1, 1)
-  parents = np.stack((coords[:, 2], coords[:, 1], coords[:, 0]), axis=1)
-  length = np.full((coords.shape[0], 1), working.type(bond), dtype=working)
-  angle = np.full(
-    (coords.shape[0], 1),
-    np.deg2rad(np.asarray(working.type(120), dtype=working)),
-    dtype=working,
-  )
-  dihedral = angle_phi + working.type(180) if plus_180 else angle_phi
-  placed = _extend(parents, length, angle, np.deg2rad(dihedral), working)
-  return np.asarray(placed, dtype=working)
 
 
 def _finite_error(got: np.ndarray, ref: np.ndarray) -> float:
@@ -334,6 +344,107 @@ def _synthetic(data: np.lib.npyio.NpzFile) -> bool:
   return ok
 
 
+def _expected_fixtures() -> list[str]:
+  """``fixtures_manifest`` ordered_ids plus ``4jnj-1_prot``, the dump's fixture list."""
+  path = _repo() / "tests" / "fixtures" / "laser" / "fixtures_manifest.toml"
+  ordered = tomllib.loads(path.read_text(encoding="utf-8"))["ordered_ids"]
+  return [str(item) for item in ordered] + ["4jnj-1_prot"]
+
+
+def _has(data: np.lib.npyio.NpzFile, key: str) -> bool:
+  return key in data.files
+
+
+def _coverage_gap(data: np.lib.npyio.NpzFile, fixtures: list[str]) -> str | None:
+  gap: str | None = None
+  if not _has(data, "checkpoint_ids") or not _has(data, "fixture_names"):
+    gap = "missing checkpoint_ids or fixture_names"
+  elif _names(data["checkpoint_ids"]) != list(_PINNED_CHECKPOINTS):
+    gap = f"checkpoint ids {_names(data['checkpoint_ids'])}"
+  elif _names(data["fixture_names"]) != fixtures:
+    gap = f"fixture names {_names(data['fixture_names'])}"
+  elif not _has(data, "synthetic_cases") or tuple(_names(data["synthetic_cases"])) != _CASES:
+    gap = "synthetic case list"
+  if gap is not None:
+    return gap
+  for case in _CASES:
+    for field in _SYNTHETIC_FIELDS:
+      if not _has(data, f"synthetic__{case}__{field}"):
+        return f"missing synthetic row {case} {field}"
+  for checkpoint in _PINNED_CHECKPOINTS:
+    for fixture in fixtures:
+      for field in _FIXTURE_FIELDS:
+        if not _has(data, f"{checkpoint}__{fixture}__{field}"):
+          return f"missing {checkpoint} {fixture} {field}"
+  return None
+
+
+def _coverage_one(data: np.lib.npyio.NpzFile, fixtures: list[str]) -> bool:
+  gap = _coverage_gap(data, fixtures)
+  if gap is not None:
+    logger.info("%s", gap)
+    return False
+  return True
+
+
+def _coverage(f32: np.lib.npyio.NpzFile, f64: np.lib.npyio.NpzFile) -> bool:
+  fixtures = _expected_fixtures()
+  return _coverage_one(f32, fixtures) and _coverage_one(f64, fixtures)
+
+
+def _without_cleanup(fa: np.ndarray) -> np.ndarray:
+  """Aminx pass-through: coordinates that never go through ``cleanup_titratable``."""
+  return np.array(fa, copy=True)
+
+
+def _nan_mask_differs(got: np.ndarray, ref: np.ndarray) -> bool:
+  got, ref = _match_width(np.asarray(got), np.asarray(ref))
+  if got.shape != ref.shape:
+    return True
+  return not np.array_equal(np.isnan(got), np.isnan(ref))
+
+
+def _cleanup_control_failed(data: np.lib.npyio.NpzFile) -> bool:
+  """Uncleaned aminx coordinates disagree with ``fa_post`` on the pinned rows.
+
+  Real histidine rows are rebuilt with ``build_rotamers`` and are not cleaned.
+  The synthetic Cys 2.0 A row is the stored input, passed through the same way.
+  """
+  cys_passed = _without_cleanup(_require(data, "synthetic__cys_2.0__fa_pre"))
+  cys_failed = _nan_mask_differs(cys_passed, _require(data, "synthetic__cys_2.0__fa_post"))
+  saw_his = False
+  every_his = True
+  for checkpoint in _names(data["checkpoint_ids"]):
+    for fixture in _names(data["fixture_names"]):
+      prefix = f"{checkpoint}__{fixture}__"
+      sequence = _require(data, prefix + "sequence").astype(np.int64, copy=False)
+      his = np.flatnonzero(sequence == _HIS)
+      if his.size == 0:
+        continue
+      features = featurize(_fixture_path(fixture), dtype=np.float32)
+      built = build_rotamers(
+        np.asarray(features.backbone_coords),
+        np.asarray(features.chi_angles),
+        np.asarray(features.sequence_indices, dtype=np.int64),
+        np.float32,
+        add_nonrotatable_hydrogens=True,
+      )
+      passed = _without_cleanup(built)
+      post = _require(data, prefix + "fa_post")
+      if passed.shape[0] != post.shape[0] or passed.shape[0] != sequence.shape[0]:
+        logger.info("cleanup control length mismatch at %s", prefix)
+        return False
+      for index in his:
+        saw_his = True
+        row = int(index)
+        if not _nan_mask_differs(passed[row : row + 1], post[row : row + 1]):
+          every_his = False
+          logger.info("cleanup control His row %s of %s matched fa_post", row, prefix)
+  his_failed = saw_his and every_his
+  logger.info("cleanup control cys_2.0=%s his_rows=%s", cys_failed, his_failed)
+  return cys_failed and his_failed
+
+
 def _controls(data: np.lib.npyio.NpzFile) -> int:
   """How many negative controls fail, which is what a pass requires of all of them."""
   worst_bond = 0.0
@@ -348,23 +459,16 @@ def _controls(data: np.lib.npyio.NpzFile) -> int:
       fa = _require(data, prefix + "fa_pre")
       phi = _require(data, prefix + "phi")
       worst_bond = max(
-        worst_bond, _finite_error(_near_miss(fa, phi, bond=1.001, plus_180=True), reference)
+        worst_bond,
+        _finite_error(near_miss(fa, phi, bond=1.001, plus_180=True), reference),
       )
       worst_dihedral = max(
         worst_dihedral,
-        _finite_error(_near_miss(fa, phi, bond=1.0, plus_180=False), reference),
+        _finite_error(near_miss(fa, phi, bond=1.0, plus_180=False), reference),
       )
   bond_failed = saw_finite and worst_bond > _K_ATOL["f32"]
   dihedral_failed = saw_finite and worst_dihedral > _K_ATOL["f32"]
-  cys_failed = not np.array_equal(
-    np.isnan(_require(data, "synthetic__cys_2.0__fa_pre")),
-    np.isnan(_require(data, "synthetic__cys_2.0__fa_post")),
-  )
-  his_failed = not np.array_equal(
-    np.isnan(_require(data, "synthetic__his__fa_pre")),
-    np.isnan(_require(data, "synthetic__his__fa_post")),
-  )
-  cleanup_failed = cys_failed and his_failed
+  cleanup_failed = _cleanup_control_failed(data)
   logger.info(
     "controls bond=%s (%s) dihedral=%s (%s) cleanup=%s",
     bond_failed,
@@ -386,6 +490,7 @@ def _fail_payload() -> dict[str, object]:
     "synthetic": "fail",
     "n_controls": _N_CONTROLS,
     "n_controls_failed": 0,
+    "coverage_ok": False,
   }
 
 
@@ -393,6 +498,10 @@ def _evaluate(root: Path) -> dict[str, object]:
   f32 = _load(root, "f32")
   f64 = _load(root, "f64")
   try:
+    coverage_ok = _coverage(f32, f64)
+    if not coverage_ok:
+      logger.info("h_out coverage mismatch")
+      return _fail_payload()
     k32_ok, k32 = _tier_k(f32, "f32")
     k64_ok, k64 = _tier_k(f64, "f64")
     p32_ok, p32 = _tier_p(f32, "f32")
@@ -415,6 +524,7 @@ def _evaluate(root: Path) -> dict[str, object]:
     "synthetic": "pass" if synthetic_ok else "fail",
     "n_controls": _N_CONTROLS,
     "n_controls_failed": failed,
+    "coverage_ok": True,
   }
 
 

@@ -19,7 +19,8 @@ the shim in ``oracle_shims/laser.py``. Orders are integers, so f64 is enough.
 
 ``--only h_out`` writes ``<out>/laser_h_out/h_out_f32.npz`` and
 ``h_out_f64.npz`` the same way (one new sha row each, no existing sha rewritten).
-It is not a member of ``WAVES``. Inputs for the f64 file are ``.double()``.
+It is not a member of ``WAVES``. The f64 file, including its synthetic rows, is
+built inside ``f64_runtime`` so upstream ``torch.full`` keeps float64.
 ``fa_pre`` is cloned before cleanup, which mutates in place.
 
 Writes ``<out>/<wave>/oracle_<prec>.npz`` for each §7.2 LASEr wave
@@ -1145,6 +1146,31 @@ def _run_order_dumps(
 _H_OUT_WIDTH = 24
 _H_OUT_MANY_CYS = 26
 _H_OUT_CASES = ("cys_2.0", "cys_2.5", "cys_3.0", "cys_self", "cys_many", "his")
+_H_OUT_FLOAT_KEYS = ("fa_pre", "nh", "fa_post", "phi")
+
+
+def _h_out_runtime(dtype: torch.dtype) -> contextlib.AbstractContextManager[None]:
+  """f64 blocks use the same runtime as the laser_rotamers dump.
+
+  Upstream ``impute_backbone_nh_coords`` allocates with ``torch.full`` and no
+  dtype, so the default dtype has to be float64 or the stored NH is f32.
+  """
+  if dtype is not torch.float64:
+    return contextlib.nullcontext()
+  from LASErMPNN.utils import pdb_dataset  # noqa: PLC0415
+  from LASErMPNN.utils.model import RBF_Encoding  # noqa: PLC0415
+
+  if not isinstance(pdb_dataset.ideal_prot_aa_coords, torch.Tensor):
+    msg = "ideal_prot_aa_coords is not loaded; f64_runtime cannot widen it"
+    raise TypeError(msg)
+  return f64_runtime(RBF_Encoding)
+
+
+def _assert_stored_float(array: np.ndarray, dtype: torch.dtype, label: str) -> None:
+  expected = np.dtype(np.float64 if dtype is torch.float64 else np.float32)
+  if array.dtype != expected:
+    msg = f"{label} stored dtype {array.dtype} != {expected}"
+    raise RuntimeError(msg)
 
 
 def _h_out_blank(count: int, dtype: torch.dtype) -> torch.Tensor:
@@ -1208,6 +1234,15 @@ def _h_out_synthetic(
   dtype: torch.dtype,
 ) -> dict[str, np.ndarray]:
   """Upstream cleanup on the section-4 rows. Stored once per precision file."""
+  with _h_out_runtime(dtype):
+    return _h_out_synthetic_rows(builder, detector, dtype)
+
+
+def _h_out_synthetic_rows(
+  builder: torch.nn.Module,
+  detector: torch.nn.Module,
+  dtype: torch.dtype,
+) -> dict[str, np.ndarray]:
   from types import SimpleNamespace  # noqa: PLC0415
 
   from LASErMPNN.utils.constants import (  # noqa: PLC0415
@@ -1233,6 +1268,8 @@ def _h_out_synthetic(
     payload[prefix + "batch_indices"] = _np(batch.batch_indices)
     payload[prefix + "fa_pre"] = _np(pre)
     payload[prefix + "fa_post"] = _np(post)
+    _assert_stored_float(payload[prefix + "fa_pre"], dtype, prefix + "fa_pre")
+    _assert_stored_float(payload[prefix + "fa_post"], dtype, prefix + "fa_post")
   return payload
 
 
@@ -1292,6 +1329,18 @@ def _h_out_one_fixture(
   dtype: torch.dtype,
 ) -> dict[str, np.ndarray]:
   """One fixture: cloned pre-cleanup coords, NH, cleanup, and the upstream writer."""
+  with _h_out_runtime(dtype), torch.no_grad():
+    rows = _h_out_fixture_rows(model, fixture, dtype)
+  for key in _H_OUT_FLOAT_KEYS:
+    _assert_stored_float(rows[key], dtype, f"{fixture.name} {key}")
+  return rows
+
+
+def _h_out_fixture_rows(
+  model: torch.nn.Module,
+  fixture: Fixture,
+  dtype: torch.dtype,
+) -> dict[str, np.ndarray]:
   from LASErMPNN.run_inference import (  # noqa: PLC0415
     ProteinComplexData,
     get_protein_hierview,
@@ -1303,28 +1352,27 @@ def _h_out_one_fixture(
   batch = data.output_batch_data(fix_beta=False)
   _cast_floats(batch, dtype)
   builder = model.rotamer_builder  # type: ignore[attr-defined]
-  with torch.no_grad():
-    fa = builder.build_rotamers(
-      batch.backbone_coords,
-      batch.chi_angles,
-      batch.sequence_indices,
-      add_nonrotatable_hydrogens=True,
-    )
-    # ``.float()`` / ``.double()`` on an already-that-dtype tensor is not a copy,
-    # and cleanup writes NaNs in place. Bank the pre-cleanup coords first.
-    fa_pre = fa.detach().clone()
-    work = fa.double() if dtype is torch.float64 else fa.float()
-    phi = batch.phi_psi_angles[:, :1].to(dtype=dtype)
-    sequence = batch.sequence_indices
-    nh = builder.impute_backbone_nh_coords(work, sequence, phi)
-    fa_post = builder.cleanup_titratable_hydrogens(
-      work,
-      sequence,
-      nh,
-      batch,
-      model.hbond_network_detector,  # type: ignore[attr-defined]
-    )
-    protein = output_protein_structure(fa_post, sequence, data.residue_identifiers, nh)
+  fa = builder.build_rotamers(
+    batch.backbone_coords,
+    batch.chi_angles,
+    batch.sequence_indices,
+    add_nonrotatable_hydrogens=True,
+  )
+  # ``.float()`` / ``.double()`` on an already-that-dtype tensor is not a copy,
+  # and cleanup writes NaNs in place. Bank the pre-cleanup coords first.
+  fa_pre = fa.detach().clone()
+  work = fa.double() if dtype is torch.float64 else fa.float()
+  phi = batch.phi_psi_angles[:, :1].to(dtype=dtype)
+  sequence = batch.sequence_indices
+  nh = builder.impute_backbone_nh_coords(work, sequence, phi)
+  fa_post = builder.cleanup_titratable_hydrogens(
+    work,
+    sequence,
+    nh,
+    batch,
+    model.hbond_network_detector,  # type: ignore[attr-defined]
+  )
+  protein = output_protein_structure(fa_post, sequence, data.residue_identifiers, nh)
   row_names, row_coords = _h_out_writer_rows(fa_post, sequence, nh)
   flat_names = [name for row in row_names for name in row]
   protein_names = [str(name).strip() for name in protein.getNames()]
@@ -1341,7 +1389,9 @@ def _h_out_one_fixture(
     stacked = np.zeros((0, 3), dtype=np.float64)
   protein_coords = np.asarray(protein.getCoords(), dtype=np.float64)
   if stacked.shape != protein_coords.shape or not np.allclose(
-    stacked, protein_coords, equal_nan=True
+    stacked,
+    protein_coords,
+    equal_nan=True,
   ):
     msg = f"{fixture.name}: writer coordinates disagree with output_protein_structure"
     raise RuntimeError(msg)

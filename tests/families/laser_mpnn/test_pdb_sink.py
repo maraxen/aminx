@@ -726,6 +726,8 @@ def test_builder_writes_hydrogens_from_the_protonated_axis(tmp_path: Path) -> No
   assert hydrogens
   assert written & hydrogens
   assert "HD1" not in written
+  # Holds only because ``_protonated_from_builder`` sets every phi to NaN.
+  # A finite phi on a non-proline residue would write backbone H.
   assert "H" not in written
   assert any(str(row["element"]) == "H" for row in rows)
   assert all(str(row["resname"]) != "HIE" for row in rows)

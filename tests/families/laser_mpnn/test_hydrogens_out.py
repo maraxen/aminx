@@ -11,13 +11,14 @@ import pytest
 
 pytest.importorskip("prody", reason="needs the laser extra")
 
+from port.reference.laser_h_out.algo import near_miss
+
 from aminx.families.laser_mpnn.driver import LASER_OF_CANONICAL
 from aminx.families.laser_mpnn.featurize import (
   LASER_ALPHABET,
   MAX_ATOMS,
   MAX_PROTONATED_ATOMS,
   LaserFeatures,
-  _extend,  # same NeRF extension upstream extend_coordinates uses
   featurize,
   residue_atom_names,
 )
@@ -32,10 +33,19 @@ _HD1 = residue_atom_names("H", protonated=False).index("HD1")
 _HE2 = residue_atom_names("H", protonated=False).index("HE2")
 
 
-def _atom(serial: int, name: str, resname: str, chain: str, resseq: int, x: float) -> str:
+def _atom(
+  serial: int,
+  name: str,
+  resname: str,
+  chain: str,
+  resseq: int,
+  x: float,
+  y: float = 0.0,
+  z: float = 0.0,
+) -> str:
   return (
     f"ATOM  {serial:5d} {name:>4} {resname:>3} {chain}{resseq:4d}    "
-    f"{x:8.3f}{0.0:8.3f}{0.0:8.3f}{1.00:6.2f}{0.00:6.2f}          {name[0]:>2}"
+    f"{x:8.3f}{y:8.3f}{z:8.3f}{1.00:6.2f}{0.00:6.2f}          {name[0]:>2}"
   )
 
 
@@ -85,27 +95,12 @@ def _frame() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
   return coords, sequence, phi
 
 
-def _near_miss(fa: np.ndarray, phi: np.ndarray, *, bond: float, plus_180: bool) -> np.ndarray:
-  working = np.dtype(np.float32)
-  coords = np.asarray(fa, dtype=working)
-  angle_phi = np.asarray(phi, dtype=working).reshape(-1, 1)
-  parents = np.stack((coords[:, 2], coords[:, 1], coords[:, 0]), axis=1)
-  length = np.full((coords.shape[0], 1), working.type(bond), dtype=working)
-  angle = np.full(
-    (coords.shape[0], 1),
-    np.deg2rad(np.asarray(working.type(120), dtype=working)),
-    dtype=working,
-  )
-  dihedral = angle_phi + working.type(180) if plus_180 else angle_phi
-  return np.asarray(_extend(parents, length, angle, np.deg2rad(dihedral), working), dtype=working)
-
-
 def test_near_miss_controls_exceed_the_f32_band() -> None:
   """Bond 1.001 A and a missing +180 both miss Tier K f32 by more than 5e-5."""
   coords, sequence, phi = _frame()
   reference = impute_backbone_nh(coords, sequence, phi, dtype=np.float32)
-  bond = _near_miss(coords, phi, bond=1.001, plus_180=True)
-  dihedral = _near_miss(coords, phi, bond=1.0, plus_180=False)
+  bond = near_miss(coords, phi, bond=1.001, plus_180=True)
+  dihedral = near_miss(coords, phi, bond=1.0, plus_180=False)
   assert float(np.max(np.abs(bond - reference))) > _K_ATOL
   assert float(np.max(np.abs(dihedral - reference))) > _K_ATOL
 
@@ -118,6 +113,55 @@ def test_proline_and_nan_phi_place_no_hydrogen() -> None:
   missing = np.array([[np.nan]], dtype=np.float32)
   alanine = np.array([LASER_ALPHABET.index("A")], dtype=np.int64)
   assert not np.isfinite(impute_backbone_nh(coords, alanine, missing)).any()
+
+
+def _peptide(index: int, serial: int) -> tuple[list[str], int]:
+  """One alanine with a non-colinear backbone, translated by 3.8 A per residue."""
+  origin = 3.8 * float(index)
+  local = {
+    "N": (0.0, 0.0, 0.0),
+    "CA": (1.46, 0.0, 0.0),
+    "C": (2.01, 1.42, 0.0),
+    "O": (1.37, 2.18, 0.85),
+  }
+  lines: list[str] = []
+  for name, (x, y, z) in local.items():
+    lines.append(_atom(serial, name, "ALA", "A", index + 1, origin + x, y, z))
+    serial += 1
+  return lines, serial
+
+
+def test_chain_break_inside_one_chain_records_nan_phi(tmp_path: Path) -> None:
+  """Pin prody ``calcPhi`` at a gap inside one chain. This documents it; it does not guard it.
+
+  Residue 2 is deleted, so residue 3 follows a CA-CA separation above 4 A.
+  ``calcPhi`` raises, featurize stores NaN, and the amide H is not placed.
+  Residue 4 is still bonded to residue 3, so its phi stays finite and H is placed.
+  Spec A18/OD5. A change here is an upstream quirk to record, not a contract to keep.
+  """
+  lines: list[str] = []
+  serial = 1
+  for index in (0, 2, 3):
+    chunk, serial = _peptide(index, serial)
+    lines.extend(chunk)
+  path = tmp_path / "gap.pdb"
+  path.write_text("\n".join(lines) + "\n")
+  features = featurize(path)
+  resnums = np.asarray(features.pdb_resnums)
+  phi = np.asarray(features.phi_psi_angles)
+  assert list(resnums) == [1, 3, 4]
+  after_gap = int(np.flatnonzero(resnums == 3)[0])
+  still_bonded = int(np.flatnonzero(resnums == 4)[0])
+  assert not np.isfinite(phi[after_gap, 0])
+  assert np.isfinite(phi[still_bonded, 0])
+  nh = impute_backbone_nh(
+    np.asarray(features.heavy_atom_coords),
+    np.asarray(features.sequence_indices, dtype=np.int64),
+    phi[:, :1],
+    dtype=np.float32,
+  )
+  assert not np.isfinite(nh[after_gap]).any()
+  assert np.isfinite(nh[still_bonded]).all()
 
 
 def test_cleanup_copies_and_applies_the_cys_and_his_rules() -> None:
@@ -226,24 +270,35 @@ def test_sink_gates_cleanup_and_backbone_h(tmp_path: Path) -> None:
 
 
 def test_f64_phi_is_rounded_to_f32_before_placement(tmp_path: Path) -> None:
-  """A float64 phi that is not a float32 value is rounded before the dihedral is built."""
-  phi_value = np.float64(123456.7)
+  """The sink's H matches the f32-rounded phi and moves off the f64 computation.
+
+  ``1000000.4`` is not a float32 value (the ulp at 1e6 is 0.125). Parents are
+  not colinear, so that rounding changes the dihedral enough to move H.
+  """
+  phi_value = np.float64(1_000_000.4)
   assert phi_value != np.float64(np.float32(phi_value))
   phi = np.array([[phi_value, 0.0]], dtype=np.float64)
   features = _features(tmp_path, 1, phi)
   coords = _coords("A", MAX_PROTONATED_ATOMS + 1)
+  coords[0, 0] = (0.0, 0.0, 0.0)
+  coords[0, 1] = (1.5, 0.0, 0.0)
+  coords[0, 2] = (2.0, 1.4, 0.0)
   sequence = np.array([LASER_ALPHABET.index("A")], dtype=np.int64)
   built = build_full_protein(features, sequence, coords, np.array([0.4], dtype=np.float32))
   written = np.asarray(built.full_coordinates)[[str(name) for name in built.atom_names].index("H")]
-  rounded = impute_backbone_nh(
+  f32_path = impute_backbone_nh(
     coords[:, :-1],
     sequence,
     np.array([[np.float32(phi_value)]]),
     dtype=np.float32,
   )[0]
-  unrounded = impute_backbone_nh(coords[:, :-1], sequence, phi[:, :1], dtype=np.float64)[0]
-  assert np.allclose(written, rounded)
-  assert float(np.max(np.abs(rounded.astype(np.float64) - unrounded))) > 0.0
+  f64_path = impute_backbone_nh(coords[:, :-1], sequence, phi[:, :1], dtype=np.float64)[0]
+  written64 = written.astype(np.float64)
+  err_f32 = float(np.max(np.abs(written64 - f32_path.astype(np.float64))))
+  err_f64 = float(np.max(np.abs(written64 - f64_path.astype(np.float64))))
+  assert err_f32 < 1e-6
+  assert err_f64 > 1e-4
+  assert err_f32 < err_f64
 
 
 def test_nonidentity_laser_of_keeps_the_histidine_name(tmp_path: Path) -> None:

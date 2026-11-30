@@ -15,7 +15,11 @@ from pathlib import Path
 import numpy as np
 from port.reference.laser_score.sealed import OracleAbsentError, oracle_root
 
-__all__ = ["OracleAbsentError", "load"]
+from aminx.families.laser_mpnn.featurize import (
+  _extend,  # same NeRF extension upstream extend_coordinates uses
+)
+
+__all__ = ["OracleAbsentError", "load", "near_miss"]
 
 _RELATIVE = {
   "f64": "laser_h_out/h_out_f64.npz",
@@ -66,3 +70,19 @@ def load(precision: str) -> np.lib.npyio.NpzFile:
     msg = f"sealed npz hash mismatch: {actual} != {expected}"
     raise RuntimeError(msg)
   return np.load(path)
+
+
+def near_miss(fa: np.ndarray, phi: np.ndarray, *, bond: float, plus_180: bool) -> np.ndarray:
+  """NH placed at ``bond`` angstroms, with or without the upstream +180 degree shift."""
+  working = np.dtype(np.float32)
+  coords = np.asarray(fa, dtype=working)
+  angle_phi = np.asarray(phi, dtype=working).reshape(-1, 1)
+  parents = np.stack((coords[:, 2], coords[:, 1], coords[:, 0]), axis=1)
+  length = np.full((coords.shape[0], 1), working.type(bond), dtype=working)
+  angle = np.full(
+    (coords.shape[0], 1),
+    np.deg2rad(np.asarray(working.type(120), dtype=working)),
+    dtype=working,
+  )
+  dihedral = angle_phi + working.type(180) if plus_180 else angle_phi
+  return np.asarray(_extend(parents, length, angle, np.deg2rad(dihedral), working), dtype=working)
