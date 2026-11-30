@@ -109,3 +109,9 @@ rather than applied.
 ## Related
 
 - [[project_potts-laser-spec-converged]]
+
+## Environment spec (2026-11-30)
+
+The CPU-torch environment that produced these dumps is now committed as
+`parity/oracle_envs/laser_torch_cpu` (`pyproject.toml` plus the titanix `uv.lock`). Rebuild
+with `uv sync --frozen` in that directory. The sealed dumps and the `.venv` stay outside git.

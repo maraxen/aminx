@@ -1,0 +1,37 @@
+# aminx-oracles — torch-side oracle environment for the PottsMPNN / LASErMPNN ports
+# task_id: 260929_potts-laser-xtrax-compose (spec §7.1). Never imported by aminx itself.
+# CPU torch on purpose: oracle dumps are f64 + f32 and must be deterministic.
+[project]
+name = "aminx-oracles"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "torch==2.4.1",
+  "torch-scatter==2.1.2",
+  "torch-cluster==1.6.3",
+  "numpy<2",
+  "prody",
+  "rdkit",
+  "omegaconf",
+  "pandas",
+  "scipy",
+  "tqdm",
+  "matplotlib",
+  "seaborn",
+  "biopython",
+  "h5py",
+  "logomaker",
+  "pydssp",
+  "scikit-learn",
+]
+
+[tool.uv]
+find-links = ["https://data.pyg.org/whl/torch-2.4.0+cpu.html"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

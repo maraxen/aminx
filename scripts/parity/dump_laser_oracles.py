@@ -1,6 +1,8 @@
 """Dump LASErMPNN parity oracles (f64 and f32) from the pinned upstream checkout.
 
-Run in the torch CPU oracle environment. This script imports upstream LASErMPNN,
+Run in the torch CPU oracle environment, specified (pyproject + uv.lock) in
+``parity/oracle_envs/laser_torch_cpu`` (rebuild there with ``uv sync --frozen``).
+This script imports upstream LASErMPNN,
 torch, and numpy only (never aminx)::
 
     python3 scripts/parity/dump_laser_oracles.py \\
