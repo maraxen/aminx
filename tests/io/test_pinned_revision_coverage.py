@@ -24,7 +24,8 @@ pytestmark = pytest.mark.requires_weights
 #: Checkpoints present on the Hub default branch that the pinned HF_REVISION deliberately omits.
 #: Each entry needs a reason; the matching note sits next to HF_REVISION in ``aminx.io.weights``.
 #: The 0.5.2 release is a bug-fix release and does not move the weights pin, so a checkpoint that
-#: reached the Hub after the 5ff5cf16 pin is not part of it.
+#: reached the Hub after the 5ff5cf16 pin is not part of it. The FrustraMPNN megascale archive is
+#: fetched at the revision on its family_weights.json row, not at HF_REVISION.
 DELIBERATELY_NOT_PINNED: frozenset[str] = frozenset({
   "megascale_default_la-true_esm-False_split1.eqx.zst",  # added to the Hub after the 5ff5cf16 pin
 })
@@ -73,8 +74,10 @@ def test_pinned_revision_serves_every_packaged_checkpoint() -> None:
 
 
 def test_pinned_revision_serves_every_family_checkpoint() -> None:
-  """Every artifact and manifest in ``family_weights.json`` must exist at the pin.
+  """Every artifact and manifest in ``family_weights.json`` must exist at the revision that resolves it.
 
+  A row without ``revision`` is fetched at ``HF_REVISION``. A row with ``revision`` is fetched at
+  that commit, so a family artifact added after the global pin does not force a global bump.
   ``_repo_files_at`` lists ``*.eqx.zst`` only, so the family ``.eqx`` / ``.json`` files need their
   own check. The local resolver stubs the download, so this is the only test that would notice a
   pin that omits one of them.
@@ -85,24 +88,29 @@ def test_pinned_revision_serves_every_family_checkpoint() -> None:
   from huggingface_hub.errors import HfHubHTTPError  # noqa: PLC0415
 
   table = json.loads(files("aminx.io").joinpath("family_weights.json").read_text(encoding="utf-8"))
-  wanted = {
-    name
-    for row in table["checkpoints"]
-    for name in (row["filename"], row.get("manifest_filename"))
-    if name is not None
-  }
-  try:
-    at_pin = set(list_repo_files(HF_REPO_ID, revision=HF_REVISION))
-  except HfHubHTTPError as exc:  # pragma: no cover - depends on remote state
-    if "404" in str(exc) or "Revision Not Found" in str(exc):
-      pytest.fail(f"revision {HF_REVISION!r} does not exist on {HF_REPO_ID}: {exc}")
-    pytest.skip(f"Hub unreachable or refused: {exc}")
-  except OSError as exc:  # pragma: no cover - offline
-    pytest.skip(f"Hub unreachable: {exc}")
+  by_revision: dict[str, set[str]] = {}
+  for row in table["checkpoints"]:
+    revision = row.get("revision") or HF_REVISION
+    names = by_revision.setdefault(revision, set())
+    names.add(row["filename"])
+    manifest = row.get("manifest_filename")
+    if manifest is not None:
+      names.add(manifest)
 
-  missing = sorted(wanted - at_pin)
+  missing: list[str] = []
+  for revision, wanted in by_revision.items():
+    try:
+      at_pin = set(list_repo_files(HF_REPO_ID, revision=revision))
+    except HfHubHTTPError as exc:  # pragma: no cover - depends on remote state
+      if "404" in str(exc) or "Revision Not Found" in str(exc):
+        pytest.fail(f"revision {revision!r} does not exist on {HF_REPO_ID}: {exc}")
+      pytest.skip(f"Hub unreachable or refused: {exc}")
+    except OSError as exc:  # pragma: no cover - offline
+      pytest.skip(f"Hub unreachable: {exc}")
+    missing.extend(f"{name}@{revision}" for name in sorted(wanted - at_pin))
+
   assert not missing, (
-    f"{len(missing)} family file(s) are absent at the pinned revision {HF_REVISION}: {missing}. "
+    f"{len(missing)} family file(s) are absent at the revision that resolves them: {missing}. "
     f"Resolving that checkpoint id would hard-fail."
   )
 

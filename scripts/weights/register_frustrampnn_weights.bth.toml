@@ -1,0 +1,44 @@
+[metadata]
+title = "Pin the FrustraMPNN megascale archive into the family weight table"
+created = "261130"
+schema_version = "0.3"
+
+[experiment]
+hypothesis = "The FrustraMPNN archive megascale_default_la-true_esm-False_split1.eqx.zst downloaded from maraxen/aminx at the registry row's pinned Hub revision 3070f2dd4ec9e495ec225f09930996b7fef2f714 hashes to c615c554a77fd0ea569ce342ca5d2679896f8b5cf603ad7997c6bedeed8582eb; its sibling manifest artifact_sha256 equals that archive sha256; the manifest source_sha256 equals the .ckpt sha256 recorded in tests/knob_gate/checkpoint_registry.json (read the same way scripts/parity/frustrampnn_parity_v2.py verify_anti_self_trust reads expected_ckpt_sha: the entries row whose artifact_path contains megascale_default_la-true_esm-False_split1); the archive deserialises into FrustraMPNN through aminx.families.frustra_mpnn.weights.load_frustra_mpnn_eqx; and a one-byte-flipped copy is refused both by aminx.io.weights.verify_pinned_file and by that loader."
+stage_name = "confirmation"
+novel = false
+
+[outcomes.pass]
+condition = "archive_sha_matches = true AND manifest_artifact_sha_matches = true AND manifest_source_sha_matches = true AND deserialised = true AND control_verify_pinned_refused = true AND control_loader_refused = true"
+decision = "The artifact is safe to hash into the pinned family table. Commit the table written by --write-table."
+reasoning = "Hash agreement ties the Hub bytes to the LFS pin and to the Ring 0 checkpoint registry. Deserialising through the shared loader is the property that makes those bytes the model the driver loads. The flipped-byte control proves both the sha256 guard and the loader can fail, so a pass is not vacuous."
+is_residual = false
+adversarial_check = "NOT (archive_sha_matches = true AND manifest_artifact_sha_matches = true AND manifest_source_sha_matches = true AND deserialised = true AND control_verify_pinned_refused = true AND control_loader_refused = true)"
+
+[outcomes.fail]
+condition = "NOT (archive_sha_matches = true AND manifest_artifact_sha_matches = true AND manifest_source_sha_matches = true AND deserialised = true AND control_verify_pinned_refused = true AND control_loader_refused = true)"
+decision = "Do not publish and do not write the pinned table. A source hash mismatch means the registry row is not the Ring 0 checkpoint; an artifact mismatch means the Hub bytes are not the LFS pin; a loader refusal on the untouched archive means the manifest or the tree does not match; a control that did not fire means the guard cannot detect corruption."
+reasoning = "Any failed check means the artifact is not demonstrably the pinned FrustraMPNN model, or the check itself cannot fail."
+is_residual = true
+adversarial_check = "archive_sha_matches = true AND manifest_artifact_sha_matches = true AND manifest_source_sha_matches = true AND deserialised = true AND control_verify_pinned_refused = true AND control_loader_refused = true"
+
+[result_schema]
+archive_sha256 = "str, sha256 of the downloaded .eqx.zst"
+archive_sha_matches = "bool, archive sha256 equals c615c554a77fd0ea569ce342ca5d2679896f8b5cf603ad7997c6bedeed8582eb"
+manifest_artifact_sha256 = "str, artifact_sha256 field of the sibling manifest"
+manifest_artifact_sha_matches = "bool, manifest artifact_sha256 equals the archive sha256"
+manifest_source_sha256 = "str, source_sha256 field of the sibling manifest"
+expected_source_sha256 = "str, .ckpt sha256 from tests/knob_gate/checkpoint_registry.json (frustrampnn_parity_v2.py verify_anti_self_trust lookup)"
+manifest_source_sha_matches = "bool, manifest source_sha256 equals expected_source_sha256"
+deserialised = "bool, load_frustra_mpnn_eqx returns a FrustraMPNN"
+control_verify_pinned_refused = "bool, verify_pinned_file refuses a one-byte-flipped copy"
+control_loader_refused = "bool, load_frustra_mpnn_eqx refuses that same copy"
+wrote_table = "bool, --write-table was set and the checks passed, so the frustrampnn row was written"
+source_sha_record = "str, path of the checkpoint registry the source sha was read from"
+
+[dependencies]
+aminx_version = { type = "git_sha", required = true, doc = "aminx commit SHA" }
+
+[provenance]
+note = "source_sha256 is the sha256 of FrustraMPNN/model_weights/megascale_default_la-true_esm-False_split1.ckpt in tests/knob_gate/checkpoint_registry.json. scripts/weights/register_frustrampnn_weights.py reads it the same way scripts/parity/frustrampnn_parity_v2.py verify_anti_self_trust does (lines that scan entries for an artifact_path containing the canonical checkpoint id and take that row's sha256). The archive pin c615c554a77fd0ea569ce342ca5d2679896f8b5cf603ad7997c6bedeed8582eb is the LFS sha256 of megascale_default_la-true_esm-False_split1.eqx.zst at the registry row's pinned Hub revision 3070f2dd4ec9e495ec225f09930996b7fef2f714 (register_frustrampnn_weights.PINNED_HUB_REVISION, written onto the family_weights.json row). Pass and fail are logical complements. Do not run this until bth sets BTH_RESULTS_PATH."
+disclosure = "REVISED 2026-11-30 before re-running: run 74017a32 (pass) downloaded at a global HF_REVISION bump that was reverted after CI showed campaign hash churn; the artifact sha, manifest sha and all checks are unchanged; only the revision source moved to the row."

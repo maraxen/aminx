@@ -1,0 +1,88 @@
+# API-layer parity declaration for runner.score on FrustraMPNN / 1ubq.
+# Separate from aminx-frustrampnn-score-v1 (layer_under_test = "model").
+# Band fixed by the owner before any measurement: f32 atol=1e-4 rtol=1e-4.
+
+[parity]
+schema_version = "1.0.0"
+record_id = "aminx-frustrampnn-score-api-v1"
+prong = "reimplementation"
+layer_under_test = "api"
+instrumentation = "black_box"
+mode = "confirmatory"
+strictness = "inconclusive_blocks"
+prior_runs = []
+control = false
+badge_min_tier = "toy"
+
+[implementation]
+name = "aminx"
+repo = "https://github.com/maraxen/Aminx.git"
+licence = "MIT"
+third_party = false
+loads_trained_parameters = true
+
+[implementation.weights]
+checkpoint_id = "megascale_default_la-true_esm-False_split1"
+artifact_path = "data/weights/frustrampnn/megascale_default_la-true_esm-False_split1.eqx.zst"
+artifact_sha256 = "c615c554a77fd0ea569ce342ca5d2679896f8b5cf603ad7997c6bedeed8582eb"
+manifest_path = "data/weights/frustrampnn/megascale_default_la-true_esm-False_split1.manifest.json"
+hf_repo = "maraxen/aminx"
+hf_revision = "3070f2dd4ec9e495ec225f09930996b7fef2f714"
+attested_source_checkpoint = "megascale_default_la-true_esm-False_split1.ckpt"
+attested_source_checkpoint_sha256 = "eb54019295c8000a1006d7955ab43100e67687daa4cef18e1b3541c5cb881cfa"
+source_checkpoint_status = "attested_only_source_deleted"
+provenance_note = "registry pin consumed by runner.score through FrustraMPNNDriver.load_model; sha256 is family_checkpoints()[megascale_default_la-true_esm-False_split1].sha256 and hf_revision is the registry row's pinned revision (family_weights.json), not aminx.io.weights.HF_REVISION"
+
+[[reference]]
+id = "frustrampnn-1ubq"
+role = "comparator"
+kind = "sealed_dump"
+identity = { dump_sha256 = "ded4dbb6f47229d54d9bf1d65239c56069f68bdcdf37e1cd55b6d85cc69f34dc", producer_run_id = "6be07654-5313-454d-8e38-5544a2ddc8a9", upstream_commit = "3a03cdc300bfe24c4bb70e60207118532bc73b3b" }
+licence = "BSD-3-Clause"
+
+[registry]
+registry_id = "7a601aecbcb0e8268230e8a7bbfee43d20af38a66f9c09b78b89d0e2519225a9"
+drift_status_max_age_days = 30
+
+[[use]]
+id = "score-frustration-api"
+purpose = "Reproduce FrustraMPNN per-residue frustration scores on 1ubq through the public runner.score entry within the owner-stated float32 band"
+output_type = "scores"
+quantity = "Per-residue frustration_scores returned by runner.score(inputs=1ubq.pdb, model_family=frustrampnn, output_kind=frustration)"
+parity_kind = "within_tolerance"
+metric = { id = "max_abs_diff", impl = "bathos.parity.metrics:compare_within_tolerance@builtin" }
+negative_control = { kind = "mutant", impl = "scripts/parity/frustrampnn_api_parity.py::build_perturbed_archive:output_layer_weight_x1_01", expect = "fail" }
+judgement_id = "jdg_api_frustrampnn_score"
+
+[[tolerance]]
+id = "f32-owner-api"
+dtype = "float32"
+applies_to = ["api"]
+atol = 1e-4
+rtol = 1e-4
+basis = "owner_stated"
+judgement_id = "jdg_api_tol_f32"
+
+[[cell_plan]]
+use_id = "score-frustration-api"
+component_id = "api"
+knob_setting = { subtract_mut = false, dtype = "float32" }
+axis_value = { target = "1ubq", output = "frustration_scores" }
+data_tier = "toy"
+pairing = "fixture"
+pooling_rule = "all_runs"
+tolerance_id = "f32-owner-api"
+reference_members = { frustration_scores = "frustration_scores" }
+
+[environment]
+pool_critical = [
+  "x64_enabled",
+  "xla_flags",
+  "device_kind",
+  "platform",
+  "git_sha",
+  "python_version",
+  "jax_version",
+  "jaxlib_version",
+]
+frameworks = { ours = ["jax", "equinox"], reference = ["torch"] }

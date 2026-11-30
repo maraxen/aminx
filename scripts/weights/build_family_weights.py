@@ -33,9 +33,9 @@ import os
 import sys
 import tempfile
 import tomllib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Mapping, Sequence
 from typing import Any
 
 import equinox as eqx
@@ -103,9 +103,34 @@ TABLE_KEYS: tuple[str, ...] = (
   "manifest_filename",
   "manifest_sha256",
 )
+# ``revision`` is optional and is not a TABLE_KEYS entry. Emitting it only when a row has one
+# keeps every other row byte-identical, so TABLE_SCHEMA_VERSION stays 1.
 
 
-def assemble_table(built: Sequence[Mapping[str, Any]], pinned: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def project_row(row: Mapping[str, Any]) -> dict[str, Any]:
+  """One table row: ``TABLE_KEYS`` in order, then ``revision`` only when the row has one.
+
+  Parameters
+  ----------
+  row : Mapping[str, Any]
+    A built or pinned checkpoint row. ``revision`` may be absent.
+
+  Returns
+  -------
+  dict[str, Any]
+    The keys written into ``family_weights.json``.
+  """
+  projected = {key: row[key] for key in TABLE_KEYS}
+  revision = row.get("revision")
+  if revision is not None:
+    projected["revision"] = revision
+  return projected
+
+
+def assemble_table(
+  built: Sequence[Mapping[str, Any]],
+  pinned: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
   """The table to write: the rows this script built, then every pinned row it did not build.
 
   The fampnn, thermompnn and caliby rows come from other builds and are not in ``CATALOG``. A
@@ -129,7 +154,7 @@ def assemble_table(built: Sequence[Mapping[str, Any]], pinned: Sequence[Mapping[
   return {
     "schema_version": TABLE_SCHEMA_VERSION,
     "note": TABLE_NOTE,
-    "checkpoints": [{key: row[key] for key in TABLE_KEYS} for row in [*built, *carried]],
+    "checkpoints": [project_row(row) for row in [*built, *carried]],
   }
 
 
@@ -175,11 +200,11 @@ def expected_source_sha256(args: argparse.Namespace) -> dict[str, str | None]:
   """
   expected: dict[str, str | None] = {}
   potts = tomllib.loads(
-    (REPO / "tests/port/reference/a1_potts/oracle_manifest.toml").read_text(encoding="utf-8")
+    (REPO / "tests/port/reference/a1_potts/oracle_manifest.toml").read_text(encoding="utf-8"),
   )
   by_path = {row["path"]: row["weights_sha256"] for row in potts["checkpoint"]}
   laser_pin = tomllib.loads((Path(args.laser_root) / "VENDOR_PIN.toml").read_text(encoding="utf-8"))
-  laser = {key: value for key, value in laser_pin["weights_sha256"].items()}
+  laser = dict(laser_pin["weights_sha256"])
   for entry in CATALOG:
     if entry.family == "pottsmpnn":
       expected[entry.checkpoint_id] = by_path.get(entry.source)
@@ -316,7 +341,12 @@ def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--potts-root", type=Path, required=True)
   parser.add_argument("--laser-root", type=Path, required=True)
-  parser.add_argument("--proton-checkpoint", type=Path, default=None, help="upstream epoch-0125.ckpt")
+  parser.add_argument(
+    "--proton-checkpoint",
+    type=Path,
+    default=None,
+    help="upstream epoch-0125.ckpt",
+  )
   parser.add_argument(
     "--proton-state-npz",
     type=Path,
@@ -360,7 +390,9 @@ def main(argv: list[str] | None = None) -> int:
           "source_sha256": source_sha,
           "source_sha256_expected": expected[entry.checkpoint_id],
           "source_matches_expected": (
-            None if expected[entry.checkpoint_id] is None else source_sha == expected[entry.checkpoint_id]
+            None
+            if expected[entry.checkpoint_id] is None
+            else source_sha == expected[entry.checkpoint_id]
           ),
           "reload_identical": models_identical(model, reloaded),
           "idempotent": _sha256(artifact) == _sha256(artifact_again)
@@ -369,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
           "build_hydrogens": bool(getattr(model, "build_hydrogens", False))
           if entry.family == "lasermpnn"
           else None,
-        }
+        },
       )
       logger.info("%s", {k: rows[-1][k] for k in ("sha256", "reload_identical", "idempotent")})
 
@@ -387,7 +419,9 @@ def main(argv: list[str] | None = None) -> int:
     "all_idempotent": all(row["idempotent"] for row in rows),
     "n_source_checked": len(checked),
     "all_source_matches_expected": all(row["source_matches_expected"] for row in checked),
-    "unchecked_source": [row["checkpoint_id"] for row in rows if row["source_matches_expected"] is None],
+    "unchecked_source": [
+      row["checkpoint_id"] for row in rows if row["source_matches_expected"] is None
+    ],
     "control_all_fired": all(
       row["control"]["sha_differs"] and row["control"]["reload_differs"] for row in rows
     ),

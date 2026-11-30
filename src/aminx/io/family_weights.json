@@ -75,6 +75,15 @@
       "manifest_sha256": "617f9ba2d56c959e71286a38defe75d1318326523ffe35a02b3c7617779926e1"
     },
     {
+      "checkpoint_id": "megascale_default_la-true_esm-False_split1",
+      "family": "frustrampnn",
+      "filename": "megascale_default_la-true_esm-False_split1.eqx.zst",
+      "sha256": "c615c554a77fd0ea569ce342ca5d2679896f8b5cf603ad7997c6bedeed8582eb",
+      "manifest_filename": "megascale_default_la-true_esm-False_split1.manifest.json",
+      "manifest_sha256": "6df352e3b55ba2c6a2ee1c5cd1cc48a38c7564f019120984731e944655fcfa66",
+      "revision": "3070f2dd4ec9e495ec225f09930996b7fef2f714"
+    },
+    {
       "checkpoint_id": "thermo_mpnn_v1_default",
       "family": "thermompnn",
       "filename": "thermo_mpnn_v1_default.eqx.zst",

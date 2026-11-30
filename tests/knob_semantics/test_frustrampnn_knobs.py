@@ -87,7 +87,7 @@ def _make_toy_two_chain_pdb(path: Path) -> None:
       for j, atom in enumerate(("N", "CA", "C", "O")):
         lines.append(
           f"ATOM  {serial:5d}  {atom:<3s} ALA {chain_id}{i:4d}    "
-          f"{i*3.8 + j:8.3f}{ord(chain_id)*10.0:8.3f}{0.0:8.3f}  1.00 20.00           {atom[0]}"
+          f"{i * 3.8 + j:8.3f}{ord(chain_id) * 10.0:8.3f}{0.0:8.3f}  1.00 20.00           {atom[0]}"
         )
         serial += 1
   lines.append("END")
@@ -127,7 +127,7 @@ def test_knob_semantics_checkpoint_id() -> None:
     options=FrustraMPNNOptions(checkpoint_id="nonexistent_frustra_model"),
     model_local_path=None,
   )
-  with pytest.raises((FileNotFoundError, KeyError)):
+  with pytest.raises(ValueError, match="model_local_path"):
     driver.load(spec_bad)
 
 
@@ -221,7 +221,9 @@ def test_knob_semantics_subtract_mut() -> None:
     local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
     subtract_mut=False,
   )
-  spec_raw = SimpleNamespace(checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(subtract_mut=False))
+  spec_raw = SimpleNamespace(
+    checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(subtract_mut=False)
+  )
   stages_raw = driver.stages(spec_raw, "score:frustration", model_raw)
   batch = driver.collate_batch((prep,), input_indices=(0,))
   res_raw = np.asarray(
@@ -244,7 +246,9 @@ def test_knob_semantics_subtract_mut() -> None:
     local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
     subtract_mut=True,
   )
-  spec_sub = SimpleNamespace(checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(subtract_mut=True))
+  spec_sub = SimpleNamespace(
+    checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(subtract_mut=True)
+  )
   stages_sub = driver.stages(spec_sub, "score:frustration", model_sub)
   res_sub = np.asarray(
     stages_sub(
@@ -276,7 +280,9 @@ def test_knob_semantics_dtype() -> None:
     local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
     dtype="float32",
   )
-  spec_f32 = SimpleNamespace(checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(dtype="float32"))
+  spec_f32 = SimpleNamespace(
+    checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(dtype="float32")
+  )
   stages_f32 = driver.stages(spec_f32, "score:frustration", model_f32)
   batch_f32 = driver.collate_batch((prep,), input_indices=(0,))
   out_f32 = stages_f32(
@@ -298,7 +304,9 @@ def test_knob_semantics_dtype() -> None:
       local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
       dtype="float64",
     )
-    spec_f64 = SimpleNamespace(checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(dtype="float64"))
+    spec_f64 = SimpleNamespace(
+      checkpoint_id=_CANONICAL_CKPT, options=FrustraMPNNOptions(dtype="float64")
+    )
     stages_f64 = driver.stages(spec_f64, "score:frustration", model_f64)
     batch_f64 = driver.collate_batch((prep,), input_indices=(0,))
     out_f64 = stages_f64(
@@ -312,7 +320,11 @@ def test_knob_semantics_dtype() -> None:
     assert scores_f64.dtype == jnp.float64
 
     # 3. Precision band: f64 vs f32 diff is finite and within floating-point tolerance
-    diff = float(np.max(np.abs(np.asarray(scores_f64, dtype=np.float64) - np.asarray(scores_f32, dtype=np.float64))))
+    diff = float(
+      np.max(
+        np.abs(np.asarray(scores_f64, dtype=np.float64) - np.asarray(scores_f32, dtype=np.float64))
+      )
+    )
     assert diff < 1e-4
     assert diff > 0.0, "float64 should exhibit slight numerical divergence from float32"
   finally:
