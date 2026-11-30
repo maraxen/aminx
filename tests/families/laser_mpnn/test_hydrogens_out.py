@@ -63,6 +63,43 @@ def _features(tmp_path: Path, length: int, phi: np.ndarray) -> LaserFeatures:
   return replace(features, phi_psi_angles=np.asarray(phi, dtype=np.float64))
 
 
+def _volume_features(tmp_path: Path, length: int, phi: np.ndarray) -> LaserFeatures:
+  """Same chain as ``_features``, with CA coordinates that span a volume.
+
+  Featurize builds a CA alpha-hull once the chain is longer than four
+  residues. Collinear atoms make that hull's initial simplex flat.
+  """
+  lines: list[str] = []
+  serial = 1
+  local = {
+    "N": (0.0, 0.0, 0.0),
+    "CA": (1.46, 0.0, 0.0),
+    "C": (2.01, 1.42, 0.0),
+    "O": (1.37, 2.18, 0.85),
+  }
+  for index in range(length):
+    angle = 2.0 * np.pi * float(index) / float(length)
+    origin = (8.0 * np.cos(angle), 8.0 * np.sin(angle), 3.0 * float(index))
+    for name, (x, y, z) in local.items():
+      lines.append(
+        _atom(
+          serial,
+          name,
+          "ALA",
+          "A",
+          index + 1,
+          origin[0] + x,
+          origin[1] + y,
+          origin[2] + z,
+        ),
+      )
+      serial += 1
+  path = tmp_path / "volume.pdb"
+  path.write_text("\n".join(lines) + "\n")
+  features = featurize(path)
+  return replace(features, phi_psi_angles=np.asarray(phi, dtype=np.float64))
+
+
 def _coords(letters: str, width: int) -> np.ndarray:
   protonated = width != MAX_ATOMS
   coords = np.full((len(letters), width, 3), np.nan, dtype=np.float64)
@@ -234,7 +271,7 @@ def test_sink_gates_cleanup_and_backbone_h(tmp_path: Path) -> None:
   letters = "CCCCHPA"
   phi = np.full((len(letters), 2), -57.0, dtype=np.float64)
   phi[0, 0] = np.nan
-  features = _features(tmp_path, len(letters), phi)
+  features = _volume_features(tmp_path, len(letters), phi)
   probability = np.linspace(0.2, 0.8, len(letters), dtype=np.float32)
   sequence = np.array([LASER_ALPHABET.index(letter) for letter in letters], dtype=np.int64)
   sulfur = (0.0, 2.0, 4.5, 7.5)
@@ -315,7 +352,11 @@ def test_nonidentity_laser_of_keeps_the_histidine_name(tmp_path: Path) -> None:
   built = build_full_protein(features, laser, coords, probability)
   assert [str(name) for name in built.res_names] == ["HIS"] * len(built.res_names)
   assert "HD1" not in [str(name) for name in built.atom_names]
-  misread = build_full_protein(features, canonical, coords, probability)
+  # ``canonical`` is a LASEr index for a different letter. Histidine coordinates
+  # would leave finite atoms in slots that letter does not name.
+  misread_letter = LASER_ALPHABET[int(canonical[0])]
+  misread_coords = _coords(misread_letter, MAX_ATOMS)
+  misread = build_full_protein(features, canonical, misread_coords, probability)
   assert "GLN" in [str(name) for name in misread.res_names]
 
 

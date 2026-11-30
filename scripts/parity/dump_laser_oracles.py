@@ -21,7 +21,11 @@ the shim in ``oracle_shims/laser.py``. Orders are integers, so f64 is enough.
 ``h_out_f64.npz`` the same way (one new sha row each, no existing sha rewritten).
 It is not a member of ``WAVES``. The f64 file, including its synthetic rows, is
 built inside ``f64_runtime`` so upstream ``torch.full`` keeps float64.
-``fa_pre`` is cloned before cleanup, which mutates in place.
+``fa_pre`` is cloned before cleanup, which mutates in place. Upstream
+``build_rotamers`` returns float64 even on the f32 path (the ``.float()`` cast
+is after that clone), so stored ``fa_pre`` is float64 in both files. ``phi``,
+``nh`` and ``fa_post`` follow the file precision. Synthetic rows use that same
+split.
 
 Writes ``<out>/<wave>/oracle_<prec>.npz`` for each §7.2 LASEr wave
 (``laser_layers``, ``laser_encoder``, ``laser_score``, ``laser_decode_step``,
@@ -1166,8 +1170,12 @@ def _h_out_runtime(dtype: torch.dtype) -> contextlib.AbstractContextManager[None
   return f64_runtime(RBF_Encoding)
 
 
-def _assert_stored_float(array: np.ndarray, dtype: torch.dtype, label: str) -> None:
-  expected = np.dtype(np.float64 if dtype is torch.float64 else np.float32)
+def _assert_stored_float(array: np.ndarray, key: str, dtype: torch.dtype, label: str) -> None:
+  """``fa_pre`` is float64 in both files. Other float arrays follow ``dtype``."""
+  if key == "fa_pre" or dtype is torch.float64:
+    expected = np.dtype(np.float64)
+  else:
+    expected = np.dtype(np.float32)
   if array.dtype != expected:
     msg = f"{label} stored dtype {array.dtype} != {expected}"
     raise RuntimeError(msg)
@@ -1266,10 +1274,14 @@ def _h_out_synthetic_rows(
     prefix = f"synthetic__{name}__"
     payload[prefix + "sequence"] = _np(sequence)
     payload[prefix + "batch_indices"] = _np(batch.batch_indices)
-    payload[prefix + "fa_pre"] = _np(pre)
+    # f64 already built ``pre`` as float64; leave that tensor on the sealed path.
+    # f32 synthetic inputs are float32, and the stored clone is widened to match
+    # fixture ``fa_pre`` (float64 in both precision files).
+    stored_pre = pre if dtype is torch.float64 else pre.detach().to(dtype=torch.float64)
+    payload[prefix + "fa_pre"] = _np(stored_pre)
     payload[prefix + "fa_post"] = _np(post)
-    _assert_stored_float(payload[prefix + "fa_pre"], dtype, prefix + "fa_pre")
-    _assert_stored_float(payload[prefix + "fa_post"], dtype, prefix + "fa_post")
+    _assert_stored_float(payload[prefix + "fa_pre"], "fa_pre", dtype, prefix + "fa_pre")
+    _assert_stored_float(payload[prefix + "fa_post"], "fa_post", dtype, prefix + "fa_post")
   return payload
 
 
@@ -1332,7 +1344,7 @@ def _h_out_one_fixture(
   with _h_out_runtime(dtype), torch.no_grad():
     rows = _h_out_fixture_rows(model, fixture, dtype)
   for key in _H_OUT_FLOAT_KEYS:
-    _assert_stored_float(rows[key], dtype, f"{fixture.name} {key}")
+    _assert_stored_float(rows[key], key, dtype, f"{fixture.name} {key}")
   return rows
 
 

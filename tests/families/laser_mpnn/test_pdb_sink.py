@@ -213,7 +213,12 @@ def test_round_trip_through_proxide(tmp_path: Path) -> None:
     use_jax=False,
   )
   parsed_names = [str(name) for name in parsed.atom_names]
-  parsed_res = ["HIS" if str(name) == "HIP" else str(name) for name in parsed.res_names]
+  # proxide infers the histidine protonation name from the H atoms present.
+  # The written residue is HIS, and with HD1 removed the reader returns HIE
+  # (HIP and HID are the other protonation names it can infer).
+  parsed_res = [
+    "HIS" if str(name) in {"HIP", "HIE", "HID"} else str(name) for name in parsed.res_names
+  ]
   assert parsed_names == [str(name) for name in built.atom_names]
   assert parsed_res == [str(name) for name in built.res_names]
   assert np.allclose(np.asarray(parsed.full_coordinates), np.asarray(built.full_coordinates), atol=5e-4)
@@ -725,7 +730,20 @@ def test_builder_writes_hydrogens_from_the_protonated_axis(tmp_path: Path) -> No
     hydrogens |= protonated - heavy
   assert hydrogens
   assert written & hydrogens
-  assert "HD1" not in written
+  # HD1 is histidine's titratable hydrogen and also a non-rotatable ring H on
+  # PHE, TYR and TRP. Histidine rows lose it; those ring residues keep it.
+  atoms_by_residue: dict[tuple[str, int], set[str]] = {}
+  for row in rows:
+    key = (str(row["resname"]), int(row["resnum"]))
+    atoms_by_residue.setdefault(key, set()).add(str(row["name"]))
+  ring_resnames = {"F": "PHE", "Y": "TYR", "W": "TRP"}
+  for offset, index in enumerate(sequence):
+    letter = LASER_ALPHABET[int(index)]
+    resseq = int(features.pdb_resnums[offset])
+    if letter == "H":
+      assert "HD1" not in atoms_by_residue[("HIS", resseq)]
+    if letter in ring_resnames:
+      assert "HD1" in atoms_by_residue[(ring_resnames[letter], resseq)]
   # Holds only because ``_protonated_from_builder`` sets every phi to NaN.
   # A finite phi on a non-proline residue would write backbone H.
   assert "H" not in written
