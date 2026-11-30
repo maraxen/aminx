@@ -3891,11 +3891,10 @@ note = "Upstream num_workers (inference.yaml:7) is the dataloader worker count."
 
 [[row]]
 ref = "caliby_inference__omit_aas"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3238"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx. Upstream bans the listed residues plus X and all non-protein tokens at every site (atom_mpnn_denoiser.py:194-199). CalibyDriver._run_potts_sample reads neither spec.omit_aa nor omit_aa_per_position (driver.py:327-380)."
+targets = ["omit_aa"]
+equivalence = "semantic"
+parity_test_ids = ["tests/families/caliby/test_omit_aa.py::test_knob_semantics_omit_aa"]
+note = "Upstream omit_aas (inference.yaml:10, atom_mpnn_denoiser.py:194-199) bans listed residues at every site. aminx SamplingSpecification.omit_aa (and omit_aa_per_position) masks omitted residues to -inf in CalibyDriver sampling and score:logits (driver.py)."
 
 [[row]]
 ref = "caliby_inference__ensemble_ignore_res_idx_mismatch"
