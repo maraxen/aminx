@@ -182,6 +182,12 @@ A missing manifest row hard-fails, mirroring `laser_rotamers/algo.py:60-63`.
 - **OD8. Same PR:** the T6 ADR amendment and the implementation ship in #313.
 - **OD9. Release:** an Unreleased changelog entry, no version bump.
 - **OD10. Runs:** narrow pytest and the graded `bth run` happen on titanix from a pushed commit. CI gates the full suite.
+- **OD12. Unknown residues (X, written UNK): use glycine names HA2/HA3.** Decided 2026-11-30.
+  - The un-graded wave run at 57afdcde found that upstream's protonated X layout is `x_placeholder`, Ala's list (`constants.py:181, 200`), while X reuses the Gly geometry row.
+  - So the two filled slots (4, 5) hold glycine-style alpha hydrogens, but upstream writes them as `CB` and `HA`: a hydrogen labelled as carbon. aminx wrote them as `HA` and `HB1`.
+  - Coordinates match upstream (Tier K and Tier P passed). Only the names are at issue.
+  - The owner chose to name the two hydrogens HA2 and HA3 and document this as a divergence. The writer check expects these names for X residues and upstream's names everywhere else.
+  - The change is disclosed in the sidecar before the graded run.
 - **OD11. Finish (revised 2026-11-29 by the owner):** the orchestrator merges #313 itself once CI is green, the graded run records `pass` with every negative control failing, and review is clean. If any of these falls short, it stops and reports instead.
 
 ## 8. Risks
