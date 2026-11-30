@@ -205,8 +205,17 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
       "manifest_sha256": _sha256(manifest_path),
       "revision": PINNED_HUB_REVISION,
     }
+    # This row is not in the generator's CATALOG, so build_family_weights carries it in pinned
+    # order. Replace it in place (or append it once) so a regeneration reproduces the file.
+    ids = [entry["checkpoint_id"] for entry in pinned]
+    if row["checkpoint_id"] in ids:
+      pinned[ids.index(row["checkpoint_id"])] = row
+    else:
+      pinned.append(row)
+    catalog_ids = {entry.checkpoint_id for entry in builder.CATALOG}
+    built = [entry for entry in pinned if entry["checkpoint_id"] in catalog_ids]
     args.write_table.write_text(
-      builder.render_table(builder.assemble_table([row], pinned)),
+      builder.render_table(builder.assemble_table(built, pinned)),
       encoding="utf-8",
     )
     wrote_table = True
