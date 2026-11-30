@@ -242,6 +242,9 @@ or `dangerouslyDisableSandbox` installs from a git SHA.
 - No backbone amide N-H imputation (decision doc step 2): backbone H absent.
 - No titratable-H cleanup: no Cys disulfide/HG handling, no His tautomer choice (decision doc step 3).
   Rotatable H as built by `build_rotamers` (HG, HG1, HD1, HE2, HH when placed) are written as built.
+
+Note (2026-11-29): backbone amide H and titratable-H cleanup are specified in
+`261129_laser-h-parity-port`. The two bullets above record this document's original scope.
 - Atom order within a residue is dataset slot order.
 - Ligand coordinates are the input's, un-noised; ncAA methyl caps are not written.
 - B-factor precision is 2 decimals (PDB column), and Q6 for fixed positions.
@@ -312,6 +315,9 @@ line naming option C and this spec (edit by hand only the frontmatter and the st
 | Filename collisions (same stem, resumed run, multi-level) | Row-index and level suffixes, same-stem guard, atomic overwrite |
 | Users read the PDBs as upstream-equivalent | Divergence list in docstring, decision doc and PR; no backbone H, no titratable cleanup |
 | Rollback | Revert T4 (hook and options) to disable; T2's added fields are inert. Default is off, so no existing run changes |
+
+Note (2026-11-29): the "no backbone H, no titratable cleanup" cell above is this spec's
+original risk text. Both behaviours are now specified in `261129_laser-h-parity-port`.
 
 ## 6. Open questions for the owner
 

@@ -1,0 +1,58 @@
+[metadata]
+title = "LASEr backbone N-H and titratable-H parity"
+created = "261129"
+schema_version = "0.3"
+
+[experiment]
+hypothesis = "Aminx backbone NH imputation and titratable-H cleanup match upstream run_inference.py inside the pre-registered bands, the dumps cover the pinned checkpoints, fixtures and synthetic rows, and both near-miss controls plus the skipped-cleanup control fail."
+stage_name = "confirmation"
+novel = false
+
+[outcomes.pass]
+condition = "clean = 'pass' AND coverage_ok = true AND n_controls > 0 AND n_controls_failed = n_controls"
+decision = "Tier K, Tier P, the writer check and the synthetic rows are inside the pre-registered bands, coverage matches the pinned dump, and every negative control failed."
+reasoning = "f32 Tier K is within 5e-5, f64 Tier K within 1e-9, Tier P within 1e-4, synthetic rows match exactly, writer names match and coordinates agree at PDB precision, both npz files contain exactly the three pinned checkpoints and the fixture list, and the bond, dihedral and cleanup controls all fail."
+is_residual = false
+adversarial_check = "NOT (clean = 'pass' AND coverage_ok = true AND n_controls > 0 AND n_controls_failed = n_controls)"
+
+[outcomes.fail]
+condition = "NOT (clean = 'pass' AND coverage_ok = true AND n_controls > 0 AND n_controls_failed = n_controls)"
+decision = "Do not treat the hydrogen output as parity; a band, the coverage check, or a negative control failed."
+reasoning = "A Tier K, Tier P, writer or synthetic miss, a checkpoint, fixture or synthetic-row mismatch, or a negative control that does not fail, falsifies the vehicle."
+is_residual = true
+adversarial_check = "clean = 'pass' AND coverage_ok = true AND n_controls > 0 AND n_controls_failed = n_controls"
+
+[result_schema]
+clean = "str"
+tier_k_f32 = "float"
+tier_k_f64 = "float"
+tier_p = "float"
+writer = "str"
+synthetic = "str"
+n_controls = "int"
+n_controls_failed = "int"
+coverage_ok = "bool"
+n_x_residues_remapped = "int"
+
+[dependencies]
+aminx_version = { type = "git_sha", required = true, doc = "aminx commit SHA" }
+
+[data]
+x_hydrogen_names = """
+DISCLOSED 2026-11-30, BEFORE ANY GRADED RUN, NO CRITERIA CHANGE. An un-graded wave run at commit
+57afdcde found upstream's X naming bug: protonated UNK (LASEr letter X) reuses glycine geometry, so
+filled slots 4 and 5 are alpha hydrogens, but upstream's x_placeholder writes alanine's names CB and
+HA. Owner decision OD12 maps those two X alpha-hydrogen names to HA2 and HA3 in the writer check. No
+tolerance, outcome condition, control, fixture or coverage requirement changed. Coordinates for X
+residues are still compared. n_x_residues_remapped counts residues whose slots 4 and 5 were remapped.
+It is informational and is not part of the pass condition.
+"""
+reference = "LASErMPNN run_inference.py (OD3): output_protein_structure, RotamerBuilder.impute_backbone_nh_coords, RotamerBuilder.cleanup_titratable_hydrogens. The detector argument is unused."
+oracle_dir_env = "AMINX_LASER_ORACLE_DIR (default ~/projects/aminx-oracles/dumps/b3_laser_owned)"
+oracle_files = "laser_h_out/h_out_f32.npz and laser_h_out/h_out_f64.npz"
+tolerances = "FIXED a priori and not revisable after measurement. Tier K f32 atol=5e-5 rtol=0. Tier K f64 atol=1e-9 rtol=0. Tier P atol=1e-4. Synthetic rows exact. Writer atom names and order exact; coordinates at PDB column precision (atol 5e-4)."
+negative_controls = "bond length 1.001 A must fail Tier K f32; dropping +180 must fail Tier K f32; an aminx pass-through without cleanup_titratable must fail the NaN-mask check against fa_post on the synthetic Cys 2.0 A row and on every real His row"
+pass_rule = "Tier K f32, Tier K f64, Tier P, the writer check and the synthetic rows are all within tolerance AND coverage_ok AND every negative control fails"
+
+[provenance]
+note = "Graded invocation reads the sealed npz and writes $BTH_RESULTS_PATH. The dump and this grade are not run by the implementer. Tolerances above are the spec section 4 and section 5 pre-registration."

@@ -74,8 +74,22 @@ def _columns(line: str) -> dict[str, object]:
   }
 
 
+def _expected_atom_names(letter: str, *, protonated: bool, phi_finite: bool) -> list[str]:
+  """Dataset names after cleanup, plus backbone H when the protonated sink places it.
+
+  Histidine loses HD1 at both widths. A lone cysteine keeps HG. Backbone H is
+  only appended for protonated output with a finite phi, and never for proline.
+  """
+  names = list(residue_atom_names(letter, protonated=protonated))
+  if letter == "H":
+    names.remove("HD1")
+  if protonated and phi_finite and letter != "P":
+    names.append("H")
+  return names
+
+
 def test_builder_names_drop_nan_slots(tmp_path: Path) -> None:
-  """Finite slots keep their dataset names; one extra NaN drops exactly one atom."""
+  """Finite slots keep their dataset names; cleanup drops His HD1; one extra NaN drops one atom."""
   from aminx.families.laser_mpnn.pdb_sink import build_full_protein
 
   path = tmp_path / "one.pdb"
@@ -90,23 +104,70 @@ def test_builder_names_drop_nan_slots(tmp_path: Path) -> None:
     + "\n",
   )
   features = featurize(path)
+  phi_finite = bool(np.isfinite(np.asarray(features.phi_psi_angles)[0, 0]))
   for protonated in (False, True):
     width = MAX_PROTONATED_ATOMS if protonated else MAX_ATOMS
     for letter in LASER_ALPHABET:
       coords = _coords_for(letter, protonated=protonated)
       named = len(residue_atom_names(letter, protonated=protonated))
+      expected = _expected_atom_names(letter, protonated=protonated, phi_finite=phi_finite)
       index = np.array([LASER_ALPHABET.index(letter)], dtype=np.int64)
       built = build_full_protein(features, index, coords, np.array([0.5], dtype=np.float32))
       atom_names = [str(name) for name in built.atom_names]
-      assert len(atom_names) == named
+      assert atom_names == expected
       assert "" not in atom_names
       assert [str(element) for element in built.elements] == [name[0] for name in atom_names]
+      if letter == "H":
+        assert "HD1" not in atom_names
+        assert [str(name) for name in built.res_names] == ["HIS"] * len(atom_names)
       punched = np.array(coords, copy=True)
       punched[0, named - 1] = np.nan
       shorter = build_full_protein(features, index, punched, np.array([0.5], dtype=np.float32))
-      assert len(shorter.atom_names) == named - 1
+      dropped = residue_atom_names(letter, protonated=protonated)[-1]
+      assert [str(name) for name in shorter.atom_names] == [
+        name for name in expected if name != dropped
+      ]
       assert int(np.isfinite(coords).all(-1).sum()) == named
       assert width == coords.shape[1]
+
+
+def test_unk_protonated_hydrogens_are_ha2_ha3(tmp_path: Path) -> None:
+  """OD12: a written protonated UNK residue carries HA2 and HA3, both element H, and no CB."""
+  from aminx.families.laser_mpnn.pdb_sink import write_sample_pdb
+
+  assert residue_atom_names("X", protonated=True) == ("N", "CA", "C", "O", "HA2", "HA3")
+  path = tmp_path / "one.pdb"
+  path.write_text(
+    _atom(1, "N", "ALA", "A", 1, 0.0, 0.0, 0.0, element="N")
+    + "\n"
+    + _atom(2, "CA", "ALA", "A", 1, 1.5, 0.0, 0.0, element="C")
+    + "\n"
+    + _atom(3, "C", "ALA", "A", 1, 2.5, 1.0, 0.0, element="C")
+    + "\n"
+    + _atom(4, "O", "ALA", "A", 1, 2.2, 2.2, 0.0, element="O")
+    + "\n",
+  )
+  features = featurize(path)
+  features = replace(features, phi_psi_angles=np.full((1, 2), np.nan, dtype=np.float64))
+  index = np.array([LASER_ALPHABET.index("X")], dtype=np.int64)
+  coords = _coords_for("X", protonated=True)
+  out = tmp_path / "unk.pdb"
+  write_sample_pdb(
+    features,
+    index,
+    coords,
+    np.array([0.5], dtype=np.float32),
+    out,
+    structure_id="unk",
+    provenance="none",
+  )
+  rows = [_columns(line) for line in out.read_text().splitlines() if line.startswith("ATOM")]
+  names = [str(row["name"]) for row in rows]
+  assert names == ["N", "CA", "C", "O", "HA2", "HA3"]
+  assert "CB" not in names
+  assert [str(row["resname"]) for row in rows] == ["UNK"] * len(names)
+  hydrogens = [row for row in rows if str(row["name"]) in {"HA2", "HA3"}]
+  assert [str(row["element"]) for row in hydrogens] == ["H", "H"]
 
 
 def test_builder_broadcasts_probability_hetero_and_resnum(tmp_path: Path) -> None:
@@ -133,7 +194,11 @@ def test_builder_broadcasts_probability_hetero_and_resnum(tmp_path: Path) -> Non
   prob = np.array([0.25, 0.873], dtype=np.float32)
   index = np.array([LASER_ALPHABET.index(letter) for letter in letters], dtype=np.int64)
   built = build_full_protein(features, index, coords, prob)
-  counts = np.isfinite(coords).all(-1).sum(1)
+  counts = np.isfinite(coords).all(-1).sum(1).astype(np.int64)
+  counts = np.array(counts, copy=True)
+  counts[letters.index("H")] -= 1
+  assert "HD1" not in [str(name) for name in built.atom_names]
+  assert built.res_names[int(counts[0])] == "HIS"
   expected_b = np.repeat(prob, counts)
   ligand = int((~features.ligand_synthetic).sum())
   protein_atoms = int(counts.sum())
@@ -187,7 +252,12 @@ def test_round_trip_through_proxide(tmp_path: Path) -> None:
     use_jax=False,
   )
   parsed_names = [str(name) for name in parsed.atom_names]
-  parsed_res = ["HIS" if str(name) == "HIP" else str(name) for name in parsed.res_names]
+  # proxide infers the histidine protonation name from the H atoms present.
+  # The written residue is HIS, and with HD1 removed the reader returns HIE
+  # (HIP and HID are the other protonation names it can infer).
+  parsed_res = [
+    "HIS" if str(name) in {"HIP", "HIE", "HID"} else str(name) for name in parsed.res_names
+  ]
   assert parsed_names == [str(name) for name in built.atom_names]
   assert parsed_res == [str(name) for name in built.res_names]
   assert np.allclose(np.asarray(parsed.full_coordinates), np.asarray(built.full_coordinates), atol=5e-4)
@@ -663,6 +733,7 @@ def _protonated_from_builder(tmp_path: Path):
     pdb_chain_ids=tuple("A" for _ in range(length)),
     pdb_resnums=np.arange(1, length + 1, dtype=np.int64),
     pdb_icodes=tuple(" " for _ in range(length)),
+    phi_psi_angles=np.full((length, 2), np.nan, dtype=np.float64),
   )
   probability = np.full((length,), 0.5, dtype=np.float32)
   return features, sequence, coords, probability
@@ -698,7 +769,28 @@ def test_builder_writes_hydrogens_from_the_protonated_axis(tmp_path: Path) -> No
     hydrogens |= protonated - heavy
   assert hydrogens
   assert written & hydrogens
+  # HD1 is histidine's titratable hydrogen and also a non-rotatable ring H on
+  # PHE, TYR and TRP. Histidine rows lose it; those ring residues keep it.
+  atoms_by_residue: dict[tuple[str, int], set[str]] = {}
+  for row in rows:
+    key = (str(row["resname"]), int(row["resnum"]))
+    atoms_by_residue.setdefault(key, set()).add(str(row["name"]))
+  ring_resnames = {"F": "PHE", "Y": "TYR", "W": "TRP"}
+  for offset, index in enumerate(sequence):
+    letter = LASER_ALPHABET[int(index)]
+    resseq = int(features.pdb_resnums[offset])
+    if letter == "H":
+      assert "HD1" not in atoms_by_residue[("HIS", resseq)]
+    if letter in ring_resnames:
+      assert "HD1" in atoms_by_residue[(ring_resnames[letter], resseq)]
+  # Holds only because ``_protonated_from_builder`` sets every phi to NaN.
+  # A finite phi on a non-proline residue would write backbone H.
+  assert "H" not in written
   assert any(str(row["element"]) == "H" for row in rows)
+  assert all(str(row["resname"]) != "HIE" for row in rows)
+  his_rows = [row for row in rows if LASER_ALPHABET[int(sequence[int(row["resnum"]) - 1])] == "H"]
+  assert his_rows
+  assert {str(row["resname"]) for row in his_rows} == {"HIS"}
 
 
 def test_finite_sentinel_column_raises(tmp_path: Path) -> None:

@@ -54,6 +54,7 @@ _EXPECTED_COVERED = frozenset({
   "declayer_f64",
   "laser_decode_step",
   "laser_encoder",
+  "laser_h_out",
   "laser_layers",
   "laser_rotamers",
   "laser_score",

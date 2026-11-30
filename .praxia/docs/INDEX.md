@@ -1,4 +1,4 @@
-# 261124-prereg-triage Internal Docs
+# 261125-frustrampnn-fixture-lfs Internal Docs
 
 Superseded and archived docs: [HISTORY.md](HISTORY.md).
 
@@ -27,6 +27,9 @@ Superseded and archived docs: [HISTORY.md](HISTORY.md).
 - [260522_comp-new-sink-unify](plans/260522_comp-new-sink-unify.md) — COMP-NEW: unify result-sink topology; streaming_tensor_sink_session for non-streaming path
 
 ## Specs
+- [261129_laser-h-parity-port](specs/261129_laser-h-parity-port.md) — Port upstream LASErMPNN impute_backbone_nh_coords and cleanup_titratable_hydrogens into aminx's pdb_sink with an additive f32 oracle wave; Option B is ~40 executable lines, not an epic
+- [261124_laser-pdb-sink](specs/261124_laser-pdb-sink.md) — Spec for an opt-in per-sample PDB sink on the LASErMPNN sample path: identity plumbing into LaserFeatures, a pure Full-protein builder, a SampleStages hook honouring output_fasta_only, tests, and the proxide>=0.3.0 pin bump
+- [261124_loop-complexity-guards](specs/261124_loop-complexity-guards.md) — Shared jaxpr loop-scaling guard helper and per-loop red-checked guards for encode scan, STE x2, kernel_dispatch chunked/Scan, ligand tiling and scoring score_pairs; Potts/ProtonPotts/Langevin deferred.
 - [261106_campaign-library-eda-respec](specs/261106_campaign-library-eda-respec.md) — Respec: xtrax.eda for campaign libraries (knob-faceted sink statistics)
 - [261105_aminx-pack-eda-architecture](specs/261105_aminx-pack-eda-architecture.md) — Architecture Specification: aminx xtrax Pack & EDA Adoption
 - [261105_aminx-xtrax-adoption-spec](specs/261105_aminx-xtrax-adoption-spec.md) — P3 Adoption Specification: aminx xtrax Pack & EDA Migration
