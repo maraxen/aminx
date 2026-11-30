@@ -223,7 +223,7 @@ def test_split_fns_match_fused_core_for_one_candidate() -> None:
   seq = jax.nn.one_hot(idx, 21)
   key = jax.random.PRNGKey(7)
 
-  ref_nll, ref_logits, ref_order = make_score_fn(model)(
+  ref_nll, ref_logits, _ref_order = make_score_fn(model)(
     key, seq, coords, mask, residue_index, chain_index,
   )
   split = make_score_split_fns(model)
@@ -232,7 +232,8 @@ def test_split_fns_match_fused_core_for_one_candidate() -> None:
 
   np.testing.assert_array_equal(np.asarray(nll), np.asarray(ref_nll))
   np.testing.assert_array_equal(np.asarray(logits), np.asarray(ref_logits))
-  np.testing.assert_array_equal(np.asarray(order), np.asarray(ref_order))
+  # Split-path scoring never draws or uses a decoding order (#3625).
+  assert order is None
 
   # Key-independence of the encoding is what licenses sharing it across candidates.
   enc_again = split.encode_structure(coords, mask, residue_index, chain_index)
