@@ -1,0 +1,59 @@
+# API-layer parity of runner.score for FrustraMPNN on 1ubq.
+# The float32 band is the owner-stated atol=1e-4 rtol=1e-4, fixed before any
+# number from this vehicle is read. It is not a decomposition floor.
+
+[metadata]
+title = "FrustraMPNN API parity: runner.score on 1ubq against the sealed oracle"
+created = "261130"
+schema_version = "0.3"
+
+[experiment]
+hypothesis = "aminx.host.runner.score(inputs=tests/data/1ubq.pdb, model_family=frustrampnn, output_kind=frustration) on the default registry checkpoint reproduces sealed-oracle frustration_scores inside the owner-stated float32 band atol=1e-4 rtol=1e-4, the registered FrustraMPNN driver's weight_provenance sha256 equals the registry sha for that checkpoint and its source is not unpinned, and a negative control that scales one output-layer weight by 1.01 and rescores through model_local_path falls outside that band."
+stage_name = "validation"
+
+[controls]
+positive_outcome = ["pass"]
+negative_outcome = ["fail"]
+
+[parameters]
+target_structure = "tests/data/1ubq.pdb"
+checkpoint_id = "megascale_default_la-true_esm-False_split1"
+atol = 1e-4
+rtol = 1e-4
+output_weight_scale = 1.01
+oracle_stem = "frustrampnn_1ubq_oracle"
+oracle_sha256 = "ded4dbb6f47229d54d9bf1d65239c56069f68bdcdf37e1cd55b6d85cc69f34dc"
+
+[outcomes.pass]
+condition = "s8_ran = true AND provenance_pinned = true AND provenance_sha_matches = true AND in_band = true AND control_failed = true"
+decision = "The public runner.score entry reproduces the sealed oracle inside the owner-stated float32 band on the pinned registry checkpoint, and the perturbed archive is detected."
+reasoning = "s8 ran, weight provenance is the registry pin rather than an unpinned override, max abs difference is inside atol=1e-4 rtol=1e-4, and the output-weight control exceeded that band."
+is_residual = false
+adversarial_check = "control_max_abs_diff > 1e-4 AND control_max_abs_diff > max_abs_diff"
+
+[outcomes.fail]
+condition = "NOT (s8_ran = true AND provenance_pinned = true AND provenance_sha_matches = true AND in_band = true AND control_failed = true)"
+decision = "Do not treat runner.score as api-layer parity. The entry was skipped, the weights were not the registry pin, the scores left the owner-stated band, or the perturbed archive stayed inside it."
+reasoning = "A silent skip, an unpinned or wrong-sha checkpoint, an out-of-band clean score, or a negative control that does not fail falsifies the api record."
+is_residual = true
+adversarial_check = "NOT (s8_ran = true AND provenance_pinned = true AND provenance_sha_matches = true AND in_band = true AND control_failed = true AND control_max_abs_diff > 1e-4)"
+
+[result_schema]
+s8_ran = "bool"
+provenance_source = "str"
+provenance_hub_revision = "str"
+provenance_sha256 = "str"
+registry_sha256 = "str"
+provenance_pinned = "bool"
+provenance_sha_matches = "bool"
+max_abs_diff = "float"
+in_band = "bool"
+atol = "float"
+rtol = "float"
+control_max_abs_diff = "float"
+control_failed = "bool"
+control_crashed = "bool"
+control_error = "str"
+score_error = "str"
+passed = "bool"
+oracle_sha256 = "str"
