@@ -34,8 +34,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from aminx.scoring.score import _nll_from_logits, decoded_last_ar_mask, make_score_fn, make_score_split_fns
-from aminx.utils.autoregression import full_context_ar_mask, generate_ar_mask
+from aminx.scoring.score import (
+  SCORE_BATCH_COMPOSITION_ATOL,
+  _nll_from_logits,
+  decoded_last_ar_mask,
+  make_score_fn,
+  make_score_split_fns,
+)
+from aminx.utils.autoregression import (
+  ar_mask_from_decoding_order,
+  full_context_ar_mask,
+  generate_ar_mask,
+)
 
 VOCAB = 21
 X_TOKEN = 20
@@ -476,3 +486,137 @@ def test_decoded_last_ar_mask_validation_and_spec_compatibility() -> None:
     decoded_last_ar_mask(4, 1, context_order=np.array([0, 2]))  # wrong length
   with pytest.raises(ValueError, match="context_order"):
     decoded_last_ar_mask(4, 1, context_order=np.array([0, 2, 2]))  # duplicate
+
+
+# --------------------------------------------------------------------------------------
+# DEBT #3625 -- split-path scoring never fabricates/returns an unused decoding_order
+# --------------------------------------------------------------------------------------
+
+
+def test_split_path_scoring_returns_none_decoding_order_and_never_draws_one() -> None:
+  """Split-path ``score_candidate`` and ``score_pairs`` return ``None`` in the order slot (#3625).
+
+  Neither ``ar_mask=None`` (``full_context_ar_mask``) nor a caller-supplied ``ar_mask`` /
+  ``ar_masks`` uses a decoding order, so the split kernels must neither invoke
+  ``decoding_order_fn`` nor fabricate an unused permutation.
+  """
+  length = 12
+  model, geom, seq = _small_scoring_inputs(length)
+  seq_oh = jax.nn.one_hot(seq, VOCAB)
+  key = jax.random.PRNGKey(11)
+
+  def _must_not_be_called(*_args: object, **_kwargs: object) -> tuple[jax.Array, jax.Array]:
+    msg = "split-path scoring must not call decoding_order_fn"
+    raise AssertionError(msg)
+
+  split = make_score_split_fns(model, decoding_order_fn=_must_not_be_called)  # type: ignore[arg-type]
+  enc = split.encode_structure(
+    geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+
+  # (1) score_candidate with ar_mask=None matches make_score_fn (nll, logits) and returns None order.
+  ref_nll, ref_logits, _ = make_score_fn(model)(  # type: ignore[arg-type]
+    key, seq_oh, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  nll_default, logits_default, order_default = split.score_candidate(
+    key, seq_oh, enc, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  assert order_default is None
+  np.testing.assert_allclose(
+    np.asarray(nll_default), np.asarray(ref_nll), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+  np.testing.assert_allclose(
+    np.asarray(logits_default), np.asarray(ref_logits), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+
+  # (2) score_candidate with explicit caller-supplied ar_mask also returns None order.
+  custom_mask = decoded_last_ar_mask(length, 3)
+  nll_custom, logits_custom, order_custom = split.score_candidate(
+    key,
+    seq_oh,
+    enc,
+    geom["coords"],
+    geom["mask"],
+    geom["residue_index"],
+    geom["chain_index"],
+    ar_mask=custom_mask,
+  )
+  assert order_custom is None
+  assert np.isfinite(np.asarray(nll_custom))
+  assert logits_custom.shape == (length, VOCAB)
+
+  # (3) score_pairs returns None order for both vmapped (chunk_size=None) and chunked (chunk_size=2).
+  seqs = jnp.stack([seq, (seq + 3) % 20], axis=0)
+  masks = jnp.stack([decoded_last_ar_mask(length, p) for p in (0, 3, 7)], axis=0)
+  keys = jax.random.split(key, seqs.shape[0])
+
+  nll_vmap, logits_vmap, order_vmap = split.score_pairs(
+    keys, seqs, masks, enc, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+    chunk_size=None,
+  )
+  nll_chunk, logits_chunk, order_chunk = split.score_pairs(
+    keys, seqs, masks, enc, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+    chunk_size=2,
+  )
+  assert order_vmap is None
+  assert order_chunk is None
+  assert nll_vmap.shape == (6,)
+  assert logits_vmap.shape == (6, length, VOCAB)
+  np.testing.assert_allclose(
+    np.asarray(nll_chunk), np.asarray(nll_vmap), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+  np.testing.assert_allclose(
+    np.asarray(logits_chunk), np.asarray(logits_vmap), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+
+
+def test_order_driven_multi_order_scoring_returns_actual_orders_used() -> None:
+  """Contrast with #3625: order-driven ``score_multi_order_average`` returns the real orders used."""
+  from aminx.scoring.multi_order import score_multi_order_average  # noqa: PLC0415
+
+  length = 12
+  num_orders = 3
+  model, geom, seq = _small_scoring_inputs(length)
+  key = jax.random.PRNGKey(19)
+
+  result = score_multi_order_average(
+    model,  # type: ignore[arg-type]
+    key,
+    seq,
+    geom["coords"],
+    geom["mask"],
+    geom["residue_index"],
+    geom["chain_index"],
+    num_orders=num_orders,
+  )
+  orders = np.asarray(result.decoding_orders)
+  assert orders.shape == (num_orders, length)
+  for order in orders:
+    assert sorted(int(v) for v in order.tolist()) == list(range(length))
+
+  # Re-scoring under each reported order reproduces sample_nlls[m], proving the returned order
+  # actually governed scoring (not a fabricated draw).
+  split = make_score_split_fns(model)  # type: ignore[arg-type]
+  enc = split.encode_structure(
+    geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  seq_oh = jax.nn.one_hot(seq, VOCAB)
+  recomputed = []
+  for m in range(num_orders):
+    ar_mask = ar_mask_from_decoding_order(result.decoding_orders[m])
+    nll_m, _, split_order = split.score_candidate(
+      key,
+      seq_oh,
+      enc,
+      geom["coords"],
+      geom["mask"],
+      geom["residue_index"],
+      geom["chain_index"],
+      ar_mask=ar_mask,
+    )
+    assert split_order is None
+    recomputed.append(float(nll_m))
+    assert recomputed[-1] == pytest.approx(float(result.sample_nlls[m]), abs=1e-5)
+
+  # Negative control: different orders actually yield distinct NLLs, so the agreement is non-vacuous.
+  assert max(recomputed) - min(recomputed) > 1e-4

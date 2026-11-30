@@ -328,13 +328,13 @@ class ScoreSplitFns(NamedTuple):
   """The encode-once / score-many halves of :func:`make_score_fn`'s core."""
 
   encode_structure: Callable[..., EncoderOutput]
-  score_candidate: Callable[..., tuple[jax.Array, jax.Array, jax.Array]]
-  score_pairs: Callable[..., tuple[jax.Array, jax.Array, jax.Array]]
+  score_candidate: Callable[..., tuple[jax.Array, jax.Array, None]]
+  score_pairs: Callable[..., tuple[jax.Array, jax.Array, None]]
 
 
 def make_score_split_fns(
   model: ModelProtocol,
-  decoding_order_fn: DecodingOrderFn = _DEFAULT_DECODING_ORDER_FN,
+  decoding_order_fn: DecodingOrderFn | None = None,
   inference: bool = True,  # noqa: FBT001, FBT002
 ) -> ScoreSplitFns:
   """Split :func:`make_score_fn` into a per-structure encode and a per-candidate score.
@@ -348,12 +348,16 @@ def make_score_split_fns(
     because the ligand conditions the ENCODER; ``score_candidate`` never sees them.
   - ``score_candidate(prng_key, sequence, enc, coords, mask, residue_index, chain_index, *,
     multi_state_strategy="arithmetic_mean", multi_state_temperature=1.0, ar_mask=None) ->
-    (nll, logits, decoding_order)`` -- the same three outputs as ``make_score_fn``'s function,
-    with the same key derivation (decoding-order draw, then ``score_conditional.split_keys``).
-    ``ar_mask=None`` scores under ``full_context_ar_mask(L)`` (``1 - I``: direct self-edge
-    masked, cyclic across decoder layers -- NOT upstream decoded-last ``conditional_probs``;
-    see :func:`decoded_last_ar_mask`); an ``(L, L)`` array scores under that visibility
-    pattern instead (``ar_mask[i, j] == 1`` iff i sees j, zero diagonal).
+    (nll, logits, None)`` -- returns ``(nll, logits)`` matching ``make_score_fn`` and
+    explicit ``None`` in the third slot because split-path scoring never draws a decoding
+    order (#3625). ``ar_mask=None`` scores under ``full_context_ar_mask(L)`` (``1 - I``:
+    direct self-edge masked, cyclic across decoder layers -- NOT upstream decoded-last
+    ``conditional_probs``; see :func:`decoded_last_ar_mask`); an ``(L, L)`` array scores
+    under that visibility pattern instead (``ar_mask[i, j] == 1`` iff i sees j, zero
+    diagonal).
+  - ``score_pairs(prng_keys, sequences, ar_masks, enc, coords, mask, residue_index,
+    chain_index, ...) -> (nll, logits, None)`` -- scores all ``K * C`` ``(mask, sequence)``
+    pairs in one jitted program, with ``None`` in the third slot.
 
   ``encode_structure`` takes an optional ``backbone_noise`` level and ``noise_key``
   (defaults ``0.0`` / ``None``, which reproduce the old noise-free encoding exactly). Sharing
@@ -363,14 +367,16 @@ def make_score_split_fns(
 
   Args:
     model: Protein or Ligand Equinox checkpoint.
-    decoding_order_fn: Decoding order (drawn for key parity with ``make_score_fn``; neither the
-      full-context default mask nor a caller-supplied ``ar_mask`` depends on it).
+    decoding_order_fn: Deprecated and ignored; retained only for signature compatibility.
+      Split-path scoring always uses ``full_context_ar_mask(L)`` or the caller-supplied
+      ``ar_mask`` / ``ar_masks`` and never draws or returns a decoding order (#3625).
     inference: Use ``eqx.nn.inference_mode`` when True.
 
   Returns:
-    A :class:`ScoreSplitFns` of two functions that call process-wide jitted kernels with
+    A :class:`ScoreSplitFns` of functions that call process-wide jitted kernels with
     ``model`` bound, so repeated factory calls share one compile per shape (#3484).
   """
+  del decoding_order_fn
   if inference and isinstance(model, eqx.Module):
     model = eqx.nn.inference_mode(model, value=True)
 
@@ -421,10 +427,9 @@ def make_score_split_fns(
     ] = "arithmetic_mean",
     multi_state_temperature: float = 1.0,
     ar_mask: jax.Array | None = None,
-  ) -> tuple[jax.Array, jax.Array, jax.Array]:
+  ) -> tuple[jax.Array, jax.Array, None]:
     return _score_candidate_kernel(
       model,
-      decoding_order_fn,
       prng_key,
       sequence,
       enc,
@@ -453,10 +458,9 @@ def make_score_split_fns(
     ] = "arithmetic_mean",
     multi_state_temperature: float = 1.0,
     chunk_size: int | None = None,
-  ) -> tuple[jax.Array, jax.Array, jax.Array]:
+  ) -> tuple[jax.Array, jax.Array, None]:
     return _score_pairs_kernel(
       model,
-      decoding_order_fn,
       prng_keys,
       sequences,
       ar_masks,
@@ -524,7 +528,6 @@ def _encode_structure_kernel(
 @eqx.filter_jit
 def _score_pairs_kernel(
   model: ModelProtocol,
-  decoding_order_fn: DecodingOrderFn,
   prng_keys: jax.Array,
   sequences: jax.Array,
   ar_masks: jax.Array,
@@ -536,7 +539,7 @@ def _score_pairs_kernel(
   multi_state_strategy: Literal["arithmetic_mean", "geometric_mean", "product"],
   multi_state_temperature: jax.Array,
   chunk_size: int | None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, None]:
   """Score every (mask, sequence) pair against one encoding in ONE program (#3485).
 
   ``sequences`` is ``(C, L)`` token ids, ``ar_masks`` is ``(K, L, L)`` and ``prng_keys`` is
@@ -547,17 +550,17 @@ def _score_pairs_kernel(
   size static, so a second call with the same shapes reuses the executable; a ``lax.map`` built
   around a per-call closure recompiled on every call (2.7-3.1 s at K=64, C=7, L=512 on GPU).
 
-  Returns ``(nll, logits, decoding_order)`` with a leading ``K * C`` pair axis.
+  Returns ``(nll, logits, None)`` with a leading ``K * C`` pair axis (no decoding order is
+  drawn or used; #3625).
   """
   from xtrax.transforms.map import chunked_map  # noqa: PLC0415
 
   n_seq = sequences.shape[0]
 
-  def _one(pair: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+  def _one(pair: jax.Array) -> tuple[jax.Array, jax.Array, None]:
     k, n = pair // n_seq, pair % n_seq
     return _score_candidate_kernel(
       model,
-      decoding_order_fn,
       prng_keys[n],
       jax.nn.one_hot(sequences[n], 21),
       enc,
@@ -576,7 +579,6 @@ def _score_pairs_kernel(
 @eqx.filter_jit
 def _score_candidate_kernel(
   model: ModelProtocol,
-  decoding_order_fn: DecodingOrderFn,
   prng_key: jax.Array,
   sequence: jax.Array,
   enc: EncoderOutput,
@@ -587,13 +589,12 @@ def _score_candidate_kernel(
   multi_state_strategy: Literal["arithmetic_mean", "geometric_mean", "product"],
   multi_state_temperature: jax.Array,
   ar_mask: jax.Array | None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, None]:
   """Decode + NLL for one candidate (see :func:`make_score_split_fns`). Jitted once per shape."""
   L = sequence.shape[0]
-  # Same key path as score_sequence: the order draw advances the key, then the kernel's split.
-  decoding_order, prng_key = decoding_order_fn(prng_key, L, None, None)
-  # ``ar_mask=None`` keeps the full-context default, so a caller that passes nothing traces the
-  # exact program it always did. A supplied (L, L) mask replaces it -- see ScoringSpecification.
+  # ``ar_mask=None`` keeps the full-context default (``1 - I``); a supplied (L, L) mask replaces
+  # it -- see ScoringSpecification. No decoding order participates in scoring, so none is drawn
+  # and the third return slot is ``None`` (#3625).
   bundle, config = build_inference_bundle(
     coords=structure_coordinates,
     mask=mask,
@@ -613,7 +614,7 @@ def _score_candidate_kernel(
   _, k_dec = score_conditional.split_keys(prng_key)
   logits = score_conditional.score_from_encoding(model, k_dec, enc, bundle, config, stage_set)
   nll = _nll_from_logits(logits, sequence, mask)
-  return nll, logits, decoding_order
+  return nll, logits, None
 
 
 def score(

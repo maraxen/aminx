@@ -153,7 +153,7 @@ def _rows(mode: str, extents: tuple[int, ...]) -> list[LoopRow]:
 
 
 def _first_of(outs: Any) -> tuple[Any, Any, Any]:
-  return outs[0][0], outs[1][0], outs[2][0]
+  return outs[0][0], outs[1][0], None if outs[2] is None else outs[2][0]
 
 
 def _mask_fold(real: Callable[..., Any]) -> Callable[..., Any]:
@@ -178,7 +178,7 @@ def _seq_fold(real: Callable[..., Any]) -> Callable[..., Any]:
 
     def one(sequence: jax.Array) -> Any:
       replaced = list(args)
-      replaced[3] = sequence
+      replaced[2] = sequence
       return real(*replaced)
 
     return _first_of(jax.vmap(one)(one_hot))
@@ -198,7 +198,7 @@ def _reencode(real: Callable[..., Any]) -> Callable[..., Any]:
 
   def bad(*args: Any) -> tuple[Any, Any, Any]:
     _SENTINEL["reencode"] += 1
-    model, coords, mask, residue_index, chain_index = args[0], args[5], args[6], args[7], args[8]
+    model, coords, mask, residue_index, chain_index = args[0], args[4], args[5], args[6], args[7]
     if getattr(coords, "ndim", 0) == 4:
       coords = coords[0]
       mask = mask[0]
@@ -349,7 +349,7 @@ def _direct_submodules(real: Callable[..., Any]) -> Callable[..., Any]:
 
   def bad(*args: Any) -> tuple[Any, Any, Any]:
     _SENTINEL["direct"] += 1
-    model, coords, mask, residue_index, chain_index = args[0], args[5], args[6], args[7], args[8]
+    model, coords, mask, residue_index, chain_index = args[0], args[4], args[5], args[6], args[7]
     if getattr(coords, "ndim", 0) == 4:
       coords = coords[0]
       mask = mask[0]
