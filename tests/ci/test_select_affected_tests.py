@@ -230,7 +230,9 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         # 261124 (#3565): 60 -> 64. The LASEr PDB sink adds one legitimately selected file
         # (tests/families/laser_mpnn/test_pdb_sink.py), taking the count to exactly 60. The
         # isolation claim is the Potts/EBM exclusions above; this is a size ceiling.
-        self.assertLess(len(laser_res.selected_tests), 64)
+        # 261130 (#3679/#313): 64 -> 68. aminx#313 added legitimately selected LASEr test files
+        # (tests/families/laser_mpnn/test_hydrogens_out.py, tests/port/test_laser_h_out.py).
+        self.assertLess(len(laser_res.selected_tests), 68)
 
         # 3. EBM model change selects EBM tests and excludes Potts / LASEr tests
         ebm_res = selector.select_tests(

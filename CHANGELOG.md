@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **FrustraMPNN** loads pinned, sha-checked weights from the registry (Hub revision 3070f2dd); the implicit ~/repos / outputs / tests/data/fixtures search is removed; model_local_path is the override.
+- **FrustraMPNN** loads pinned, sha-checked weights from the registry. The registry row pins its own Hub revision (3070f2dd) and campaign unit hashes are unchanged. The implicit ~/repos / outputs / tests/data/fixtures search is removed; model_local_path is the override.
 - **LASEr PDB output** now follows upstream ``run_inference.py`` for titratable hydrogens and the backbone amide. Histidine loses HD1 at both the heavy and protonated widths, and the residue name stays HIS. A disulfide-bonded cysteine loses HG. Protonated output gains a backbone H on non-proline residues whose phi is finite. Heavy-width output is cleaned and does not gain that backbone H. Unknown residues (UNK, LASEr letter X) name their two alpha hydrogens HA2 and HA3; upstream labels those glycine-geometry slots CB and HA.
 
 ## 0.5.5 (2026-11-20)

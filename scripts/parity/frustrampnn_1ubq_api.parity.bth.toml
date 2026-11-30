@@ -31,7 +31,7 @@ hf_revision = "3070f2dd4ec9e495ec225f09930996b7fef2f714"
 attested_source_checkpoint = "megascale_default_la-true_esm-False_split1.ckpt"
 attested_source_checkpoint_sha256 = "eb54019295c8000a1006d7955ab43100e67687daa4cef18e1b3541c5cb881cfa"
 source_checkpoint_status = "attested_only_source_deleted"
-provenance_note = "registry pin consumed by runner.score through FrustraMPNNDriver.load_model; sha256 is family_checkpoints()[megascale_default_la-true_esm-False_split1].sha256 and hf_revision is aminx.io.weights.HF_REVISION"
+provenance_note = "registry pin consumed by runner.score through FrustraMPNNDriver.load_model; sha256 is family_checkpoints()[megascale_default_la-true_esm-False_split1].sha256 and hf_revision is the registry row's pinned revision (family_weights.json), not aminx.io.weights.HF_REVISION"
 
 [[reference]]
 id = "frustrampnn-1ubq"

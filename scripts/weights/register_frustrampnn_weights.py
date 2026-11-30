@@ -2,7 +2,8 @@
 """Register the pinned FrustraMPNN archive in ``family_weights.json``.
 
 Downloads ``megascale_default_la-true_esm-False_split1.eqx.zst`` and its manifest from
-``maraxen/aminx`` at :data:`aminx.io.weights.HF_REVISION`, then checks:
+``maraxen/aminx`` at :data:`PINNED_HUB_REVISION` (the registry row's pinned Hub revision),
+then checks:
 
 - the archive sha256 is the LFS pin ``c615c554…``;
 - the manifest ``artifact_sha256`` equals that archive sha256;
@@ -44,6 +45,9 @@ CHECKPOINT_ID = "megascale_default_la-true_esm-False_split1"
 FAMILY = "frustrampnn"
 FILENAME = f"{CHECKPOINT_ID}.eqx.zst"
 MANIFEST_FILENAME = f"{CHECKPOINT_ID}.manifest.json"
+# Hub commit the frustrampnn registry row pins. Not aminx.io.weights.HF_REVISION: a global
+# bump rehashes every Hub-resolved campaign unit.
+PINNED_HUB_REVISION = "3070f2dd4ec9e495ec225f09930996b7fef2f714"
 # LFS sha256 of the archive at Hub revision 3070f2dd.
 PINNED_ARTIFACT_SHA256 = "c615c554a77fd0ea569ce342ca5d2679896f8b5cf603ad7997c6bedeed8582eb"
 REGISTRY_PATH = REPO / "tests" / "knob_gate" / "checkpoint_registry.json"
@@ -145,10 +149,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
     raise RuntimeError(msg)
 
   archive = Path(
-    hf_hub_download(weights.HF_REPO_ID, FILENAME, revision=weights.HF_REVISION),
+    hf_hub_download(weights.HF_REPO_ID, FILENAME, revision=PINNED_HUB_REVISION),
   )
   manifest_path = Path(
-    hf_hub_download(weights.HF_REPO_ID, MANIFEST_FILENAME, revision=weights.HF_REVISION),
+    hf_hub_download(weights.HF_REPO_ID, MANIFEST_FILENAME, revision=PINNED_HUB_REVISION),
   )
   archive_sha = _sha256(archive)
   manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -199,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
       "sha256": archive_sha,
       "manifest_filename": MANIFEST_FILENAME,
       "manifest_sha256": _sha256(manifest_path),
+      "revision": PINNED_HUB_REVISION,
     }
     args.write_table.write_text(
       builder.render_table(builder.assemble_table([row], pinned)),
