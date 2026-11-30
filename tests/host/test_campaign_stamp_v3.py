@@ -386,3 +386,50 @@ def test_input_hash_handles_directories_and_unresolvable_entries(tmp_path):
 
     _, comps2 = compute_unit_input_hash({"inputs": ["1ubq", "/no/such/file.pdb"], "output_h5_path": "x"})
     assert [e["kind"] for e in comps2["inputs"]] == ["unresolved", "unresolved"]
+
+
+def test_checkpoint_id_identity_uses_sha256_not_hub_revision(tmp_path, monkeypatch):
+    """Debt #3737: byte-identical Hub revision bumps keep the same unit hash; sha256 changes rehash."""
+    from aminx.io.weights import REVISION_ENV, WeightProvenance
+
+    pdb = tmp_path / "s.pdb"
+    pdb.write_text("one")
+    payload = {"inputs": [str(pdb)], "checkpoint_id": "thermo_mpnn_v1_default", "output_h5_path": "x"}
+    sha_a = "a" * 64
+    sha_b = "b" * 64
+    rev_1 = "5ff5cf1643842ed8eb2d511d0281a5a0db14170e"
+    rev_2 = "3070f2dd11111111111111111111111111111111"
+
+    def _run_with(sha: str, rev: str) -> tuple[str, dict]:
+        monkeypatch.setenv(REVISION_ENV, rev)
+        wp = WeightProvenance(
+            filename="thermo_mpnn_v1_default.eqx.zst",
+            source="hub",
+            path=f"/cache/snapshots/{rev}/thermo_mpnn_v1_default.eqx.zst",
+            sha256=sha,
+            hub_repo_id="maraxen/aminx",
+            hub_revision=rev,
+        )
+        monkeypatch.setattr(campaign, "weight_provenance", lambda _cid: wp)
+        campaign._checkpoint_id_identity.cache_clear()
+        return compute_unit_input_hash(payload)
+
+    try:
+        h_rev1, comps_rev1 = _run_with(sha_a, rev_1)
+        h_rev2, comps_rev2 = _run_with(sha_a, rev_2)
+        assert h_rev1 == h_rev2, "identical sha256 across Hub revisions must keep the same unit input hash"
+        assert "hub_revision" not in comps_rev1["checkpoint"]
+        assert "hub_revision" not in comps_rev2["checkpoint"]
+        assert comps_rev1["checkpoint"]["sha256"] == sha_a
+
+        h_diff_sha, _ = _run_with(sha_b, rev_1)
+        assert h_diff_sha != h_rev1, "different weight sha256 must change the unit input hash"
+
+        # Fallback when sha256 is absent: hub_revision remains part of the identity.
+        h_unpinned_1, comps_u1 = _run_with("", rev_1)
+        h_unpinned_2, comps_u2 = _run_with("", rev_2)
+        assert comps_u1["checkpoint"]["hub_revision"] == rev_1
+        assert comps_u2["checkpoint"]["hub_revision"] == rev_2
+        assert h_unpinned_1 != h_unpinned_2
+    finally:
+        campaign._checkpoint_id_identity.cache_clear()

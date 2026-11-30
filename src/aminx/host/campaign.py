@@ -951,14 +951,19 @@ def _checkpoint_id_identity(checkpoint_id: str, weights_dir_env: str | None, rev
     msg = f"cannot resolve checkpoint {checkpoint_id!r} to hash its weights: {exc}"
     raise InputHashUnavailableError(msg) from exc
   else:
-    return {
+    # Debt #3737: identify by weight bytes (sha256) when present rather than folding
+    # wp.hub_revision into the hash, so additive/byte-identical Hub revision bumps do not
+    # rehash existing campaign units. Keep hub_revision only as a fallback when sha256 is absent.
+    identity: dict[str, Any] = {
       "route": "checkpoint_id",
       "checkpoint_id": checkpoint_id,
       "filename": wp.filename,
       "source": wp.source,
       "sha256": wp.sha256,
-      "hub_revision": wp.hub_revision,
     }
+    if not wp.sha256:
+      identity["hub_revision"] = wp.hub_revision
+    return identity
 
 
 def _checkpoint_identity(payload: Mapping[str, Any]) -> dict[str, Any]:
