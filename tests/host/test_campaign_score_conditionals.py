@@ -58,16 +58,16 @@ _MOVED = 1e-3
 
 # Golden hashes for EXISTING row kinds, computed on origin/main 86a41a03 with the planner calls in
 # _golden_rows(). A change here re-keys every live campaign's resume. The row hashes are unchanged
-# since 86a41a03; the input hashes were re-pinned for SAMPLING_NUMERICS_EPOCH 3 (#3510, 0.5.5) and
-# for sha256-only checkpoint identity (#3737, omitting hub_revision when sha256 is present).
+# since 86a41a03; the input hashes were re-pinned for sha256-only checkpoint identity (#3737) and
+# SAMPLING_NUMERICS_EPOCH 4 (#3501, size_unsized_tiles=True on legacy callers).
 _GOLDEN = {
   "sampling": (
     "927736fd2bbbff7d8e0b7084b0b8260ccadc2ead571db99117c49e31af0b1adf",
-    "4dc81e50c2216fe3b2d7a56c6be1734644f725eca3aaced9ceaa1a84f120b56f",
+    "809358461363dc0dfb71295b109e377377a1936ec0886f0585c873f14db64290",
   ),
   "thermompnn": (
     "56de24863539070943ac73a492b394bc267774af99938b1f98cc3aad30ca3c57",
-    "1594d32c3e80df546531e449b7ea7afc2670de205c16ed640401c6799fd2f639",
+    "ea41bc887815b1333d502126c853b04163756b3c14a541a4f1f66c49b1d096df",
   ),
 }
 

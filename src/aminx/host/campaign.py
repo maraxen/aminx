@@ -66,7 +66,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # S8 length bucketing changes seeded sample outputs, so stamps from epoch 1 are not reused.
 # Epoch 3 (#3510, 0.5.5): LigandMPNN ligand atom-axis padding and score_conditionals N padding change
 # outputs by float reassociation, so a campaign resumed across 0.5.4 -> 0.5.5 recomputes.
-SAMPLING_NUMERICS_EPOCH = 3
+# Epoch 4 (#3501): plan_axis_strategy enables size_unsized_tiles=True on legacy callers, changing
+# float reduction order for over-budget axes, so resumed campaigns recompute rather than mix epochs.
+SAMPLING_NUMERICS_EPOCH = 4
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
