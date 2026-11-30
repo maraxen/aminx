@@ -229,7 +229,7 @@ Spec-challenger (Sonnet, `dsp_1afa7d026ed2ee3e`) returned needs_work.
 
 ## 10. Outcome (2026-11-30)
 
-- **Oracle dumps:** sealed in the titanix CPU torch env (`/home/solab/projects/aminx-oracles/.venv`, upstream at the `VENDOR_PIN` commit), under `AMINX_LASER_ORACLE_DIR=~/projects/aminx-oracles/dumps/b3_laser_owned`.
+- **Oracle dumps:** sealed in the titanix CPU torch env (`/home/solab/projects/aminx-oracles/.venv`, built from the spec now committed at `parity/oracle_envs/laser_torch_cpu`; upstream at the `VENDOR_PIN` commit), under `AMINX_LASER_ORACLE_DIR=~/projects/aminx-oracles/dumps/b3_laser_owned`.
   - `laser_h_out/h_out_f64.npz`: `132da0af58de8e4b34ec7f82e56ade92dbdb256e0281f7f00ec63193e1a7df23`, dumped at 7bbd0868.
   - `laser_h_out/h_out_f32.npz`: `5f327f7da13a43cd426009c475e97a997620ffd49d45eb2d6a17234f0f1dbf54`, dumped at 57afdcde.
   - Existing `oracle_manifest.toml` rows are byte-identical to the backup.

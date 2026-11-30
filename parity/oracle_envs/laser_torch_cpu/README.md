@@ -21,9 +21,11 @@ cd parity/oracle_envs/laser_torch_cpu
 uv sync --frozen            # Python 3.11, CPU torch from the pytorch-cpu index
 ```
 
-Then point the parity tooling at the interpreter with `LASER_ORACLE_PYTHON`
-(`.venv/bin/python`) or `AMINX_LASER_ORACLE_DIR`, as `scripts/parity/dump_laser_oracles.py`
-and the graded parity runs expect.
+Then run `scripts/parity/dump_laser_oracles.py` with this interpreter (`.venv/bin/python`),
+and point graded parity runs at it with `LASER_ORACLE_PYTHON` (PottsMPNN runs use
+`POTTS_ORACLE_PYTHON` / `--oracle-python`). `AMINX_LASER_ORACLE_DIR` is a different setting:
+the directory holding the sealed dumps (on titanix,
+`/home/solab/projects/aminx-oracles/dumps/b3_laser_owned`), not the interpreter.
 
 ## Not in git
 
