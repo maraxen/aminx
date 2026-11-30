@@ -141,12 +141,14 @@ def test_explicit_local_eqx_uses_the_shared_loader(
     path: Path,
     *,
     dtype: str,
+    subtract_mut: bool = False,
     expected_artifact_sha: str | None = None,
   ) -> FrustraMPNN:
     seen["path"] = Path(path)
     seen["dtype"] = dtype
+    seen["subtract_mut"] = subtract_mut
     seen["sha"] = expected_artifact_sha
-    return FrustraMPNN(key=jax.random.PRNGKey(1))
+    return FrustraMPNN(key=jax.random.PRNGKey(1), subtract_mut=subtract_mut)
 
   monkeypatch.setattr("aminx.families.frustra_mpnn.driver.load_frustra_mpnn_eqx", fake_eqx)
   monkeypatch.setattr(
@@ -157,11 +159,13 @@ def test_explicit_local_eqx_uses_the_shared_loader(
   )
 
   driver = FrustraMPNNDriver()
-  model = driver.load_model(local_path=archive, dtype="float32")
+  model = driver.load_model(local_path=archive, dtype="float32", subtract_mut=True)
 
   assert isinstance(model, FrustraMPNN)
   assert seen["path"] == archive
   assert seen["dtype"] == "float32"
+  assert seen["subtract_mut"] is True
+  assert model.subtract_mut is True
   assert seen["sha"] is None
   assert driver.weight_provenance is not None
   assert driver.weight_provenance.source == "unpinned"
@@ -213,3 +217,40 @@ def test_frustrampnn_registry_row_when_table_is_written() -> None:
   assert row.filename == module.FILENAME
   assert row.manifest_filename == module.MANIFEST_FILENAME
   assert row.sha256 == module.PINNED_ARTIFACT_SHA256
+
+
+def test_eqx_loader_sets_static_subtract_mut(tmp_path: Path) -> None:
+  """``subtract_mut`` is a static field, so it must come from the skeleton, not ``tree_at``."""
+  import hashlib
+  import io
+  import json
+
+  import equinox as eqx
+  import zstandard as zstd
+
+  from aminx.families.frustra_mpnn.weights import load_frustra_mpnn_eqx
+
+  buffer = io.BytesIO()
+  eqx.tree_serialise_leaves(buffer, FrustraMPNN(key=jax.random.PRNGKey(3)))
+  payload = zstd.ZstdCompressor().compress(buffer.getvalue())
+  archive = tmp_path / "toy.eqx.zst"
+  archive.write_bytes(payload)
+  digest = hashlib.sha256(payload).hexdigest()
+  (tmp_path / "toy.manifest.json").write_text(
+    json.dumps({"artifact_sha256": digest}), encoding="utf-8"
+  )
+
+  plain = load_frustra_mpnn_eqx(archive, dtype="float32")
+  subtracting = load_frustra_mpnn_eqx(
+    archive, dtype="float32", subtract_mut=True, expected_artifact_sha=digest
+  )
+
+  assert plain.subtract_mut is False
+  assert subtracting.subtract_mut is True
+  assert jax.tree_util.tree_all(
+    jax.tree_util.tree_map(
+      lambda a, b: bool((a == b).all()),
+      eqx.filter(plain, eqx.is_array),
+      eqx.filter(subtracting, eqx.is_array),
+    )
+  )
