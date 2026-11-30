@@ -123,3 +123,5 @@ implemented in aminx#313, under the owner decisions recorded in the spec (§7):
 - the cleanup always runs;
 - backbone N-H is added only when `build_hydrogens` is set;
 - the parity reference is `run_inference.py`.
+
+Graded parity run `4ba26541` (pass) and the sealed `laser_h_out` dumps are recorded in the spec's §10.

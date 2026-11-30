@@ -1,7 +1,7 @@
 ---
 title: LASEr backbone N-H and titratable-H parity in the PDB sink (ADR 261004 Option B)
 description: Port upstream LASErMPNN impute_backbone_nh_coords and cleanup_titratable_hydrogens into aminx's pdb_sink with an additive f32 oracle dump; Option B is ~40 executable lines, not an epic
-status: draft
+status: implemented
 task_id: 261129_laser-h-parity-port
 date: '261129'
 backlog_ids: ''
@@ -215,3 +215,30 @@ Spec-challenger (Sonnet, `dsp_1afa7d026ed2ee3e`) returned needs_work.
 | 10 | Tier P shares the unmeasured floor | **Accepted** as a risk (§8) |
 | 11 | Assert the resname stays HIS | **Accepted** (D2) |
 | 12 | X→G and the batch mask are vacuous; use `LASER_ALPHABET`; default output changes | **Accepted** (D1, D4, §8) |
+
+### Code review and runtime findings (after R2)
+
+| Source | Finding | Disposition |
+|---|---|---|
+| Sonnet code review (`dsp_f6e52dda264b4c64`) | f64 dump built outside `f64_runtime`, so upstream NH was f32-rounded | **Fixed** (7bbd0868): f64 dump under `f64_runtime(RBF_Encoding)`, dtype asserted per array |
+| Sonnet code review | Graded vehicle could pass on a truncated dump | **Fixed**: `coverage_ok` (3 pinned checkpoints × the fixture set) is in the pass condition |
+| Sonnet code review | No chain-break test; f64-phi rounding test not discriminating; cleanup control compared two dump arrays | **Fixed** (7bbd0868) |
+| titanix f32 dump | `fa_pre` asserted f32, but upstream `build_rotamers` returns float64 on the f32 path | **Fixed** (57afdcde): `fa_pre` is float64 in both files |
+| titanix narrow run | Four test-construction bugs: proxide reads HIS back as HIE; HD1 is also a ring H on PHE/TYR/TRP; collinear input broke featurize's hull; a letter permutation without rebuilt coordinates | **Fixed** (57afdcde) |
+| titanix un-graded wave | Upstream names X's two alpha hydrogens CB/HA (`x_placeholder`) | **OD12** (fc792518): HA2/HA3, disclosed in the sidecar before grading |
+
+## 10. Outcome (2026-11-30)
+
+- **Oracle dumps:** sealed in the titanix CPU torch env (`/home/solab/projects/aminx-oracles/.venv`, upstream at the `VENDOR_PIN` commit), under `AMINX_LASER_ORACLE_DIR=~/projects/aminx-oracles/dumps/b3_laser_owned`.
+  - `laser_h_out/h_out_f64.npz`: `132da0af58de8e4b34ec7f82e56ade92dbdb256e0281f7f00ec63193e1a7df23`, dumped at 7bbd0868.
+  - `laser_h_out/h_out_f32.npz`: `5f327f7da13a43cd426009c475e97a997620ffd49d45eb2d6a17234f0f1dbf54`, dumped at 57afdcde.
+  - Existing `oracle_manifest.toml` rows are byte-identical to the backup.
+- **Tests on titanix at fc792518:**
+  - narrow CPU 39/39;
+  - `laser_h_out` wave 254/254;
+  - `laser_rotamers` wave 315/315;
+  - consumers (`test_sample.py`, `test_x_draw_registry.py`) 26/26.
+- **CI** run 46439706121: green, 645 passed in the shard.
+- **Graded run `4ba26541-2336-4b98-8715-63aa97dbf2a9`** (`bth run` on titanix):
+  - outcome **pass**, `git_dirty` false, git fc792518, sidecar sha `bac9c7d7…`.
+  - The vehicle does not persist its result payload, so per-tier margins were not retained. The evaluated outcome is the record.
