@@ -1,0 +1,47 @@
+[metadata]
+title = "LASEr backbone N-H and titratable-H parity"
+created = "261129"
+schema_version = "0.3"
+
+[experiment]
+hypothesis = "Aminx backbone NH imputation and titratable-H cleanup match upstream run_inference.py inside the pre-registered bands, and both near-miss controls plus the skipped-cleanup control fail."
+stage_name = "confirmation"
+novel = false
+
+[outcomes.pass]
+condition = "clean = 'pass' AND n_controls > 0 AND n_controls_failed = n_controls"
+decision = "Tier K, Tier P, the writer check and the synthetic rows are inside the pre-registered bands, and every negative control failed."
+reasoning = "f32 Tier K is within 5e-5, f64 Tier K within 1e-9, Tier P within 1e-4, synthetic rows match exactly, writer names match and coordinates agree at PDB precision, and the bond, dihedral and cleanup controls all fail."
+is_residual = false
+adversarial_check = "NOT (clean = 'pass' AND n_controls > 0 AND n_controls_failed = n_controls)"
+
+[outcomes.fail]
+condition = "NOT (clean = 'pass' AND n_controls > 0 AND n_controls_failed = n_controls)"
+decision = "Do not treat the hydrogen output as parity; a band or a negative control failed."
+reasoning = "A Tier K, Tier P, writer or synthetic miss, or a negative control that does not fail, falsifies the vehicle."
+is_residual = true
+adversarial_check = "clean = 'pass' AND n_controls > 0 AND n_controls_failed = n_controls"
+
+[result_schema]
+clean = "str"
+tier_k_f32 = "float"
+tier_k_f64 = "float"
+tier_p = "float"
+writer = "str"
+synthetic = "str"
+n_controls = "int"
+n_controls_failed = "int"
+
+[dependencies]
+aminx_version = { type = "git_sha", required = true, doc = "aminx commit SHA" }
+
+[data]
+reference = "LASErMPNN run_inference.py (OD3): output_protein_structure, RotamerBuilder.impute_backbone_nh_coords, RotamerBuilder.cleanup_titratable_hydrogens. The detector argument is unused."
+oracle_dir_env = "AMINX_LASER_ORACLE_DIR (default ~/projects/aminx-oracles/dumps/b3_laser_owned)"
+oracle_files = "laser_h_out/h_out_f32.npz and laser_h_out/h_out_f64.npz"
+tolerances = "FIXED a priori and not revisable after measurement. Tier K f32 atol=5e-5 rtol=0. Tier K f64 atol=1e-9 rtol=0. Tier P atol=1e-4. Synthetic rows exact. Writer atom names and order exact; coordinates at PDB column precision (atol 5e-4)."
+negative_controls = "bond length 1.001 A must fail Tier K f32; dropping +180 must fail Tier K f32; skipping cleanup must fail the NaN-mask check on the synthetic Cys 2.0 A row and on every His row"
+pass_rule = "Tier K f32, Tier K f64, Tier P, the writer check and the synthetic rows are all within tolerance AND every negative control fails"
+
+[provenance]
+note = "Graded invocation reads the sealed npz and writes $BTH_RESULTS_PATH. The dump and this grade are not run by the implementer. Tolerances above are the spec section 4 and section 5 pre-registration."

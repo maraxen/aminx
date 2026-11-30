@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **LASEr PDB output** now follows upstream ``run_inference.py`` for titratable hydrogens and the backbone amide. Histidine loses HD1 at both the heavy and protonated widths, and the residue name stays HIS. A disulfide-bonded cysteine loses HG. Protonated output gains a backbone H on non-proline residues whose phi is finite. Heavy-width output is cleaned and does not gain that backbone H.
+
 ## 0.5.5 (2026-11-20)
 
 ### Fixed

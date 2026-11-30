@@ -182,7 +182,7 @@ A missing manifest row hard-fails, mirroring `laser_rotamers/algo.py:60-63`.
 - **OD8. Same PR:** the T6 ADR amendment and the implementation ship in #313.
 - **OD9. Release:** an Unreleased changelog entry, no version bump.
 - **OD10. Runs:** narrow pytest and the graded `bth run` happen on titanix from a pushed commit. CI gates the full suite.
-- **OD11. Finish:** when CI is green, the graded run passes and review is clean, #313 is marked ready for review. The owner merges.
+- **OD11. Finish (revised 2026-11-29 by the owner):** the orchestrator merges #313 itself once CI is green, the graded run records `pass` with every negative control failing, and review is clean. If any of these falls short, it stops and reports instead.
 
 ## 8. Risks
 

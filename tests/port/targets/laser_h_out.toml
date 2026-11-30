@@ -1,0 +1,28 @@
+# laser_h_out: backbone amide H and titratable-H cleanup.
+# Tier K is the band this file's tolerance_policy strings report.
+# Tier P is atol 1e-4 (the laser_rotamers f32 floor). Synthetic rows are exact.
+# These atols are fixed a priori and are NOT measured.
+[port]
+wave_id = "laser_h_out"
+oracle_id = "ref:tests/port/reference/laser_h_out:v1"
+symbol_qualname = "aminx.families.laser_mpnn.hydrogens_out.impute_backbone_nh"
+reference_subtree = "reference/laser_h_out"
+
+[capabilities]
+stochastic = false
+dynamic_shape = true
+
+[parity]
+ad_critical = false
+ad_critical_justification = ""
+tolerance_policy_f64 = "rtol=0,atol=1e-9"
+tolerance_policy_f32 = "rtol=0,atol=5e-5"
+max_traces = 1
+
+[access]
+reference_write_identities = ["reference-vendor"]
+fixer_read_only_on_reference = true
+
+[tolerance_basis]
+f64_atol_basis = "Tier K f64 atol 1e-9, laser_rotamers precedent; NOT measured"
+f32_atol_basis = "Tier K f32 atol 5e-5 rtol 0, fixed a priori; Tier P atol 1e-4; synthetic exact; NOT measured"

@@ -13,11 +13,15 @@ unused ``output_protein_structure_numpy`` writes 1.0 on every protein atom.
 This writer follows that probability rule, including at positions the user
 fixed, and writes ligand B-factors as 0.0. Further divergences:
 
-- No backbone amide N-H imputation, so backbone H is absent.
-- No titratable-H cleanup: no cysteine disulfide or HG handling, and no
-  histidine tautomer choice. Rotatable hydrogens are written as
-  ``build_rotamers`` placed them.
-- Atom order within a residue is dataset slot order, not IUPAC order.
+- His is always HIE, as upstream; the residue name stays ``HIS``. Every
+  histidine loses HD1.
+- A disulfide-bonded cysteine loses HG when its SG is strictly under 2.5 Å
+  from another cysteine SG in the same structure.
+- Heavy-width output gets that cleanup but no backbone amide N-H. Upstream
+  always protonates. Protonated output appends backbone ``H`` after the
+  residue's other atoms when the imputed coordinate is finite.
+- Atom order within a residue is dataset slot order, not IUPAC order. The
+  backbone ``H``, when present, is last.
 - Ligand coordinates are the input coordinates, not the noised backbone.
   Noncanonical methyl caps are synthetic and are not written.
 - B-factors print with the PDB column's two decimals.
@@ -45,6 +49,7 @@ from aminx.families.laser_mpnn.featurize import (
   canonical_resname,
   residue_atom_names,
 )
+from aminx.families.laser_mpnn.hydrogens_out import cleanup_titratable, impute_backbone_nh
 
 _MAX_PDB_ATOMS = 99_999
 _Provenance = Literal["none", "sidecar"]
@@ -94,6 +99,10 @@ def _check_layout(
   if resnums != length:
     msg = f"pdb_resnums length {resnums} does not match sequence length {length}"
     raise ValueError(msg)
+  phi_psi = np.asarray(features.phi_psi_angles)
+  if phi_psi.shape != (length, 2):
+    msg = f"phi_psi_angles shape {phi_psi.shape} != ({length}, 2)"
+    raise ValueError(msg)
   # ``build_rotamers(..., add_nonrotatable_hydrogens=True)`` pads one NaN column
   # past the protonated name table. Drop it. A finite value there is not an atom.
   if width == MAX_PROTONATED_ATOMS + 1:
@@ -109,15 +118,35 @@ def _check_layout(
   raise ValueError(msg)
 
 
+def _with_backbone_nh(
+  names: np.ndarray,
+  xyz: np.ndarray,
+  present: np.ndarray,
+  nh: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+  """Append one backbone ``H`` column. A non-finite NH is not an atom."""
+  if nh is None:
+    return names, xyz, present
+  amide = np.asarray(nh, dtype=np.float32)
+  finite = np.isfinite(amide).all(axis=-1)
+  return (
+    np.concatenate([names, np.full((names.shape[0], 1), "H", dtype=object)], axis=1),
+    np.concatenate([xyz, amide[:, None, :]], axis=1),
+    np.concatenate([present, finite[:, None]], axis=1),
+  )
+
+
 def _protein_rows(
   features: LaserFeatures,
   sequence: np.ndarray,
   xyz: np.ndarray,
   probability: np.ndarray,
   table: np.ndarray,
+  nh: np.ndarray | None = None,
 ) -> tuple[np.ndarray, ...]:
   names = np.asarray(table[sequence], dtype=object)
   present = np.isfinite(xyz).all(axis=-1)
+  names, xyz, present = _with_backbone_nh(names, xyz, present, nh)
   if bool((present & (names == "")).any()):
     msg = "a placed atom has no dataset name"
     raise ValueError(msg)
@@ -212,7 +241,14 @@ def build_full_protein(
   xyz = np.asarray(coords)
   probability = np.asarray(token_prob, dtype=np.float32)
   table, xyz = _check_layout(features, sequence, xyz, probability)
-  rows = _protein_rows(features, sequence, xyz, probability, table)
+  length = int(sequence.shape[0])
+  phi = np.asarray(features.phi_psi_angles[:, :1], dtype=np.float32)
+  batch = np.zeros(length, dtype=np.int64)
+  cleaned = cleanup_titratable(xyz, sequence, batch)
+  nh = None
+  if table is _PROTONATED_NAMES:
+    nh = impute_backbone_nh(xyz, sequence, phi, dtype=np.float32)
+  rows = _protein_rows(features, sequence, cleaned, probability, table, nh)
   return _as_protein(_append_real_ligand(features, rows))
 
 

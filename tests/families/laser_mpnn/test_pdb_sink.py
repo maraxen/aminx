@@ -74,8 +74,22 @@ def _columns(line: str) -> dict[str, object]:
   }
 
 
+def _expected_atom_names(letter: str, *, protonated: bool, phi_finite: bool) -> list[str]:
+  """Dataset names after cleanup, plus backbone H when the protonated sink places it.
+
+  Histidine loses HD1 at both widths. A lone cysteine keeps HG. Backbone H is
+  only appended for protonated output with a finite phi, and never for proline.
+  """
+  names = list(residue_atom_names(letter, protonated=protonated))
+  if letter == "H":
+    names.remove("HD1")
+  if protonated and phi_finite and letter != "P":
+    names.append("H")
+  return names
+
+
 def test_builder_names_drop_nan_slots(tmp_path: Path) -> None:
-  """Finite slots keep their dataset names; one extra NaN drops exactly one atom."""
+  """Finite slots keep their dataset names; cleanup drops His HD1; one extra NaN drops one atom."""
   from aminx.families.laser_mpnn.pdb_sink import build_full_protein
 
   path = tmp_path / "one.pdb"
@@ -90,21 +104,29 @@ def test_builder_names_drop_nan_slots(tmp_path: Path) -> None:
     + "\n",
   )
   features = featurize(path)
+  phi_finite = bool(np.isfinite(np.asarray(features.phi_psi_angles)[0, 0]))
   for protonated in (False, True):
     width = MAX_PROTONATED_ATOMS if protonated else MAX_ATOMS
     for letter in LASER_ALPHABET:
       coords = _coords_for(letter, protonated=protonated)
       named = len(residue_atom_names(letter, protonated=protonated))
+      expected = _expected_atom_names(letter, protonated=protonated, phi_finite=phi_finite)
       index = np.array([LASER_ALPHABET.index(letter)], dtype=np.int64)
       built = build_full_protein(features, index, coords, np.array([0.5], dtype=np.float32))
       atom_names = [str(name) for name in built.atom_names]
-      assert len(atom_names) == named
+      assert atom_names == expected
       assert "" not in atom_names
       assert [str(element) for element in built.elements] == [name[0] for name in atom_names]
+      if letter == "H":
+        assert "HD1" not in atom_names
+        assert [str(name) for name in built.res_names] == ["HIS"] * len(atom_names)
       punched = np.array(coords, copy=True)
       punched[0, named - 1] = np.nan
       shorter = build_full_protein(features, index, punched, np.array([0.5], dtype=np.float32))
-      assert len(shorter.atom_names) == named - 1
+      dropped = residue_atom_names(letter, protonated=protonated)[-1]
+      assert [str(name) for name in shorter.atom_names] == [
+        name for name in expected if name != dropped
+      ]
       assert int(np.isfinite(coords).all(-1).sum()) == named
       assert width == coords.shape[1]
 
@@ -133,7 +155,11 @@ def test_builder_broadcasts_probability_hetero_and_resnum(tmp_path: Path) -> Non
   prob = np.array([0.25, 0.873], dtype=np.float32)
   index = np.array([LASER_ALPHABET.index(letter) for letter in letters], dtype=np.int64)
   built = build_full_protein(features, index, coords, prob)
-  counts = np.isfinite(coords).all(-1).sum(1)
+  counts = np.isfinite(coords).all(-1).sum(1).astype(np.int64)
+  counts = np.array(counts, copy=True)
+  counts[letters.index("H")] -= 1
+  assert "HD1" not in [str(name) for name in built.atom_names]
+  assert built.res_names[int(counts[0])] == "HIS"
   expected_b = np.repeat(prob, counts)
   ligand = int((~features.ligand_synthetic).sum())
   protein_atoms = int(counts.sum())
@@ -663,6 +689,7 @@ def _protonated_from_builder(tmp_path: Path):
     pdb_chain_ids=tuple("A" for _ in range(length)),
     pdb_resnums=np.arange(1, length + 1, dtype=np.int64),
     pdb_icodes=tuple(" " for _ in range(length)),
+    phi_psi_angles=np.full((length, 2), np.nan, dtype=np.float64),
   )
   probability = np.full((length,), 0.5, dtype=np.float32)
   return features, sequence, coords, probability
@@ -698,7 +725,13 @@ def test_builder_writes_hydrogens_from_the_protonated_axis(tmp_path: Path) -> No
     hydrogens |= protonated - heavy
   assert hydrogens
   assert written & hydrogens
+  assert "HD1" not in written
+  assert "H" not in written
   assert any(str(row["element"]) == "H" for row in rows)
+  assert all(str(row["resname"]) != "HIE" for row in rows)
+  his_rows = [row for row in rows if LASER_ALPHABET[int(sequence[int(row["resnum"]) - 1])] == "H"]
+  assert his_rows
+  assert {str(row["resname"]) for row in his_rows} == {"HIS"}
 
 
 def test_finite_sentinel_column_raises(tmp_path: Path) -> None:

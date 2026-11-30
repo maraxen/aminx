@@ -104,3 +104,22 @@ user re-decided: a ported writer would have been a third PDB writer in proxide.
   merge.
 - The writer shipped in proxide 0.3.0, and the aminx sink merged in aminx#307 (`22eb9215`). Options A and C are
   therefore complete. Only B remains open.
+
+### Amendment (2026-11-29): Option B was mis-sized
+
+The Option B estimate above is wrong on three points. Upstream code read for spec
+`.praxia/docs/specs/261129_laser-h-parity-port.md` shows:
+
+- **Size.** Parity needs two methods: `impute_backbone_nh_coords` (22 lines,
+  `utils/build_rotamers.py:388-409`) and about 20 executable lines of `cleanup_titratable_hydrogens`
+  (`:411-496`, mostly commented out). The estimate of about 600 lines was wrong.
+- **No H-bond detector.** `cleanup_titratable_hydrogens` is passed `RigorousHydrogenBondNetworkDetector`
+  but never calls it. No detector port and no new weights are needed.
+- **No tautomer choice.** Every His loses HD1 and is written as HIE. The distance-based HID/HIP logic is
+  commented out. A Cys loses HG when its SG is within 2.5 Å of another Cys SG.
+
+aminx's `_extend` already implements the NeRF step, so Option B is one sprint rather than an epic. It is
+implemented in aminx#313, under the owner decisions recorded in the spec (§7):
+- the cleanup always runs;
+- backbone N-H is added only when `build_hydrogens` is set;
+- the parity reference is `run_inference.py`.

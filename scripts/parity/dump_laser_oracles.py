@@ -17,6 +17,11 @@ repeats. It does not write dumps.
 existing sha line. ``torch.rand`` inside ``_masked_sort_for_decoding_order`` is
 the shim in ``oracle_shims/laser.py``. Orders are integers, so f64 is enough.
 
+``--only h_out`` writes ``<out>/laser_h_out/h_out_f32.npz`` and
+``h_out_f64.npz`` the same way (one new sha row each, no existing sha rewritten).
+It is not a member of ``WAVES``. Inputs for the f64 file are ``.double()``.
+``fa_pre`` is cloned before cleanup, which mutates in place.
+
 Writes ``<out>/<wave>/oracle_<prec>.npz`` for each §7.2 LASEr wave
 (``laser_layers``, ``laser_encoder``, ``laser_score``, ``laser_decode_step``,
 ``laser_rotamers``) and ``<out>/oracle_manifest.toml`` (upstream commit via
@@ -1137,6 +1142,296 @@ def _run_order_dumps(
   logger.info("wrote %s (%s)", dest, file_digest)
 
 
+_H_OUT_WIDTH = 24
+_H_OUT_MANY_CYS = 26
+_H_OUT_CASES = ("cys_2.0", "cys_2.5", "cys_3.0", "cys_self", "cys_many", "his")
+
+
+def _h_out_blank(count: int, dtype: torch.dtype) -> torch.Tensor:
+  return torch.full((count, _H_OUT_WIDTH, 3), float("nan"), dtype=dtype)
+
+
+def _h_out_place_cys(
+  coords: torch.Tensor,
+  sulfur: int,
+  hydrogen: int,
+  xs: list[float],
+) -> None:
+  for index, position in enumerate(xs):
+    coords[index, sulfur] = torch.tensor([position, 0.0, 0.0], dtype=coords.dtype)
+    coords[index, hydrogen] = torch.tensor([position, 1.0, 0.0], dtype=coords.dtype)
+
+
+def _h_out_synthetic_case(
+  name: str,
+  dtype: torch.dtype,
+  cys: int,
+  his: int,
+  sulfur: int,
+  hydrogen: int,
+  hd1: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """Width-24 coordinates for one upstream cleanup row. Sequence indices are LASEr's."""
+  if name == "cys_2.0":
+    coords = _h_out_blank(2, dtype)
+    _h_out_place_cys(coords, sulfur, hydrogen, [0.0, 2.0])
+    return coords, torch.full((2,), cys, dtype=torch.long)
+  if name == "cys_2.5":
+    coords = _h_out_blank(2, dtype)
+    _h_out_place_cys(coords, sulfur, hydrogen, [0.0, 2.5])
+    return coords, torch.full((2,), cys, dtype=torch.long)
+  if name == "cys_3.0":
+    coords = _h_out_blank(2, dtype)
+    _h_out_place_cys(coords, sulfur, hydrogen, [0.0, 3.0])
+    return coords, torch.full((2,), cys, dtype=torch.long)
+  if name == "cys_self":
+    coords = _h_out_blank(1, dtype)
+    _h_out_place_cys(coords, sulfur, hydrogen, [0.0])
+    return coords, torch.full((1,), cys, dtype=torch.long)
+  if name == "cys_many":
+    coords = _h_out_blank(_H_OUT_MANY_CYS, dtype)
+    xs = [0.0, 2.0] + [10.0 * float(index) for index in range(2, _H_OUT_MANY_CYS)]
+    _h_out_place_cys(coords, sulfur, hydrogen, xs)
+    return coords, torch.full((_H_OUT_MANY_CYS,), cys, dtype=torch.long)
+  if name == "his":
+    coords = _h_out_blank(2, dtype)
+    coords[:, hd1] = torch.tensor([1.0, 2.0, 3.0], dtype=dtype)
+    coords[:, 0] = torch.tensor([0.0, 0.0, 0.0], dtype=dtype)
+    return coords, torch.full((2,), his, dtype=torch.long)
+  msg = f"unknown synthetic cleanup case {name}"
+  raise RuntimeError(msg)
+
+
+def _h_out_synthetic(
+  builder: torch.nn.Module,
+  detector: torch.nn.Module,
+  dtype: torch.dtype,
+) -> dict[str, np.ndarray]:
+  """Upstream cleanup on the section-4 rows. Stored once per precision file."""
+  from types import SimpleNamespace  # noqa: PLC0415
+
+  from LASErMPNN.utils.constants import (  # noqa: PLC0415
+    aa_short_to_idx,
+    hydrogen_extended_dataset_atom_order,
+  )
+
+  order = hydrogen_extended_dataset_atom_order
+  sulfur = int(order["C"].index("SG"))
+  hydrogen = int(order["C"].index("HG"))
+  hd1 = int(order["H"].index("HD1"))
+  cys = int(aa_short_to_idx["C"])
+  his = int(aa_short_to_idx["H"])
+  payload: dict[str, np.ndarray] = {"synthetic_cases": np.asarray(list(_H_OUT_CASES))}
+  for name in _H_OUT_CASES:
+    coords, sequence = _h_out_synthetic_case(name, dtype, cys, his, sulfur, hydrogen, hd1)
+    pre = coords.clone()
+    batch = SimpleNamespace(batch_indices=torch.zeros(sequence.shape[0], dtype=torch.long))
+    nh = torch.full((sequence.shape[0], 3), float("nan"), dtype=dtype)
+    post = builder.cleanup_titratable_hydrogens(coords, sequence, nh, batch, detector)  # type: ignore[operator]
+    prefix = f"synthetic__{name}__"
+    payload[prefix + "sequence"] = _np(sequence)
+    payload[prefix + "batch_indices"] = _np(batch.batch_indices)
+    payload[prefix + "fa_pre"] = _np(pre)
+    payload[prefix + "fa_post"] = _np(post)
+  return payload
+
+
+def _h_out_writer_rows(
+  fa_post: torch.Tensor,
+  sequence: torch.Tensor,
+  nh: torch.Tensor,
+) -> tuple[list[list[str]], list[np.ndarray]]:
+  """Per-residue names and coords, same loop ``output_protein_structure`` uses."""
+  from LASErMPNN.utils.constants import (  # noqa: PLC0415
+    aa_idx_to_short,
+    dataset_atom_order,
+    hydrogen_extended_dataset_atom_order,
+  )
+
+  extended = int(fa_post.shape[1]) == _H_OUT_WIDTH
+  atom_order = hydrogen_extended_dataset_atom_order if extended else dataset_atom_order
+  names: list[list[str]] = []
+  coords: list[np.ndarray] = []
+  for coord, sequence_index, nh_coord in zip(fa_post, sequence, nh, strict=True):
+    missing = torch.isnan(coord).any(dim=1)
+    kept = coord[~missing]
+    letter = aa_idx_to_short[int(sequence_index.item())]
+    order = atom_order[letter]
+    atom_names = [order[index] for index in range(len(order)) if not bool(missing[index].item())]
+    nh_missing = bool(torch.isnan(nh_coord).any().item())
+    if not nh_missing:
+      atom_names.append("H")
+      kept = torch.cat([kept, nh_coord.reshape(1, 3)], dim=0)
+    names.append(atom_names)
+    coords.append(kept.detach().cpu().numpy().copy())
+  return names, coords
+
+
+def _pack_writer(
+  names: list[list[str]],
+  coords: list[np.ndarray],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+  length = len(names)
+  width = max((len(row) for row in names), default=0)
+  packed_names = np.full((length, width), "", dtype="U4")
+  packed_coords = np.full((length, width, 3), np.nan, dtype=np.float64)
+  counts = np.zeros((length,), dtype=np.int64)
+  for index, (row_names, row_coords) in enumerate(zip(names, coords, strict=True)):
+    count = len(row_names)
+    counts[index] = count
+    if count == 0:
+      continue
+    packed_names[index, :count] = row_names
+    packed_coords[index, :count] = row_coords
+  return packed_names, packed_coords, counts
+
+
+def _h_out_one_fixture(
+  model: torch.nn.Module,
+  fixture: Fixture,
+  dtype: torch.dtype,
+) -> dict[str, np.ndarray]:
+  """One fixture: cloned pre-cleanup coords, NH, cleanup, and the upstream writer."""
+  from LASErMPNN.run_inference import (  # noqa: PLC0415
+    ProteinComplexData,
+    get_protein_hierview,
+    output_protein_structure,
+  )
+
+  view = get_protein_hierview(str(fixture.path))
+  data = ProteinComplexData(view, str(fixture.path), verbose=False)
+  batch = data.output_batch_data(fix_beta=False)
+  _cast_floats(batch, dtype)
+  builder = model.rotamer_builder  # type: ignore[attr-defined]
+  with torch.no_grad():
+    fa = builder.build_rotamers(
+      batch.backbone_coords,
+      batch.chi_angles,
+      batch.sequence_indices,
+      add_nonrotatable_hydrogens=True,
+    )
+    # ``.float()`` / ``.double()`` on an already-that-dtype tensor is not a copy,
+    # and cleanup writes NaNs in place. Bank the pre-cleanup coords first.
+    fa_pre = fa.detach().clone()
+    work = fa.double() if dtype is torch.float64 else fa.float()
+    phi = batch.phi_psi_angles[:, :1].to(dtype=dtype)
+    sequence = batch.sequence_indices
+    nh = builder.impute_backbone_nh_coords(work, sequence, phi)
+    fa_post = builder.cleanup_titratable_hydrogens(
+      work,
+      sequence,
+      nh,
+      batch,
+      model.hbond_network_detector,  # type: ignore[attr-defined]
+    )
+    protein = output_protein_structure(fa_post, sequence, data.residue_identifiers, nh)
+  row_names, row_coords = _h_out_writer_rows(fa_post, sequence, nh)
+  flat_names = [name for row in row_names for name in row]
+  protein_names = [str(name).strip() for name in protein.getNames()]
+  if flat_names != protein_names:
+    msg = f"{fixture.name}: writer atom names disagree with output_protein_structure"
+    raise RuntimeError(msg)
+  if row_coords:
+    stacked = (
+      np.concatenate(row_coords, axis=0)
+      if any(row.size for row in row_coords)
+      else np.zeros((0, 3))
+    )
+  else:
+    stacked = np.zeros((0, 3), dtype=np.float64)
+  protein_coords = np.asarray(protein.getCoords(), dtype=np.float64)
+  if stacked.shape != protein_coords.shape or not np.allclose(
+    stacked, protein_coords, equal_nan=True
+  ):
+    msg = f"{fixture.name}: writer coordinates disagree with output_protein_structure"
+    raise RuntimeError(msg)
+  packed_names, packed_coords, counts = _pack_writer(row_names, row_coords)
+  return {
+    "fa_pre": _np(fa_pre),
+    "phi": _np(phi),
+    "phi_dtype": np.asarray(str(phi.dtype)),
+    "sequence": _np(sequence),
+    "batch_indices": _np(batch.batch_indices),
+    "nh": _np(nh),
+    "fa_post": _np(fa_post),
+    "writer_names": packed_names,
+    "writer_coords": packed_coords,
+    "writer_counts": counts,
+  }
+
+
+def _run_h_out_dumps(
+  args: argparse.Namespace,
+  package: Path,
+  commit: str,
+  pin_weights: dict[str, str],
+) -> None:
+  """Backbone NH and titratable-H cleanup for every fixture and pinned checkpoint."""
+  if args.out is None or args.fixtures_dir is None:
+    msg = "--out and --fixtures-dir are required for --only h_out"
+    raise SystemExit(msg)
+  out = Path(args.out)
+  out.mkdir(parents=True, exist_ok=True)
+  repo = Path(__file__).resolve().parents[2]
+  fixtures = _collect_fixtures(package, Path(args.fixtures_dir), repo)
+  for precision in args.precisions:
+    dtype = _dtype_of(precision)
+    payload: dict[str, np.ndarray] = {
+      "precision": np.asarray(precision),
+      "upstream_commit": np.asarray(commit),
+      "fixture_names": np.asarray([fixture.name for fixture in fixtures]),
+      "checkpoint_ids": np.asarray(list(args.checkpoints)),
+    }
+    synthetic_done = False
+    for checkpoint_id in args.checkpoints:
+      if checkpoint_id not in CHECKPOINTS:
+        msg = f"unknown checkpoint id {checkpoint_id}"
+        raise SystemExit(msg)
+      rel = CHECKPOINTS[checkpoint_id]
+      path = package / rel
+      digest = _sha256_file(path)
+      pinned = pin_weights[Path(rel).name]
+      if digest != pinned:
+        msg = f"sha256 mismatch for {rel}: file {digest} pin {pinned}"
+        raise SystemExit(msg)
+      model, _params, _missing, _unexpected = _load_model(path, precision)
+      if not synthetic_done:
+        payload.update(
+          _h_out_synthetic(
+            model.rotamer_builder,  # type: ignore[attr-defined]
+            model.hbond_network_detector,  # type: ignore[attr-defined]
+            dtype,
+          ),
+        )
+        synthetic_done = True
+      for fixture in fixtures:
+        rows = _h_out_one_fixture(model, fixture, dtype)
+        prefix = f"{checkpoint_id}__{fixture.name}__"
+        for key, value in rows.items():
+          payload[prefix + key] = value
+        logger.info("h_out %s %s %s", checkpoint_id, precision, fixture.name)
+    dest = out / "laser_h_out" / f"h_out_{precision}.npz"
+    file_digest = _save_npz(dest, payload)
+    relative = f"laser_h_out/h_out_{precision}.npz"
+    sidecar = dest.with_suffix(".npz.sha256")
+    if sidecar.is_file() and sidecar.read_text(encoding="utf-8").strip() != file_digest:
+      msg = f"refusing to modify existing sha entry {sidecar}"
+      raise SystemExit(msg)
+    if not sidecar.is_file():
+      sidecar.write_text(file_digest + "\n", encoding="utf-8")
+    _append_dump_row(
+      out / "oracle_manifest.toml",
+      {
+        "wave": "laser_h_out",
+        "precision": precision,
+        "path": relative,
+        "sha256": file_digest,
+        "shimmed": False,
+      },
+    )
+    logger.info("wrote %s (%s)", dest, file_digest)
+
+
 def main() -> None:
   logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
   parser = argparse.ArgumentParser(description=__doc__)
@@ -1149,9 +1444,10 @@ def main() -> None:
   parser.add_argument("--proofread-conditional", action="store_true")
   parser.add_argument(
     "--only",
-    choices=("order",),
+    choices=("order", "h_out"),
     help=(
-      "Write laser_order/order_f64.npz and a new sha entry, and do not regenerate existing dumps."
+      "Write one additive dump and a new sha entry, and do not regenerate existing dumps. "
+      "order: laser_order/order_f64.npz. h_out: laser_h_out/h_out_f32.npz and h_out_f64.npz."
     ),
   )
   args = parser.parse_args()
@@ -1170,6 +1466,9 @@ def main() -> None:
     return
   if args.only == "order":
     _run_order_dumps(args, package, commit, pin_weights)
+    return
+  if args.only == "h_out":
+    _run_h_out_dumps(args, package, commit, pin_weights)
     return
   if args.fixtures_dir is None:
     msg = "--fixtures-dir is required unless --selftest or --only order is set"
