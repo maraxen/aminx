@@ -2650,7 +2650,7 @@ def evaluate_scale_ramp_reports(report_paths: Sequence[str | Path]) -> dict[str,
 
 def _row_cell_key(row: dict[str, Any]) -> GateCellKey:
   if _row_task(row) is not None:
-    # A task row's cell is its condition: task, label, checkpoint and ligand on/off.
+    # A task row's cell is its condition: task, label, checkpoint, ligand on/off, sidechain on/off.
     return (
       str(row["task"]),
       str(row.get("label", "")),
@@ -2658,7 +2658,7 @@ def _row_cell_key(row: dict[str, Any]) -> GateCellKey:
       (),
       (),
       bool(row.get("ligand_conditioning")),
-      False,
+      bool(row.get("sidechain_conditioning")),
     )
   return (
     str(row["fixed_policy"]),

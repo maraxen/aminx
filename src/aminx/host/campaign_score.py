@@ -16,8 +16,8 @@ names everything that determines the output:
 
 * ``inputs``: exactly one structure file; ``chain_id``: chain selection (a list keeps, e.g., a
   protein chain and its own peptide copy);
-* ``checkpoint_id`` (weights hashed by the campaign input hash, revision included via the weights
-  env) and the derived ``model_family``;
+* ``checkpoint_id`` (weights hashed by the campaign input hash by sha256) and the derived
+  ``model_family``;
 * ``sequences``: N fixed sequences as MPNN-alphabet LETTERS, all of the masks' length L. Letters,
   not token ids: an AF-order token array is a valid-looking MPNN token array and silently scores
   the wrong residues, so ids are never accepted here and the letter round trip is asserted;
@@ -28,6 +28,13 @@ names everything that determines the output:
 * ``designable_mask``: ``(L,)`` 0/1; ``fixed_position_context``: a free-text label of the rule
   the masks were built with (recorded and hashed, not interpreted);
 * ``ligand_context_path`` (optional, LigandMPNN only): its bytes enter the input hash;
+* ``fixed_mask`` (optional, LigandMPNN only, #3534): ``(L,)`` 0/1 vector naming positions whose
+  input-structure heavy side-chain atoms (``atom_37``) condition LigandMPNN's atomic-context
+  encoder (``1`` = fixed/revealed side chain, ``0`` = masked). Orthogonal to ``ar_masks``
+  visibility: ``fixed_mask`` gates geometric side-chain atom context in the encoder
+  (``chain_mask = 1 - fixed_mask``), while ``ar_masks`` gates sequence-token visibility in the
+  decoder. Included in the row hash, ``unit_spec``, input hash, and store attrs only when set, so
+  existing hashes stay golden-stable when unset;
 * ``random_seed``: recorded; the scores do not depend on it (pinned by a test);
 * ``max_length``, ``logits_memory_budget_mb`` and the campaign flags.
 
@@ -42,8 +49,10 @@ task_id: 261118_aminx-campaign-teacher-forced-scoring
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+import logging
+from collections.abc import Hashable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +60,8 @@ import numpy as np
 
 from aminx.host.bucketing import ligand_atom_rung, rung_for, sequence_count_rung
 from aminx.host.campaign import SCORE_CONDITIONALS_TASK
+
+logger = logging.getLogger(__name__)
 
 SCORE_CONDITIONALS_SCHEMA_VERSION = "score_conditionals_v1"
 SCORE_CONDITIONALS_ROW_SCHEMA_VERSION = "score_conditionals_row_v1"
@@ -85,6 +96,11 @@ class ScoreConditionalsUnit:
     Chain selection, passed to the loader as ``ScoringSpecification.chain_id``.
   ligand_context_path : str | None
     LigandMPNN ligand context (``.npz``); requires a ``ligandmpnn`` checkpoint.
+  fixed_mask : Sequence[int] | None
+    Optional ``(L,)`` 0/1 mask enabling LigandMPNN side-chain conditioning (#3534). Positions with
+    ``1`` reveal their input-structure side-chain atoms (``atom_37``) to the LigandMPNN encoder;
+    positions with ``0`` mask them out. Orthogonal to ``ar_masks`` sequence visibility. Requires a
+    ``ligandmpnn`` checkpoint.
   fixed_position_context : str
     Label of the mask-construction rule, recorded and hashed.
   random_seed : int
@@ -102,6 +118,7 @@ class ScoreConditionalsUnit:
   logits_memory_budget_mb: int
   chain_id: str | Sequence[str] | None = None
   ligand_context_path: str | None = None
+  fixed_mask: Sequence[int] | None = None
   fixed_position_context: str = "explicit_masks"
   random_seed: int = 0
   max_length: int = 512
@@ -126,9 +143,10 @@ _SUPPORTED_CHECKPOINT_PREFIXES = {
 def model_family_for_checkpoint(checkpoint_id: str) -> str:
   """Model family for a checkpoint this row kind supports; anything else is refused.
 
-  The ar_masks split-score path serves ProteinMPNN, SolubleMPNN and LigandMPNN weights. Family
-  drivers (LASEr, Potts, Caliby, ...) would score under their own visibility rule, and other MPNN
-  variants (side-chain, membrane, CA) are not validated here, so they are refused at plan time.
+  The ar_masks split-score path serves ProteinMPNN, SolubleMPNN and LigandMPNN (``ligandmpnn_v_*``,
+  including side-chain-conditioned scoring via ``fixed_mask``) weights. Family drivers (LASEr,
+  Potts, Caliby, ...) would score under their own visibility rule, and non-sequence or other MPNN
+  variants (the ``ligandmpnn_sc_*`` side-chain packer, membrane, CA) are refused at plan time.
   """
   for prefix, family in _SUPPORTED_CHECKPOINT_PREFIXES.items():
     if checkpoint_id.startswith(prefix):
@@ -138,6 +156,25 @@ def model_family_for_checkpoint(checkpoint_id: str) -> str:
     f"{'/'.join(p.rstrip('_v') + '*' for p in _SUPPORTED_CHECKPOINT_PREFIXES)} checkpoint."
   )
   raise ValueError(msg)
+
+
+def _validate_fixed_mask(fixed_mask: Sequence[int], length: int) -> list[int]:
+  """Validate a ``(L,)`` 0/1 side-chain conditioning ``fixed_mask`` and return canonical ints."""
+  arr = np.asarray(fixed_mask)
+  if (
+    arr.ndim != 1
+    or arr.dtype.kind not in ("i", "u", "b", "f")
+    or not np.all((arr == 0) | (arr == 1))
+  ):
+    msg = (
+      f"score_conditionals: fixed_mask must be a 1-D binary (0/1) vector, "
+      f"got shape {arr.shape} and dtype {arr.dtype}."
+    )
+    raise ValueError(msg)
+  if arr.shape[0] != length:
+    msg = f"score_conditionals: fixed_mask covers {arr.shape[0]} positions but the sequences have {length}."
+    raise ValueError(msg)
+  return [int(v) for v in arr.tolist()]
 
 
 def validate_mpnn_sequences(sequences: Sequence[str]) -> int:
@@ -177,7 +214,9 @@ def validate_mpnn_sequences(sequences: Sequence[str]) -> int:
 
 
 def load_and_validate_masks(
-  path: str | Path, designable_mask: Sequence[int], length: int
+  path: str | Path,
+  designable_mask: Sequence[int],
+  length: int,
 ) -> np.ndarray:
   """Load the ``(K, L, L)`` stack and apply ScoringSpecification's mask + designable checks."""
   from aminx.run.specs import (  # noqa: PLC0415
@@ -214,9 +253,7 @@ def build_score_conditionals_row(
   """Validate one unit and build its manifest row (hash, gate fields, ``unit_spec`` payload)."""
   from xtrax.run import canonical_json_bytes  # noqa: PLC0415
 
-  from aminx.host.campaign import (
-    _row_output_path,  # noqa: PLC0415 -- campaign imports this module lazily
-  )
+  from aminx.host.campaign import _row_output_path  # noqa: PLC0415 -- campaign imports lazily
 
   length = validate_mpnn_sequences(unit.sequences)
   masks = load_and_validate_masks(unit.ar_masks_path, unit.designable_mask, length)
@@ -232,6 +269,15 @@ def build_score_conditionals_row(
     if not Path(unit.ligand_context_path).is_file():
       msg = f"score_conditionals: ligand_context_path {unit.ligand_context_path!r} is not a file."
       raise FileNotFoundError(msg)
+  fixed_mask_list: list[int] | None = None
+  if unit.fixed_mask is not None:
+    if family != "ligandmpnn":
+      msg = (
+        f"score_conditionals: fixed_mask (side-chain conditioning) is set but "
+        f"{unit.checkpoint_id!r} has no side-chain/ligand channel; use a ligandmpnn checkpoint."
+      )
+      raise ValueError(msg)
+    fixed_mask_list = _validate_fixed_mask(unit.fixed_mask, length)
   if not Path(unit.structure).is_file():
     msg = f"score_conditionals: structure {unit.structure!r} is not a file."
     raise FileNotFoundError(msg)
@@ -255,7 +301,7 @@ def build_score_conditionals_row(
     if unit.chain_id is None
     else ([unit.chain_id] if isinstance(unit.chain_id, str) else [str(c) for c in unit.chain_id])
   )
-  hash_payload = {
+  hash_payload: dict[str, Any] = {
     "schema_version": SCORE_CONDITIONALS_ROW_SCHEMA_VERSION,
     "task": SCORE_CONDITIONALS_TASK,
     "campaign_id": campaign_id,
@@ -271,9 +317,11 @@ def build_score_conditionals_row(
     "random_seed": int(unit.random_seed),
     "max_length": int(unit.max_length),
   }
+  if fixed_mask_list is not None:
+    hash_payload["fixed_mask"] = fixed_mask_list
   row_hash = hashlib.sha256(canonical_json_bytes(hash_payload)).hexdigest()
   output_path = _row_output_path(Path(output_root), campaign_id=campaign_id, row_hash=row_hash)
-  unit_spec = {
+  unit_spec: dict[str, Any] = {
     "task": SCORE_CONDITIONALS_TASK,
     "inputs": [str(unit.structure)],
     "chain_id": chain,
@@ -300,6 +348,12 @@ def build_score_conditionals_row(
     "output_zarr_path": output_path,
     "output_h5_path": output_path,
   }
+  if fixed_mask_list is not None:
+    # Include side-chain fields ONLY when fixed_mask is set so existing rows' unit input hashes
+    # stay golden-stable when side-chain conditioning is unused (#3534).
+    unit_spec["fixed_mask"] = fixed_mask_list
+    unit_spec["sidechain_conditioning"] = True
+    unit_spec["ligand_mpnn_use_side_chain_context"] = True
   return {
     "manifest_row_hash": row_hash,
     "task": SCORE_CONDITIONALS_TASK,
@@ -317,7 +371,7 @@ def build_score_conditionals_row(
     "temperature": [],
     "backbone_noise": [0.0],
     "ligand_conditioning": unit.ligand_context_path is not None,
-    "sidechain_conditioning": False,
+    "sidechain_conditioning": fixed_mask_list is not None,
     "checkpoint_id": unit.checkpoint_id,
     "model_family": family,
     "n_masks": k,
@@ -418,11 +472,18 @@ def sequence_bucket(n_sequences: int, *, k: int, length: int, budget_mb: int) ->
 
 
 def score_compile_key(payload: Mapping[str, Any]) -> tuple[Any, ...]:
-  """The compile shape class of a score_conditionals unit, from headers only (#3510).
+  """The compile shape class of a score_conditionals unit, from headers only (#3510, #3534).
 
-  ``(task, model_family, checkpoint_id, residue_rung, K, N_bucket, ligand_atom_rung)``: units
+  ``(task, model_family, checkpoint_id, residue_rung, K, N_bucket, ligand_atom_rung)`` (plus a
+  trailing ``"sidechain"`` tag when ``fixed_mask`` side-chain conditioning is enabled): units
   sharing a key reuse one set of compiled kernels in a process. Reads the mask ``.npy`` header
   and the ligand npz; never parses a structure.
+
+  Side-chain conditioning changes the compiled encoder program because
+  ``PrxteinLigandMPNN.ligand_mpnn_use_side_chain_context`` is a static Equinox field and the
+  encoder traces ``atom_37``, ``atom_37_mask``, and ``fixed_mask``; the values inside
+  ``fixed_mask`` are traced ``(L,)`` arrays, so SC units with different masks of the same shape
+  share one compile class.
 
   The key is an approximation of the compiled shapes, used for ordering and telemetry only; a
   mismatch costs extra compiles, never wrong results. The N bucket and the ligand rung use the
@@ -438,17 +499,23 @@ def score_compile_key(payload: Mapping[str, Any]) -> tuple[Any, ...]:
   residue_rung = rung if rung is not None else max_length
   ligand = payload.get("ligand_context_path")
   ligand_rung = ligand_atom_rung(_ligand_atom_count(str(ligand))) if ligand else 0
-  return (
+  base_key: tuple[Any, ...] = (
     SCORE_CONDITIONALS_TASK,
     str(payload["model_family"]),
     str(payload["checkpoint_id"]),
     residue_rung,
     k,
     sequence_bucket(
-      len(payload["sequences"]), k=k, length=length, budget_mb=int(payload["logits_memory_budget_mb"]),
+      len(payload["sequences"]),
+      k=k,
+      length=length,
+      budget_mb=int(payload["logits_memory_budget_mb"]),
     ),
     ligand_rung,
   )
+  if payload.get("fixed_mask") is not None or bool(payload.get("sidechain_conditioning")):
+    return (*base_key, "sidechain")
+  return base_key
 
 
 def scoring_spec_for_unit(
@@ -463,6 +530,14 @@ def scoring_spec_for_unit(
   from aminx.run.specs import ScoringSpecification  # noqa: PLC0415
 
   ligand = payload.get("ligand_context_path")
+  fixed_mask = payload.get("fixed_mask")
+  sc_kwargs: dict[str, Any] = {}
+  if fixed_mask is not None:
+    sc_kwargs = {
+      "fixed_mask": np.asarray(fixed_mask, np.int8),
+      "sidechain_conditioning": True,
+      "ligand_mpnn_use_side_chain_context": True,
+    }
   return ScoringSpecification(
     inputs=list(payload["inputs"]),
     chain_id=payload.get("chain_id"),
@@ -477,11 +552,430 @@ def scoring_spec_for_unit(
     backbone_noise=0.0,
     random_seed=int(payload["random_seed"]),
     max_length=int(payload["max_length"]),
+    **sc_kwargs,
   )
 
 
+# Process-wide memo for side-chain activation estimates (parallels runner._ACTIVATION_ESTIMATE_CACHE).
+_SC_ACTIVATION_ESTIMATE_CACHE: dict[Hashable, int] = {}
+_SC_ACTIVATION_ESTIMATE_CACHE_MAX = 64
+
+
+@lru_cache(maxsize=1)
+def _get_sc_encode_kernel() -> Any:  # noqa: ANN401
+  """Build once per process the jitted LigandMPNN side-chain encoder kernel (#3534)."""
+  import equinox as eqx  # noqa: PLC0415
+  import jax  # noqa: PLC0415
+  import jax.numpy as jnp  # noqa: PLC0415
+
+  from aminx.inference import score_conditional  # noqa: PLC0415
+  from aminx.inference.bundle_builder import build_inference_bundle  # noqa: PLC0415
+
+  @eqx.filter_jit
+  def _encode_structure_with_sidechain_kernel(
+    model: Any,  # noqa: ANN401
+    structure_coordinates: jax.Array,
+    mask: jax.Array,
+    residue_index: jax.Array,
+    chain_index: jax.Array,
+    ligand_coords: jax.Array | None,
+    ligand_atom_types: jax.Array | None,
+    ligand_mask: jax.Array | None,
+    atom_37: jax.Array,
+    atom_37_mask: jax.Array,
+    fixed_mask: jax.Array,
+  ) -> Any:  # noqa: ANN401
+    bundle, config = build_inference_bundle(
+      coords=structure_coordinates,
+      mask=mask,
+      residue_index=residue_index,
+      chain_index=chain_index,
+      backbone_noise=jnp.asarray(0.0, dtype=jnp.float32),
+      ligand_coords=ligand_coords,
+      ligand_atom_types=ligand_atom_types,
+      ligand_mask=ligand_mask,
+      atom_37=atom_37,
+      atom_37_mask=atom_37_mask,
+      fixed_mask=fixed_mask,
+      mode="score_conditional",
+      inference=True,
+    )
+    k_enc, _ = score_conditional.split_keys(jax.random.PRNGKey(0))
+    return score_conditional.encode(model, k_enc, bundle, config)
+
+  return _encode_structure_with_sidechain_kernel
+
+
+def _sc_candidate_activation_bytes(
+  model: Any,  # noqa: ANN401
+  encode_sc_kernel: Any,  # noqa: ANN401
+  split_fns: Any,  # noqa: ANN401
+  multi_state_strategy: str,
+  coords: Any,  # noqa: ANN401
+  mask: Any,  # noqa: ANN401
+  residue_index: Any,  # noqa: ANN401
+  chain_index: Any,  # noqa: ANN401
+  ligand: tuple[Any, Any, Any],
+  atom_37: Any,  # noqa: ANN401
+  atom_37_mask: Any,  # noqa: ANN401
+  fixed_mask: Any,  # noqa: ANN401
+  sample_key: Any,  # noqa: ANN401
+  sample_sequence: Any,  # noqa: ANN401
+  *,
+  batch_size: int,
+  model_signature: Hashable,
+) -> int:
+  """Per-candidate live bytes for side-chain-conditioned pair decoding (#3534)."""
+  import jax  # noqa: PLC0415
+  from xtrax.tiling import lowered_memory_estimate  # noqa: PLC0415
+
+  c0, m0, r0, ch0, lig0, a37_0, a37m_0, fm0 = jax.tree.map(
+    lambda a: a[0],
+    (coords, mask, residue_index, chain_index, ligand, atom_37, atom_37_mask, fixed_mask),
+  )
+  encoding = jax.eval_shape(
+    lambda *a: encode_sc_kernel(model, *a),
+    c0,
+    m0,
+    r0,
+    ch0,
+    lig0[0],
+    lig0[1],
+    lig0[2],
+    a37_0,
+    a37m_0,
+    fm0,
+  )
+
+  def _one_candidate(
+    key: jax.Array,
+    seq: jax.Array,
+    enc: Any,  # noqa: ANN401
+    c: jax.Array,
+    m: jax.Array,
+    r: jax.Array,
+    ch: jax.Array,
+  ) -> tuple[jax.Array, jax.Array, jax.Array]:
+    return split_fns.score_candidate(
+      key,
+      jax.nn.one_hot(seq, 21),
+      enc,
+      c,
+      m,
+      r,
+      ch,
+      multi_state_strategy=multi_state_strategy,
+    )
+
+  args = (sample_key, sample_sequence, encoding, c0, m0, r0, ch0)
+  cache_key = (
+    model_signature,
+    multi_state_strategy,
+    tuple((tuple(leaf.shape), str(leaf.dtype)) for leaf in jax.tree.leaves(args)),
+  )
+  per_structure = _SC_ACTIVATION_ESTIMATE_CACHE.get(cache_key)
+  if per_structure is None:
+    try:
+      per_structure = lowered_memory_estimate(_one_candidate, *args)
+    except RuntimeError:
+      logger.warning(
+        "score_conditionals: backend gave no memory analysis; using an analytic lower bound "
+        "(encoder tensors + logits) for the side-chain pair memory estimate.",
+      )
+      per_structure = (
+        sum(int(leaf.size) * leaf.dtype.itemsize for leaf in jax.tree.leaves(encoding))
+        + int(c0.shape[0]) * 21 * 4
+      )
+    if len(_SC_ACTIVATION_ESTIMATE_CACHE) >= _SC_ACTIVATION_ESTIMATE_CACHE_MAX:
+      _SC_ACTIVATION_ESTIMATE_CACHE.pop(next(iter(_SC_ACTIVATION_ESTIMATE_CACHE)))
+    _SC_ACTIVATION_ESTIMATE_CACHE[cache_key] = per_structure
+  return int(per_structure) * batch_size
+
+
+def _prepare_sc_batch_tensors(
+  spec: Any,  # noqa: ANN401
+  batched_ensemble: Any,  # noqa: ANN401
+  *,
+  sequence_indices_list: Sequence[Any],
+  masks: np.ndarray,
+  fixed_arr: np.ndarray,
+  canonical_structure_ids: Sequence[str],
+  batch_structure_ids: Sequence[str],
+  longest_sequence: int,
+) -> tuple[Any, ...]:
+  """Pad, attach ligand/side-chain tensors, and trim one batch to its length rung (#3534)."""
+  import jax.numpy as jnp  # noqa: PLC0415
+
+  from aminx.host._sampling_helper import _prepare_ligand_context  # noqa: PLC0415
+  from aminx.host.bucketing import score_rung, trim_residue_axis  # noqa: PLC0415
+  from aminx.host.runner import _pad_scoring_ar_masks  # noqa: PLC0415
+
+  batch_size = int(batched_ensemble.coordinates.shape[0])
+  struct_len = int(batched_ensemble.coordinates.shape[1])
+  mask_len = int(masks.shape[-1])
+
+  padded_seqs = []
+  for seq_idx in sequence_indices_list:
+    if seq_idx.shape[0] > struct_len:
+      msg = (
+        f"Sequence too long for batch starting at structure "
+        f"{batch_structure_ids[0]}: structure has {struct_len} residues, but "
+        f"sequence has {seq_idx.shape[0]} residues"
+      )
+      raise ValueError(msg)
+    if seq_idx.shape[0] < struct_len:
+      pad = jnp.full((struct_len - seq_idx.shape[0],), 20, dtype=seq_idx.dtype)
+      seq_idx = jnp.concatenate([seq_idx, pad])  # noqa: PLW2901
+    padded_seqs.append(seq_idx)
+  stacked_sequences = jnp.stack(padded_seqs, axis=0)
+
+  valid = [int(v) for v in np.asarray(batched_ensemble.mask).reshape(batch_size, -1).sum(axis=1)]
+  if any(v != mask_len for v in valid):
+    msg = (
+      f"score_conditionals: ar_masks cover {mask_len} positions but the structure batch starting at "
+      f"{batch_structure_ids[0]} has {valid} valid residues; with ar_masks every structure "
+      "must have exactly L residues after chain selection (check chain_id)."
+    )
+    raise ValueError(msg)
+  batch_ar_masks = _pad_scoring_ar_masks(masks, sequence_indices_list, struct_len)
+
+  # Pad fixed_mask from L to struct_len with 0 (padded tail is never fixed).
+  padded_fixed = np.zeros((struct_len,), dtype=np.float32)
+  padded_fixed[:mask_len] = fixed_arr
+  batch_spec = replace(spec, fixed_mask=padded_fixed)
+  ligand_context = _prepare_ligand_context(
+    batch_spec,  # type: ignore[arg-type]
+    batched_ensemble,
+    batch_size,
+    struct_len,
+    canonical_structure_ids=canonical_structure_ids,
+    batch_structure_ids=batch_structure_ids,
+    ablate_ligand=not bool(spec.ligand_context_path),
+  )
+  score_coords = batched_ensemble.coordinates
+  score_mask = batched_ensemble.mask
+  score_residue_index = batched_ensemble.residue_index
+  score_chain_index = batched_ensemble.chain_index
+  score_sequences = stacked_sequences
+  score_ligand = (ligand_context["Y"], ligand_context["Y_t"], ligand_context["Y_m"])
+  score_atom_37 = ligand_context["atom_37"]
+  score_atom_37_mask = ligand_context["atom_37_mask"]
+  score_fixed_mask = jnp.broadcast_to(
+    jnp.asarray(padded_fixed, dtype=jnp.float32)[None, :],
+    (batch_size, struct_len),
+  )
+
+  rung = score_rung(
+    batched_ensemble.mask,
+    struct_len,
+    max_length=spec.max_length,
+    enabled=spec.length_bucketing,
+    pass_mode=spec.pass_mode,
+    longest_sequence=longest_sequence,
+  )
+  if rung is not None:
+    score_coords = trim_residue_axis(score_coords, rung, 1)
+    score_mask = trim_residue_axis(score_mask, rung, 1)
+    score_residue_index = trim_residue_axis(score_residue_index, rung, 1)
+    score_chain_index = trim_residue_axis(score_chain_index, rung, 1)
+    score_sequences = trim_residue_axis(score_sequences, rung, 1)
+    score_ligand = tuple(trim_residue_axis(part, rung, 1) for part in score_ligand)
+    score_atom_37 = trim_residue_axis(score_atom_37, rung, 1)
+    score_atom_37_mask = trim_residue_axis(score_atom_37_mask, rung, 1)
+    score_fixed_mask = trim_residue_axis(score_fixed_mask, rung, 1)
+    batch_ar_masks = batch_ar_masks[:, :rung, :rung]
+
+  return (
+    rung,
+    struct_len,
+    score_coords,
+    score_mask,
+    score_residue_index,
+    score_chain_index,
+    score_sequences,
+    score_ligand,
+    score_atom_37,
+    score_atom_37_mask,
+    score_fixed_mask,
+    batch_ar_masks,
+  )
+
+
+def _score_sidechain_conditioned_unit(spec: Any, masks: np.ndarray) -> dict[str, Any]:  # noqa: ANN401
+  """Score a LigandMPNN ``score_conditionals`` unit with ``fixed_mask`` side-chain context (#3534).
+
+  ``fixed_mask`` flows into the LigandMPNN encoder alongside ligand context (via ``atom_37``,
+  ``atom_37_mask``, and ``chain_mask = 1 - fixed_mask``), matching ``runner.sample``; the encoded
+  representation is then decoded across all ``K x N`` ``(ar_mask, sequence)`` pairs by the shared
+  ``make_score_split_fns(model).score_pairs`` kernel.
+  """
+  import jax  # noqa: PLC0415
+  import jax.numpy as jnp  # noqa: PLC0415
+
+  from aminx.host._sampling_helper import (  # noqa: PLC0415
+    _canonical_structure_ids_for_spec,
+    _structure_ids_for_batch,
+  )
+  from aminx.host.bucketing import repad_residue_axis  # noqa: PLC0415
+  from aminx.host.prep import prep_protein_stream_and_model  # noqa: PLC0415
+  from aminx.host.runner import _model_signature, _pair_tile  # noqa: PLC0415
+  from aminx.scoring.score import make_score_split_fns  # noqa: PLC0415
+  from aminx.tiling.axes import N_CANDIDATES  # noqa: PLC0415
+  from aminx.tiling.planner import plan_axis_strategy  # noqa: PLC0415
+  from aminx.utils.aa_convert import string_to_protein_sequence  # noqa: PLC0415
+
+  protein_iterator, model = prep_protein_stream_and_model(spec)
+  split_fns = make_score_split_fns(model)  # type: ignore[arg-type]
+  encode_sc_kernel = _get_sc_encode_kernel()
+  model_signature = _model_signature(model)
+
+  sequence_indices_list = [string_to_protein_sequence(seq) for seq in spec.sequences_to_score]
+  longest_sequence = max((int(seq.shape[0]) for seq in sequence_indices_list), default=0)
+  canonical_structure_ids = _canonical_structure_ids_for_spec(spec)
+  resolved_structure_ids: list[str] = []
+  structure_offset = 0
+  prng_key = jax.random.PRNGKey(spec.run_spec.sampling.random_seed)
+  fixed_arr = np.asarray(spec.fixed_mask, dtype=np.float32)
+
+  all_scores: list[jax.Array] = []
+  all_logits: list[jax.Array] = []
+  for batched_ensemble in protein_iterator:
+    batch_size = int(batched_ensemble.coordinates.shape[0])
+    batch_structure_ids = _structure_ids_for_batch(
+      canonical_structure_ids,
+      structure_offset=structure_offset,
+      batch_size=batch_size,
+    )
+    (
+      rung,
+      struct_len,
+      score_coords,
+      score_mask,
+      score_residue_index,
+      score_chain_index,
+      score_sequences,
+      score_ligand,
+      score_atom_37,
+      score_atom_37_mask,
+      score_fixed_mask,
+      batch_ar_masks,
+    ) = _prepare_sc_batch_tensors(
+      spec,
+      batched_ensemble,
+      sequence_indices_list=sequence_indices_list,
+      masks=masks,
+      fixed_arr=fixed_arr,
+      canonical_structure_ids=canonical_structure_ids,
+      batch_structure_ids=batch_structure_ids,
+      longest_sequence=longest_sequence,
+    )
+    n_candidates = int(score_sequences.shape[0])
+
+    flat_keys = []
+    for _ in range(batch_size * n_candidates):
+      prng_key, subkey = jax.random.split(prng_key)
+      flat_keys.append(subkey)
+    batch_keys = jnp.stack(flat_keys, axis=0).reshape(batch_size, n_candidates, -1)
+
+    activation_bytes = _sc_candidate_activation_bytes(
+      model,
+      encode_sc_kernel,
+      split_fns,
+      spec.multi_state_strategy,
+      score_coords,
+      score_mask,
+      score_residue_index,
+      score_chain_index,
+      score_ligand,
+      score_atom_37,
+      score_atom_37_mask,
+      score_fixed_mask,
+      batch_keys[0, 0],
+      score_sequences[0],
+      batch_size=batch_size,
+      model_signature=model_signature,
+    )
+    n_masks = int(batch_ar_masks.shape[0])
+    strategy = plan_axis_strategy(
+      N_CANDIDATES,
+      n_masks * n_candidates,
+      None,
+      activation_bytes_per_element=activation_bytes,
+      size_unsized_tiles=True,
+    )
+    pair_chunk = _pair_tile(strategy, n_masks * n_candidates)
+
+    def _score_structure(
+      struct_coords: jax.Array,
+      struct_mask: jax.Array,
+      struct_residue_index: jax.Array,
+      struct_chain_index: jax.Array,
+      struct_keys: jax.Array,
+      struct_ligand: tuple[jax.Array | None, jax.Array | None, jax.Array | None],
+      struct_atom_37: jax.Array,
+      struct_atom_37_mask: jax.Array,
+      struct_fixed_mask: jax.Array,
+      _stacked_sequences: jax.Array = score_sequences,
+      _ar_masks: jax.Array = batch_ar_masks,
+      _pair_chunk: int | None = pair_chunk,
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+      encoding = encode_sc_kernel(
+        model,
+        struct_coords,
+        struct_mask,
+        struct_residue_index,
+        struct_chain_index,
+        struct_ligand[0],
+        struct_ligand[1],
+        struct_ligand[2],
+        struct_atom_37,
+        struct_atom_37_mask,
+        struct_fixed_mask,
+      )
+      out = split_fns.score_pairs(
+        struct_keys,
+        _stacked_sequences,
+        _ar_masks,
+        encoding,
+        struct_coords,
+        struct_mask,
+        struct_residue_index,
+        struct_chain_index,
+        multi_state_strategy=spec.multi_state_strategy,
+        chunk_size=_pair_chunk,
+      )
+      k_masks, c_seq = _ar_masks.shape[0], _stacked_sequences.shape[0]
+      return jax.tree.map(lambda leaf: leaf.reshape(k_masks, c_seq, *leaf.shape[1:]), out)
+
+    batch_scores, batch_logits, _ = jax.vmap(_score_structure)(
+      score_coords,
+      score_mask,
+      score_residue_index,
+      score_chain_index,
+      batch_keys,
+      score_ligand,
+      score_atom_37,
+      score_atom_37_mask,
+      score_fixed_mask,
+    )
+    if rung is not None:
+      batch_logits = repad_residue_axis(batch_logits, struct_len, -2)
+
+    all_scores.append(batch_scores)
+    all_logits.append(batch_logits)
+    resolved_structure_ids.extend(batch_structure_ids)
+    structure_offset += batch_size
+
+  return {
+    "scores": jnp.concatenate(all_scores, axis=0),
+    "logits": jnp.concatenate(all_logits, axis=0),
+    "metadata": {"structure_ids": resolved_structure_ids},
+  }
+
+
 def execute_score_conditionals_unit(
-  payload: Mapping[str, Any], partial_path: Path
+  payload: Mapping[str, Any],
+  partial_path: Path,
 ) -> dict[str, Any]:
   """Score one unit and write its store at ``partial_path``; the caller commits it."""
   from aminx.host.runner import score  # noqa: PLC0415
@@ -499,6 +993,20 @@ def execute_score_conditionals_unit(
     )
     raise ValueError(msg)
   masks = load_and_validate_masks(payload["ar_masks_path"], payload["designable_mask"], length)
+  raw_fixed_mask = payload.get("fixed_mask")
+  if payload.get("sidechain_conditioning") and raw_fixed_mask is None:
+    msg = "score_conditionals: sidechain_conditioning=True requires fixed_mask."
+    raise ValueError(msg)
+  fixed_mask_list: list[int] | None = None
+  if raw_fixed_mask is not None:
+    family = model_family_for_checkpoint(str(payload["checkpoint_id"]))
+    if family != "ligandmpnn":
+      msg = (
+        f"score_conditionals: fixed_mask (side-chain conditioning) is set but "
+        f"{payload['checkpoint_id']!r} has no side-chain/ligand channel; use a ligandmpnn checkpoint."
+      )
+      raise ValueError(msg)
+    fixed_mask_list = _validate_fixed_mask(raw_fixed_mask, length)
   # N bucketing (#3510): pad the sequence axis to a ladder rung with copies of row 0, so units
   # with different N share compiled kernels. The copies are scored and dropped before the store
   # is written. Rows are scored independently; the only effect on real rows is the float
@@ -515,11 +1023,14 @@ def execute_score_conditionals_unit(
   padding = [payload["sequences"][0]] * (n_bucket - n_sequences)
   padded_sequences = [*payload["sequences"], *padding]
   if logits_bytes(masks.shape[0], n_bucket, length) > int(
-    payload["logits_memory_budget_mb"]
+    payload["logits_memory_budget_mb"],
   ) * (1 << 20):
     msg = "score_conditionals: unit exceeds logits_memory_budget_mb."
     raise ValueError(msg)
-  result = score(scoring_spec_for_unit(payload, masks, padded_sequences))
+  spec = scoring_spec_for_unit(payload, masks, padded_sequences)
+  result = (
+    _score_sidechain_conditioned_unit(spec, masks) if fixed_mask_list is not None else score(spec)
+  )
   n_structures = int(np.asarray(result["scores"]).shape[0])
   if n_structures != 1:
     msg = (
@@ -527,36 +1038,41 @@ def execute_score_conditionals_unit(
       "frames); a unit scores exactly one. Split the file or select one model."
     )
     raise ValueError(msg)
-  logits = np.asarray(result["logits"])[0][:, :n_sequences, :length, :].astype(np.float32)  # (K, N, L, 21)
-  nll = np.asarray(result["scores"])[0][:, :n_sequences].astype(np.float32)  # (K, N)
+  # Shapes: logits (K, N, L, 21), nll (K, N).
+  logits = np.asarray(result["logits"])[0][:, :n_sequences, :length, :].astype(np.float32)
+  nll = np.asarray(result["scores"])[0][:, :n_sequences].astype(np.float32)
   structure_ids = result["metadata"].get("structure_ids") or ["structure_0"]
+  store_attrs: dict[str, Any] = {
+    "schema_version": SCORE_CONDITIONALS_SCHEMA_VERSION,
+    "task": SCORE_CONDITIONALS_TASK,
+    "structure_id": str(structure_ids[0]),
+    "inputs": list(payload["inputs"]),
+    "chain_id": payload.get("chain_id"),
+    "checkpoint_id": payload["checkpoint_id"],
+    "model_family": payload["model_family"],
+    "sequences": list(payload["sequences"]),
+    "ar_masks_sha256": payload["ar_masks_sha256"],
+    "mask_semantics": MASK_SEMANTICS,
+    "designable_mask": list(payload["designable_mask"]),
+    "fixed_position_context": payload.get("fixed_position_context"),
+    "ligand_context_sha256": payload.get("ligand_context_sha256"),
+    "random_seed": int(payload["random_seed"]),
+    "n_sequences": n_sequences,
+    "n_sequences_bucket": n_bucket,
+    "axes": {"logits": ["mask", "sequence", "position", "token"], "nll": ["mask", "sequence"]},
+    # nll is score()'s masked mean over EVERY valid position (fixed and designable alike);
+    # per-position or designable-only quantities come from ``logits``.
+    "nll_definition": "mean over all valid structure positions of -log p(s_i); designable_mask not applied",
+    "aminx_version": resolve_aminx_version() or "unknown",
+  }
+  if fixed_mask_list is not None:
+    store_attrs["fixed_mask"] = fixed_mask_list
+    store_attrs["sidechain_conditioning"] = True
   write_score_conditionals_store(
     partial_path,
     logits=logits,
     nll=nll,
-    attrs={
-      "schema_version": SCORE_CONDITIONALS_SCHEMA_VERSION,
-      "task": SCORE_CONDITIONALS_TASK,
-      "structure_id": str(structure_ids[0]),
-      "inputs": list(payload["inputs"]),
-      "chain_id": payload.get("chain_id"),
-      "checkpoint_id": payload["checkpoint_id"],
-      "model_family": payload["model_family"],
-      "sequences": list(payload["sequences"]),
-      "ar_masks_sha256": payload["ar_masks_sha256"],
-      "mask_semantics": MASK_SEMANTICS,
-      "designable_mask": list(payload["designable_mask"]),
-      "fixed_position_context": payload.get("fixed_position_context"),
-      "ligand_context_sha256": payload.get("ligand_context_sha256"),
-      "random_seed": int(payload["random_seed"]),
-      "n_sequences": n_sequences,
-      "n_sequences_bucket": n_bucket,
-      "axes": {"logits": ["mask", "sequence", "position", "token"], "nll": ["mask", "sequence"]},
-      # nll is score()'s masked mean over EVERY valid position (fixed and designable alike);
-      # per-position or designable-only quantities come from ``logits``.
-      "nll_definition": "mean over all valid structure positions of -log p(s_i); designable_mask not applied",
-      "aminx_version": resolve_aminx_version() or "unknown",
-    },
+    attrs=store_attrs,
   )
   # Both arrays: campaign._collect_sink_arrays forwards ndarray values to the unified sink.
   return {
