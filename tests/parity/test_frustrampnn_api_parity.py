@@ -20,6 +20,7 @@ os.environ["JAX_ENABLE_X64"] = "0"
 
 import jax
 import numpy as np
+import pytest
 
 from aminx.families.frustra_mpnn.model import FrustraMPNN
 from aminx.families.frustra_mpnn.weights import load_frustra_mpnn_eqx
@@ -40,19 +41,25 @@ def _load_api_module() -> ModuleType:
 
 
 def test_within_owner_band_uses_atol_and_rtol() -> None:
-  """A difference inside atol+rtol*|ref| is in band; one step past it is not."""
+  """A difference inside atol+rtol*|ref| is in band; one past it is not.
+
+  The in/out cases sit at 0.5x and 1.5x the limit, not on it: at float32, ``1 + 2e-4``
+  rounds to ``1.00020003`` and an on-the-boundary case would test rounding, not the band.
+  """
   module = _load_api_module()
   reference = np.array([0.0, 1.0], dtype=np.float32)
   atol = 1e-4
   rtol = 1e-4
   limit = atol + rtol * np.abs(reference)
   assert module.within_owner_band(reference, reference, atol=atol, rtol=rtol)
-  assert module.within_owner_band(reference + limit, reference, atol=atol, rtol=rtol)
-  assert not module.within_owner_band(reference + limit + 1e-8, reference, atol=atol, rtol=rtol)
+  assert module.within_owner_band(reference + 0.5 * limit, reference, atol=atol, rtol=rtol)
+  assert not module.within_owner_band(reference + 1.5 * limit, reference, atol=atol, rtol=rtol)
   # rtol does not widen the band at zero, so 1.5e-4 is out at 0 and in at 1.
   mixed = np.array([1.5e-4, 1.0 + 1.5e-4], dtype=np.float64)
   assert not module.within_owner_band(mixed, reference, atol=atol, rtol=rtol)
-  assert module.max_abs_diff(reference + limit, reference) == float(np.max(limit))
+  assert module.max_abs_diff(reference + 0.5 * limit, reference) == pytest.approx(
+    float(np.max(0.5 * limit)), rel=1e-3
+  )
 
 
 def test_build_perturbed_archive_scales_output_weight(tmp_path: Path) -> None:
