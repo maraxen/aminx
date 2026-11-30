@@ -247,10 +247,7 @@ def test_eqx_loader_sets_static_subtract_mut(tmp_path: Path) -> None:
 
   assert plain.subtract_mut is False
   assert subtracting.subtract_mut is True
-  assert jax.tree_util.tree_all(
-    jax.tree_util.tree_map(
-      lambda a, b: bool((a == b).all()),
-      eqx.filter(plain, eqx.is_array),
-      eqx.filter(subtracting, eqx.is_array),
-    )
-  )
+  plain_leaves = jax.tree_util.tree_leaves(eqx.filter(plain, eqx.is_array))
+  sub_leaves = jax.tree_util.tree_leaves(eqx.filter(subtracting, eqx.is_array))
+  assert len(plain_leaves) == len(sub_leaves) > 0
+  assert all(bool((a == b).all()) for a, b in zip(plain_leaves, sub_leaves, strict=True))
