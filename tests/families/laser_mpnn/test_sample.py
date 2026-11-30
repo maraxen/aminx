@@ -33,8 +33,13 @@ from aminx.host.family_driver import FAMILY_DRIVERS  # noqa: E402
 from aminx.host.runner import sample  # noqa: E402
 from aminx.model.laser.joint_decode import LaserJointDecode, decode_order  # noqa: E402
 from aminx.run.options import LaserOptions  # noqa: E402
+from aminx.run.spec_json import (  # noqa: E402
+  options_from_json_value,
+  run_specification_from_json,
+  run_specification_to_json,
+)
 from aminx.run.specs import SamplingSpecification  # noqa: E402
-from tests.families.laser_mpnn.test_driver import _write_pdb  # noqa: E402
+from tests.families.laser_mpnn.test_driver import _atom, _write_pdb  # noqa: E402
 
 _BASE_KEYS = ("sequence", "seq_log_prob", "chi_deg", "chi_mask", "sidechain_coords")
 
@@ -71,7 +76,9 @@ def test_sample_handles_and_schema(registered: LaserDriver) -> None:
   del registered
   driver = LaserDriver()
   assert driver.handles(None, "sample")
-  schema = driver.result_schema(SamplingSpecification(inputs="a.pdb", model_family="lasermpnn"), "sample")
+  schema = driver.result_schema(
+    SamplingSpecification(inputs="a.pdb", model_family="lasermpnn"), "sample"
+  )
   assert set(schema) == set(_BASE_KEYS)
   assert schema["sequence"].dims == ("N", "L_total")
   assert schema["sequence"].dtype == "int32"
@@ -391,3 +398,196 @@ def test_build_hydrogens_widens_sidechain_coords(
   )
   assert np.asarray(wide["sidechain_coords"]).shape[-2] == MAX_PROTONATED_ATOMS + 1
   assert np.asarray(narrow["sidechain_coords"]).shape[-2] == MAX_ATOMS
+
+
+def _write_nonideal_val_gly_pdb(
+  path: Path, *, with_hydrogens: bool = False
+) -> dict[int, dict[str, np.ndarray]]:
+  """Two-residue PDB (VAL1, GLY2) with deliberately non-ideal geometry plus one ligand C."""
+  val_atoms: list[tuple[str, str, tuple[float, float, float]]] = [
+    ("N", "N", (0.123, -0.045, 0.067)),
+    ("CA", "C", (1.612, 0.034, -0.021)),
+    ("C", "C", (2.634, 1.078, 0.112)),
+    ("O", "O", (2.311, 2.305, -0.088)),
+    ("CB", "C", (1.589, -1.392, 0.614)),
+    ("CG1", "C", (0.812, -2.411, -0.145)),
+    ("CG2", "C", (2.977, -1.944, 0.903)),
+  ]
+  if with_hydrogens:
+    val_atoms.extend(
+      [
+        ("HA", "H", (1.945, 0.312, -0.987)),
+        ("HB", "H", (1.055, -1.277, 1.541)),
+      ],
+    )
+  gly_atoms: list[tuple[str, str, tuple[float, float, float]]] = [
+    ("N", "N", (3.892, 1.245, 0.044)),
+    ("CA", "C", (5.113, 2.087, -0.056)),
+    ("C", "C", (6.304, 1.233, 0.419)),
+    ("O", "O", (6.521, -0.012, 0.188)),
+  ]
+  lines: list[str] = []
+  serial = 1
+  expected: dict[int, dict[str, np.ndarray]] = {0: {}, 1: {}}
+  for res_idx, (resname, resseq, atoms) in enumerate(
+    [("VAL", 1, val_atoms), ("GLY", 2, gly_atoms)],
+  ):
+    for name, element, xyz in atoms:
+      lines.append(_atom(serial, name, resname, "A", resseq, *xyz, element=element))
+      expected[res_idx][name] = np.asarray(xyz, dtype=np.float32)
+      serial += 1
+  lines.append(_atom(serial, "C1", "LIG", "B", 1, 8.0, 2.0, 1.0, element="C", het=True))
+  path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+  return expected
+
+
+def test_keep_fixed_input_coords_json_roundtrip() -> None:
+  """``LaserOptions.keep_fixed_input_coords`` defaults False and round-trips through spec JSON."""
+  assert LaserOptions().keep_fixed_input_coords is False
+  decoded_opt = options_from_json_value(LaserOptions, {"keep_fixed_input_coords": True})
+  assert decoded_opt.keep_fixed_input_coords is True
+  spec = SamplingSpecification(
+    inputs="a.pdb",
+    model_family="lasermpnn",
+    laser=LaserOptions(keep_fixed_input_coords=True),
+  )
+  loaded = run_specification_from_json(run_specification_to_json(spec))
+  assert loaded.laser is not None
+  assert loaded.laser.keep_fixed_input_coords is True
+
+
+def test_keep_fixed_input_coords_preserves_fixed_and_input_backbone(
+  registered: LaserDriver,
+  tmp_path: Path,
+  model_path: Path,
+) -> None:
+  """(h) Fixed residues keep bitwise input atoms; designed residues build on input backbone."""
+  del registered
+  pdb = tmp_path / "val_gly.pdb"
+  expected = _write_nonideal_val_gly_pdb(pdb)
+  # Allow only LEU at the designed position (residue 1, input GLY) so sequence and sidechain update.
+  disabled = tuple(letter for letter in LASER_ALPHABET if letter != "L")
+  default_res = sample(
+    _spec(
+      pdb,
+      model_path,
+      num_samples=1,
+      temperature=None,
+      random_seed=7,
+      fixed_positions=[0],
+      backbone_noise=0.5,
+      laser=LaserOptions(disabled_residues=disabled, keep_fixed_input_coords=False),
+    ),
+  )
+  kept_res = sample(
+    _spec(
+      pdb,
+      model_path,
+      num_samples=1,
+      temperature=None,
+      random_seed=7,
+      fixed_positions=[0],
+      backbone_noise=0.5,
+      laser=LaserOptions(disabled_residues=disabled, keep_fixed_input_coords=True),
+    ),
+  )
+
+  default_coords = np.asarray(default_res["structures"]["0"]["arrays"]["sidechain_coords"])[0]
+  kept_coords = np.asarray(kept_res["structures"]["0"]["arrays"]["sidechain_coords"])[0]
+  kept_seq = np.asarray(kept_res["structures"]["0"]["arrays"]["sequence"])[0]
+  default_seq = np.asarray(default_res["structures"]["0"]["arrays"]["sequence"])[0]
+
+  # Sequences are unchanged between modes: residue 0 stays V, residue 1 mutates G -> L.
+  np.testing.assert_array_equal(kept_seq, default_seq)
+  assert kept_seq.tolist() == [ALPHABET.index("V"), ALPHABET.index("L")]
+
+  # Default False still rebuilds from featurized/noised backbone (coordinates differ from raw input).
+  val_order = ("N", "CA", "C", "O", "CB", "CG1", "CG2")
+  expected_val = np.stack([expected[0][name] for name in val_order])
+  assert not np.allclose(default_coords[0, : len(val_order)], expected_val, atol=1e-4)
+
+  # keep_fixed_input_coords=True: fixed residue 0 atoms are bitwise identical to input.
+  np.testing.assert_array_equal(kept_coords[0, : len(val_order)], expected_val)
+  assert np.isnan(kept_coords[0, len(val_order) :]).all()
+
+  # Designed residue 1 (input GLY -> designed LEU) keeps input backbone bitwise and builds LEU sidechain.
+  expected_gly_bb = np.stack([expected[1][name] for name in ("N", "CA", "C", "O")])
+  np.testing.assert_array_equal(kept_coords[1, :4], expected_gly_bb)
+  assert not np.allclose(default_coords[1, :4], expected_gly_bb, atol=1e-4)
+  # LEU has 8 heavy atoms: N, CA, C, O, CB, CG, CD1, CD2.
+  assert np.isfinite(kept_coords[1, :8]).all()
+  assert np.isnan(kept_coords[1, 8:]).all()
+
+
+def test_keep_fixed_input_coords_protonated_and_repack_only(
+  registered: LaserDriver,
+  tmp_path: Path,
+) -> None:
+  """Protonated fixed residues preserve input H atoms; repack_only repacks on input backbone."""
+  del registered
+  pdb = tmp_path / "val_gly_h.pdb"
+  expected = _write_nonideal_val_gly_pdb(pdb, with_hydrogens=True)
+  disabled = tuple(letter for letter in LASER_ALPHABET if letter != "L")
+  protonated_model = LASErMPNN(key=jax.random.PRNGKey(0), build_hydrogens=True)
+  driver = LaserDriver()
+
+  spec = SamplingSpecification(
+    inputs=str(pdb),
+    model_family="lasermpnn",
+    checkpoint_id="lasermpnn_test",
+    num_samples=1,
+    temperature=None,
+    random_seed=3,
+    fixed_positions=[0],
+    laser=LaserOptions(disabled_residues=disabled, keep_fixed_input_coords=True),
+  )
+  batch = next(item for item in driver.batches(spec) if item.input_indices)
+  out = driver.stages(spec, "sample", protonated_model)(
+    batch,
+    chunk_start=0,
+    chunk_count=1,
+    scalar_dropout=False,
+    dropout_key=jax.random.PRNGKey(3),
+  )
+  coords = np.asarray(out["sidechain_coords"])[0, 0]
+  assert coords.shape == (2, MAX_PROTONATED_ATOMS + 1, 3)
+  # VAL protonated order: N, CA, C, O, CB, CG1, CG2, HA, HB, ...
+  val_present = ("N", "CA", "C", "O", "CB", "CG1", "CG2", "HA", "HB")
+  np.testing.assert_array_equal(
+    coords[0, : len(val_present)],
+    np.stack([expected[0][name] for name in val_present]),
+  )
+  # Designed residue 1 keeps input backbone bitwise and builds protonated LEU sidechain.
+  np.testing.assert_array_equal(
+    coords[1, :4],
+    np.stack([expected[1][name] for name in ("N", "CA", "C", "O")]),
+  )
+  assert np.isfinite(coords[1, :18]).all()
+
+  # With repack_only=True, residue 0 sidechain is repacked on the input backbone rather than frozen.
+  repack_spec = SamplingSpecification(
+    inputs=str(pdb),
+    model_family="lasermpnn",
+    checkpoint_id="lasermpnn_test",
+    num_samples=1,
+    temperature=None,
+    random_seed=3,
+    laser=LaserOptions(repack_only=True, keep_fixed_input_coords=True),
+  )
+  repack_batch = next(item for item in driver.batches(repack_spec) if item.input_indices)
+  heavy_model = LASErMPNN(key=jax.random.PRNGKey(0), build_hydrogens=False)
+  repack_out = driver.stages(repack_spec, "sample", heavy_model)(
+    repack_batch,
+    chunk_start=0,
+    chunk_count=1,
+    scalar_dropout=False,
+    dropout_key=jax.random.PRNGKey(3),
+  )
+  repack_coords = np.asarray(repack_out["sidechain_coords"])[0, 0]
+  np.testing.assert_array_equal(
+    repack_coords[0, :4],
+    np.stack([expected[0][name] for name in ("N", "CA", "C", "O")]),
+  )
+  assert not np.array_equal(
+    repack_coords[0, 5:7], np.stack([expected[0]["CG1"], expected[0]["CG2"]])
+  )
