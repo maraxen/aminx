@@ -48,12 +48,13 @@ HF_REPO_ID = "maraxen/aminx"
 # (antibmpnn_v_48_{000,010,020,030}.eqx.zst), 8 Caliby checkpoints + manifests,
 # 3 FAMPNN checkpoints + manifests, and 7 ThermoMPNN manifests.
 #
-# DELIBERATELY NOT MOVED for 0.5.2 (2026-11-11): the Hub default branch has since gained
-# ``megascale_default_la-true_esm-False_split1.eqx.zst``, which this pin omits. 0.5.2 is a bug-fix
-# release and does not change which weights load; the file is listed in
-# ``DELIBERATELY_NOT_PINNED`` in tests/io/test_pinned_revision_coverage.py. Re-pin when a release
-# is meant to carry it.
-HF_REVISION = "5ff5cf1643842ed8eb2d511d0281a5a0db14170e"
+# 3070f2dd (2026-11-30) only ADDED files: the FrustraMPNN artifact
+# ``megascale_default_la-true_esm-False_split1.eqx.zst`` and its
+# ``megascale_default_la-true_esm-False_split1.manifest.json``, plus README.md and
+# NOTICE-weights.md edits. Verified 2026-11-30 by diffing Hub file metadata against 5ff5cf16:
+# every other pinned artifact is byte-identical, so this pin loads the same weights as before
+# for every checkpoint other than that new FrustraMPNN pair.
+HF_REVISION = "3070f2dd4ec9e495ec225f09930996b7fef2f714"
 
 #: Env var naming a directory that is AUTHORITATIVE for weights when set. A missing file there
 #: raises instead of silently falling through to the Hub -- the silent fallback is the defect

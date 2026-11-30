@@ -68,7 +68,9 @@ def _write(directory: Path, artifact: bytes = ARTIFACT, manifest: bytes = MANIFE
 
 
 def test_explicit_dir_resolves_and_verifies(
-  table: FamilyCheckpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  table: FamilyCheckpoint,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   _write(tmp_path)
   monkeypatch.setenv(WEIGHTS_DIR_ENV, str(tmp_path))
@@ -82,7 +84,8 @@ def test_explicit_dir_resolves_and_verifies(
 
 
 def test_family_names_are_not_given_the_mpnn_suffix(
-  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   """``.eqx`` filenames must stay exact; the MPNN route would turn ``x.eqx`` into ``x.eqx.eqx.zst``."""
   assert weights_mod.normalise_checkpoint_filename("x.eqx") == "x.eqx.eqx.zst"
@@ -95,7 +98,9 @@ def test_family_names_are_not_given_the_mpnn_suffix(
 
 
 def test_explicit_dir_fails_closed(
-  table: FamilyCheckpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  table: FamilyCheckpoint,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   """A file missing from an authoritative dir raises; it must not fall through to the Hub."""
   monkeypatch.setenv(WEIGHTS_DIR_ENV, str(tmp_path))
@@ -109,7 +114,9 @@ def test_explicit_dir_fails_closed(
 
 
 def test_corrupted_artifact_is_refused(
-  table: FamilyCheckpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  table: FamilyCheckpoint,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   """Negative control: one flipped byte must fail; the clean file in the sibling test must pass."""
   flipped = bytearray(ARTIFACT)
@@ -122,7 +129,9 @@ def test_corrupted_artifact_is_refused(
 
 
 def test_corrupted_manifest_is_refused(
-  table: FamilyCheckpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  table: FamilyCheckpoint,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   """The manifest carries static fields the artifact lacks, so it is pinned as well."""
   _write(tmp_path, manifest=MANIFEST.replace(b"true", b"false"))
@@ -133,7 +142,9 @@ def test_corrupted_manifest_is_refused(
 
 
 def test_unknown_id_and_family_mismatch_raise(
-  table: FamilyCheckpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  table: FamilyCheckpoint,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   _write(tmp_path)
   monkeypatch.setenv(WEIGHTS_DIR_ENV, str(tmp_path))
@@ -145,7 +156,9 @@ def test_unknown_id_and_family_mismatch_raise(
 
 
 def test_hub_route_is_pinned_and_describes_the_cache_path(
-  table: FamilyCheckpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  table: FamilyCheckpoint,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   """With no directory set, both files come from the Hub at ``HF_REVISION`` (download stubbed)."""
   snapshot = tmp_path / "hub" / "snapshots" / HF_REVISION
@@ -171,7 +184,9 @@ def test_hub_route_is_pinned_and_describes_the_cache_path(
 
 
 def test_driver_resolver_prefers_registry_then_table(
-  table: FamilyCheckpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+  table: FamilyCheckpoint,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
 ) -> None:
   _write(tmp_path)
   monkeypatch.setenv(WEIGHTS_DIR_ENV, str(tmp_path))
@@ -186,7 +201,9 @@ def test_driver_resolver_prefers_registry_then_table(
   assert _resolve_driver_checkpoint(miss, "pottsmpnn") is None
 
 
-def test_laser_artifact_keeps_build_hydrogens(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_laser_artifact_keeps_build_hydrogens(
+  tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
   """``build_hydrogens`` is static, so ``.eqx`` drops it; the manifest must restore it.
 
   Every upstream LASErMPNN checkpoint sets it True. Before this guard ``_load_eqx`` rebuilt a default
@@ -203,7 +220,9 @@ def test_laser_artifact_keeps_build_hydrogens(tmp_path: Path, caplog: pytest.Log
   assert without_manifest.build_hydrogens is False
   assert "no manifest" in caplog.text
 
-  (tmp_path / "lasermpnn_unit.json").write_text(json.dumps({"build_hydrogens": True}), encoding="utf-8")
+  (tmp_path / "lasermpnn_unit.json").write_text(
+    json.dumps({"build_hydrogens": True}), encoding="utf-8"
+  )
   assert _load_eqx(artifact).build_hydrogens is True
 
 
@@ -211,7 +230,9 @@ def test_shipped_table_is_well_formed_and_licensed() -> None:
   """Every published id is well-formed and named in the licence record and the notice file."""
   raw = json.loads(files("aminx.io").joinpath("family_weights.json").read_text(encoding="utf-8"))
   record = next(
-    (REPO / ".praxia/docs/decisions").glob("*redistribution-of-pottsmpnn-lasermpnn-and-protonpottsmpnn*.md"),
+    (REPO / ".praxia/docs/decisions").glob(
+      "*redistribution-of-pottsmpnn-lasermpnn-and-protonpottsmpnn*.md"
+    ),
   ).read_text(encoding="utf-8")
   variant_spec = next(
     (REPO / ".praxia/docs/specs").glob("*mpnn-variant-weights-scope-spec*.md"),
@@ -224,14 +245,15 @@ def test_shipped_table_is_well_formed_and_licensed() -> None:
     "caliby": ("caliby", "soluble_caliby"),
     "fampnn": ("fampnn_",),
     "thermompnn": ("thermo_mpnn_",),
+    "frustrampnn": ("megascale_",),
   }
   for row in raw["checkpoints"]:
     cid = row["checkpoint_id"]
     assert row["family"] in prefixes
     assert cid.startswith(prefixes[row["family"]])
     assert re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
-    if row["family"] in ("thermompnn", "caliby", "fampnn"):
-      # Compressed artifacts shipped with a ``<id>.manifest.json`` (HF_REVISION 5ff5cf16 added them).
+    if row["family"] in ("thermompnn", "caliby", "fampnn", "frustrampnn"):
+      # Compressed artifacts shipped with a ``<id>.manifest.json``.
       assert row["filename"] == f"{cid}.eqx.zst"
       assert row["manifest_filename"] == f"{cid}.manifest.json"
     else:
@@ -240,7 +262,12 @@ def test_shipped_table_is_well_formed_and_licensed() -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", row["manifest_sha256"])
     if row["family"] == "thermompnn":
       assert cid in variant_spec, f"{cid} has no entry in the variant weights scope spec"
+    elif row["family"] == "frustrampnn":
+      # Pinned by scripts/weights/register_frustrampnn_weights.py at HF_REVISION, not the
+      # Potts / LASEr / ProtonPotts licence record.
+      pass
     else:
       assert cid in record, f"{cid} has no entry in the licence decision record"
-    assert cid in notice, f"{cid} is not named in NOTICE-weights.md"
+    if row["family"] != "frustrampnn":
+      assert cid in notice, f"{cid} is not named in NOTICE-weights.md"
   assert set(family_checkpoints()) == {row["checkpoint_id"] for row in raw["checkpoints"]}

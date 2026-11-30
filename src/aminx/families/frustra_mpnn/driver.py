@@ -8,8 +8,8 @@ Supports:
 
 from __future__ import annotations
 
+import hashlib
 import logging
-import os
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -33,6 +33,7 @@ from aminx.families.frustra_mpnn.options import (
   DEFAULT_CHECKPOINT_ID,
   FrustraMPNNOptions,
 )
+from aminx.families.frustra_mpnn.weights import load_frustra_mpnn_eqx
 from aminx.host.bucketing import bucket_ladder
 from aminx.host.family_driver import (
   FAMILY_DRIVERS,
@@ -40,6 +41,7 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
+from aminx.io.weights import WeightProvenance, family_checkpoints, resolve_family_checkpoint
 
 log = logging.getLogger(__name__)
 
@@ -184,6 +186,9 @@ class FrustraMPNNDriver:
   )
   options_type = FrustraMPNNOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset({"sample"})
+  #: Provenance of the last weights :meth:`load_model` resolved. Registry loads record the
+  #: pinned sha256; an explicit ``local_path`` is ``source="unpinned"``.
+  weight_provenance: WeightProvenance | None = None
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return True if purpose is supported by FrustraMPNNDriver."""
@@ -345,64 +350,20 @@ class FrustraMPNNDriver:
       lengths=lengths,
     )
 
-  def _resolve_paths(
-    self,
-    checkpoint_id: str | None,
-    local_path: str | Path | None,
-  ) -> tuple[Path, Path | None]:
-    """Resolve filesystem paths for head checkpoint and trunk weights."""
-    ckpt_path: Path | None = None
-    if local_path is not None:
-      p = Path(local_path)
-      if p.is_file():
-        ckpt_path = p
+  def _known_ids(self) -> list[str]:
+    """Checkpoint ids in the family table that belong to this driver."""
+    return sorted(cid for cid, row in family_checkpoints().items() if row.family == self.family)
 
-    roots: list[Path] = []
-    raw = os.environ.get("AMINX_PARITY_REPOS", "")
-    if raw.strip():
-      for entry in raw.split(os.pathsep):
-        stripped = entry.strip()
-        if stripped:
-          roots.append(Path(stripped).expanduser())
-    default_root = Path.home() / "repos"
-    if default_root not in roots:
-      roots.append(default_root)
-
-    if ckpt_path is None:
-      name = checkpoint_id or DEFAULT_CHECKPOINT_ID
-      candidates = [root / f"FrustraMPNN/model_weights/{name}.ckpt" for root in roots]
-      candidates.append(Path(f"outputs/FrustraMPNN/model_weights/{name}.ckpt"))
-      candidates.append(Path(f"tests/data/fixtures/{name}.ckpt"))
-      for c in candidates:
-        if c.is_file():
-          ckpt_path = c
-          break
-
-    if ckpt_path is None:
-      msg = f"Unable to locate FrustraMPNN checkpoint {checkpoint_id!r}"
-      raise FileNotFoundError(msg)
-
-    # Locate trunk v_48_020.pt
-    trunk_candidates = [
-      Path("outputs/FrustraMPNN/weights/vanilla_model_weights/v_48_020.pt"),
-      Path("tests/data/fixtures/v_48_020.pt"),
-    ]
-    for root in roots:
-      trunk_candidates.extend(
-        [
-          root / "FrustraMPNN/weights/vanilla_model_weights/v_48_020.pt",
-          root / "ProteinMPNN/ca_model_weights/v_48_020.pt",
-          root / "ThermoMPNN/vanilla_model_weights/v_48_020.pt",
-        ],
-      )
-
-    trunk_path: Path | None = None
-    for t in trunk_candidates:
-      if t.is_file():
-        trunk_path = t
-        break
-
-    return ckpt_path, trunk_path
+  def _record_unpinned(self, path: Path) -> None:
+    """Remember an explicit local file and warn that it bypasses the pin."""
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    self.weight_provenance = WeightProvenance(
+      filename=path.name,
+      source="unpinned",
+      path=str(path),
+      sha256=digest,
+    )
+    log.warning("FrustraMPNN weights loaded unpinned from local_path=%s", path)
 
   def load_model(
     self,
@@ -414,15 +375,66 @@ class FrustraMPNNDriver:
     dtype: str = "float32",
     key: jax.Array | None = None,
   ) -> FrustraMPNN:
-    """Load and instantiate FrustraMPNN Equinox PyTree."""
+    """Load FrustraMPNN weights from the family registry or an explicit local path.
+
+    ``local_path`` is the unpinned override. A ``.eqx.zst`` goes through
+    :func:`load_frustra_mpnn_eqx`; any other file goes through
+    :func:`load_frustra_mpnn_checkpoint`, using ``trunk_path`` when it is given.
+    Otherwise ``checkpoint_id`` (default :data:`DEFAULT_CHECKPOINT_ID`) is resolved with
+    :func:`aminx.io.weights.resolve_family_checkpoint` and the verified archive is loaded.
+    The :class:`~aminx.io.weights.WeightProvenance` is stored on :attr:`weight_provenance`.
+
+    Parameters
+    ----------
+    checkpoint_id : str | None, optional
+      Registry id. Unknown ids raise :class:`ValueError` naming the known FrustraMPNN ids.
+    local_path : str | Path | None, optional
+      Explicit file. There is no filesystem search.
+    trunk_path : str | Path | None, optional
+      ProteinMPNN trunk ``.pt``, used only for a non-``.eqx.zst`` ``local_path``.
+    subtract_mut : bool, optional
+      Whether the loaded model subtracts the wild-type score.
+    dtype : str, optional
+      ``"float32"`` or ``"float64"``.
+    key : jax.Array | None, optional
+      Unused. Accepted so callers can pass the same key as other family loaders.
+
+    Returns
+    -------
+    FrustraMPNN
+      Loaded model.
+    """
     del key
-    ckpt_file, resolved_trunk = self._resolve_paths(checkpoint_id, local_path)
-    use_trunk = Path(trunk_path) if trunk_path is not None else resolved_trunk
-    return load_frustra_mpnn_checkpoint(
-      ckpt_file,
-      trunk_checkpoint_path=use_trunk,
-      subtract_mut=subtract_mut,
+    if local_path is not None:
+      path = Path(local_path)
+      if not path.is_file():
+        msg = f"FrustraMPNN local_path does not exist: {path}"
+        raise FileNotFoundError(msg)
+      self._record_unpinned(path)
+      if path.name.endswith(".eqx.zst"):
+        return load_frustra_mpnn_eqx(path, dtype=dtype, subtract_mut=subtract_mut)
+      return load_frustra_mpnn_checkpoint(
+        path,
+        trunk_checkpoint_path=None if trunk_path is None else Path(trunk_path),
+        subtract_mut=subtract_mut,
+        dtype=dtype,
+      )
+
+    resolved_id = checkpoint_id or DEFAULT_CHECKPOINT_ID
+    known = self._known_ids()
+    if resolved_id not in known:
+      msg = (
+        f"unknown FrustraMPNN checkpoint {resolved_id!r}; known ids: {known}. "
+        "model_local_path is the override."
+      )
+      raise ValueError(msg)
+    provenance = resolve_family_checkpoint(resolved_id, family=self.family)
+    self.weight_provenance = provenance
+    return load_frustra_mpnn_eqx(
+      provenance.path,
       dtype=dtype,
+      subtract_mut=subtract_mut,
+      expected_artifact_sha=provenance.sha256,
     )
 
   def load(self, spec: Any) -> eqx.Module:  # noqa: ANN401

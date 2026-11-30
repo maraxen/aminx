@@ -23,11 +23,9 @@ pytestmark = pytest.mark.requires_weights
 
 #: Checkpoints present on the Hub default branch that the pinned HF_REVISION deliberately omits.
 #: Each entry needs a reason; the matching note sits next to HF_REVISION in ``aminx.io.weights``.
-#: The 0.5.2 release is a bug-fix release and does not move the weights pin, so a checkpoint that
-#: reached the Hub after the 5ff5cf16 pin is not part of it.
-DELIBERATELY_NOT_PINNED: frozenset[str] = frozenset({
-  "megascale_default_la-true_esm-False_split1.eqx.zst",  # added to the Hub after the 5ff5cf16 pin
-})
+#: 3070f2dd (2026-11-30) includes the FrustraMPNN megascale artifact, so that file is no longer
+#: an intentional omission. Add a name here only with a matching note on the pin.
+DELIBERATELY_NOT_PINNED: frozenset[str] = frozenset()
 
 
 def _packaged_checkpoint_names() -> set[str]:
