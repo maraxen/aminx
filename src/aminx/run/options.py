@@ -145,6 +145,7 @@ class LaserOptions:
   output_fasta_only: bool = False
   pdb_output_dir: str | None = None
   pdb_provenance: Literal["none", "sidecar"] = "none"
+  keep_fixed_input_coords: bool = False
 
   def __post_init__(self) -> None:
     if self.pdb_output_dir is not None and self.output_fasta_only:

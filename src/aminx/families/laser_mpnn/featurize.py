@@ -523,6 +523,8 @@ class LaserFeatures:
   ligand_resnums: Int[np.ndarray, " A"]
   ligand_icodes: tuple[str, ...]
   ligand_synthetic: Bool[np.ndarray, " A"]
+  input_heavy_coords: Float[np.ndarray, "L atom 3"] | None = None
+  input_protonated_coords: Float[np.ndarray, "L atom 3"] | None = None
 
 
 # Working precision for the protein path. float32 stays the default so the f32 tiers
@@ -1211,6 +1213,15 @@ def _residue_coords(residue: pr.Residue, letter: str) -> NDArray[np.float64]:
   return coords
 
 
+def _residue_protonated_coords(residue: pr.Residue, letter: str) -> NDArray[np.float64]:
+  coords = np.full((MAX_PROTONATED_ATOMS + 1, 3), np.nan, dtype=np.float64)
+  order = _hydrogen_extended(letter)
+  for name, xyz in zip(residue.getNames(), residue.getCoords(), strict=False):
+    if name in order:
+      coords[order.index(str(name))] = xyz
+  return coords
+
+
 def _all_gly(view: pr.HierView) -> dict[tuple[str, str, int, str], pr.Residue]:
   atoms = view.getAtoms().select("name N or name C or name CA or name O")
   if atoms is None:
@@ -1541,6 +1552,7 @@ def featurize(
   gly = _all_gly(view)
   sequence: list[int] = []
   heavy: list[NDArray[np.float64]] = []
+  protonated_input: list[NDArray[np.float64]] = []
   phi_psi: list[NDArray[np.floating]] = []
   chains: list[int] = []
   fixed: list[bool] = []
@@ -1607,6 +1619,7 @@ def featurize(
         crystal_bb,
         exposure_probe,
       )
+      protonated_input.append(_residue_protonated_coords(residue, letter))
       chain_ids.append(chain_id)
       pdb_resnums.append(resnum)
       icodes.append(icode)
@@ -1617,6 +1630,7 @@ def featurize(
     pdb_path,
     sequence,
     heavy,
+    protonated_input,
     phi_psi,
     chains,
     fixed,
@@ -1639,6 +1653,7 @@ def _assemble(
   pdb_path: Path,
   sequence: list[int],
   heavy: list[NDArray[np.float64]],
+  protonated_input: list[NDArray[np.float64]],
   phi_psi: list[NDArray[np.floating]],
   chains: list[int],
   fixed: list[bool],
@@ -1657,11 +1672,12 @@ def _assemble(
   dtype: np.dtype[np.floating] | type[np.floating],
 ) -> LaserFeatures:
   seq = np.asarray(sequence, dtype=np.int64)
-  heavy_arr = np.stack(heavy).astype(dtype)
+  input_heavy_arr = np.stack(heavy).astype(dtype)
+  input_prot_arr = np.stack(protonated_input).astype(dtype)
   angles_arr = np.stack(phi_psi).astype(dtype)
-  gathered = heavy_arr[:, [0, 1, 4, 2, 3]]
+  gathered = input_heavy_arr[:, [0, 1, 4, 2, 3]]
   backbone = idealize_backbone(gathered, angles_arr, dtype)
-  heavy_arr = np.array(heavy_arr, copy=True)
+  heavy_arr = np.array(input_heavy_arr, copy=True)
   heavy_arr[:, :5] = backbone[:, [0, 1, 3, 4, 2]]
   chi = _chi_angles(heavy_arr, seq, dtype)
   length = seq.shape[0]
@@ -1733,6 +1749,8 @@ def _assemble(
     ligand_resnums=ligand_resnums,
     ligand_icodes=ligand_icodes,
     ligand_synthetic=ligand_synthetic,
+    input_heavy_coords=input_heavy_arr,
+    input_protonated_coords=input_prot_arr,
   )
 
 
