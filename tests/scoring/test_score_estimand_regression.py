@@ -34,7 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from aminx.scoring.score import _nll_from_logits
+from aminx.scoring.score import _nll_from_logits, decoded_last_ar_mask, make_score_fn, make_score_split_fns
 from aminx.utils.autoregression import full_context_ar_mask, generate_ar_mask
 
 VOCAB = 21
@@ -325,3 +325,154 @@ def test_multi_state_logits_keep_one_hot_input_intact() -> None:
   value = _nll_from_logits(logits, one_hot, mask)
   assert np.isfinite(np.asarray(value)).all()
   assert float(np.asarray(value).ravel()[0]) == pytest.approx(float(np.log(VOCAB)), abs=1e-5)
+
+
+# --------------------------------------------------------------------------------------
+# DEBT #3266 -- full_context_ar_mask (1 - I) vs decoded-last conditional_probs
+# --------------------------------------------------------------------------------------
+
+
+def _small_scoring_inputs(length: int = 12) -> tuple[object, dict[str, jax.Array], jax.Array]:
+  from tests.helpers.aminx_small import make_ar_model, structure  # noqa: PLC0415
+
+  model = make_ar_model()
+  geom = structure(length, seed=7)
+  seq = jnp.asarray(np.arange(length) % 20, dtype=jnp.int32)
+  return model, geom, seq
+
+
+def test_default_ar_mask_none_equals_full_context_and_row_i_depends_on_self_via_multilayer_mp() -> None:
+  """``ar_mask=None`` uses ``full_context_ar_mask(L)`` (``1 - I``), which is cyclic (#3266).
+
+  Because ``ar_mask[j, i] == 1`` for every neighbour ``j != i``, layer 0 writes ``s_i`` into
+  neighbour hidden states ``h_j`` and later decoder layers pass ``h_j`` back to ``i``. Row
+  ``i`` therefore STILL depends on ``s_i``: ``ar_mask=None`` is NOT strictly self-independent
+  ``p(s_i | s_{-i}, X)`` (upstream ``ProteinMPNN.conditional_probs``).
+  """
+  length = 12
+  pos = 5
+  model, geom, seq = _small_scoring_inputs(length)
+  mut = seq.at[pos].set((seq[pos] + 7) % 20)
+  key = jax.random.PRNGKey(0)
+
+  score_fn = make_score_fn(model)  # type: ignore[arg-type]
+  nll_default, logits_default, _ = score_fn(
+    key, seq, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  nll_explicit, logits_explicit, _ = score_fn(
+    key,
+    seq,
+    geom["coords"],
+    geom["mask"],
+    geom["residue_index"],
+    geom["chain_index"],
+    ar_mask=full_context_ar_mask(length),
+  )
+  # Backward-compatible contract: ar_mask=None still means full_context_ar_mask(L).
+  np.testing.assert_array_equal(np.asarray(nll_default), np.asarray(nll_explicit))
+  np.testing.assert_array_equal(np.asarray(logits_default), np.asarray(logits_explicit))
+
+  # Mutating ONLY position `pos` moves row `pos` under ar_mask=None (multi-hop i -> j -> i).
+  _, logits_mut, _ = score_fn(
+    key, mut, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  self_delta = float(np.max(np.abs(np.asarray(logits_mut[pos]) - np.asarray(logits_default[pos]))))
+  assert self_delta > 1e-4, (
+    f"Expected row {pos} under cyclic 1 - I mask to depend on s_{pos} via multi-layer "
+    f"message passing, got max |delta logit| = {self_delta:.3e}"
+  )
+
+
+def test_decoded_last_ar_mask_is_strictly_self_independent_and_differs_from_default() -> None:
+  """``decoded_last_ar_mask(L, i)`` gives true ``p(s_i | s_{-i}, X)`` and differs from ``ar_mask=None``."""
+  length = 12
+  pos, other = 5, 4
+  model, geom, seq = _small_scoring_inputs(length)
+  mut_self = seq.at[pos].set((seq[pos] + 7) % 20)
+  mut_other = seq.at[other].set((seq[other] + 7) % 20)
+  key = jax.random.PRNGKey(0)
+
+  mask_last = decoded_last_ar_mask(length, pos)
+  mask_np = np.asarray(mask_last)
+  assert mask_np.shape == (length, length)
+  assert mask_np.dtype == np.int8
+  assert np.all(np.diag(mask_np) == 0), "zero diagonal"
+  assert np.all(mask_np[:, pos] == 0), "no position may see the probed position"
+  expected_row = np.ones(length, dtype=np.int8)
+  expected_row[pos] = 0
+  np.testing.assert_array_equal(mask_np[pos], expected_row)
+  assert not np.any(mask_np & mask_np.T), "decoded-last mask must be strictly acyclic (a DAG)"
+
+  split = make_score_split_fns(model)  # type: ignore[arg-type]
+  enc = split.encode_structure(
+    geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+
+  def _logits(tokens: jax.Array, ar_mask: jax.Array | None) -> np.ndarray:
+    _, logits, _ = split.score_candidate(
+      key,
+      jax.nn.one_hot(tokens, VOCAB),
+      enc,
+      geom["coords"],
+      geom["mask"],
+      geom["residue_index"],
+      geom["chain_index"],
+      ar_mask=ar_mask,
+    )
+    return np.asarray(logits)
+
+  row_default = _logits(seq, None)[pos]
+  row_last = _logits(seq, mask_last)[pos]
+  row_last_mut_self = _logits(mut_self, mask_last)[pos]
+  row_last_mut_other = _logits(mut_other, mask_last)[pos]
+
+  # Strictly independent of s_pos across every decoder layer.
+  np.testing.assert_array_equal(row_last_mut_self, row_last)
+  # Genuinely conditioned on the rest of the sequence s_{-pos}.
+  assert float(np.max(np.abs(row_last_mut_other - row_last))) > 1e-3
+  # Distinct estimand from ar_mask=None (full_context_ar_mask).
+  assert float(np.max(np.abs(row_last - row_default))) > 1e-3
+
+
+def test_decoded_last_ar_mask_validation_and_spec_compatibility() -> None:
+  """``decoded_last_ar_mask`` validates inputs, honours ``context_order``, and passes ``ScoringSpecification``."""
+  from aminx.run.specs import ScoringSpecification  # noqa: PLC0415
+
+  # Single-residue edge case.
+  m1 = np.asarray(decoded_last_ar_mask(1, 0))
+  assert m1.shape == (1, 1)
+  assert int(m1[0, 0]) == 0
+
+  # Custom context order reverses the causal prefix while keeping position 2 last.
+  custom = np.asarray(decoded_last_ar_mask(5, 2, context_order=np.array([4, 3, 1, 0])))
+  assert np.all(custom[:, 2] == 0)
+  assert int(custom[2].sum()) == 4
+  assert custom[0, 4] == 1 and custom[4, 0] == 0
+
+  # Passes ScoringSpecification validation for both single ar_mask and stacked ar_masks.
+  single_spec = ScoringSpecification(
+    inputs=["dummy.pdb"],
+    sequences_to_score=["ACDEF"],
+    ar_mask=np.asarray(decoded_last_ar_mask(5, 2)),
+  )
+  assert single_spec.ar_mask.shape == (5, 5)
+  stacked = np.stack([np.asarray(decoded_last_ar_mask(5, p)) for p in (0, 2, 4)], axis=0)
+  stacked_spec = ScoringSpecification(
+    inputs=["dummy.pdb"],
+    sequences_to_score=["ACDEF"],
+    ar_masks=stacked,
+  )
+  assert stacked_spec.ar_masks.shape == (3, 5, 5)
+
+  with pytest.raises(ValueError, match="seq_len"):
+    decoded_last_ar_mask(0, 0)
+  with pytest.raises(ValueError, match="position"):
+    decoded_last_ar_mask(4, -1)
+  with pytest.raises(ValueError, match="position"):
+    decoded_last_ar_mask(4, 4)
+  with pytest.raises(ValueError, match="context_order"):
+    decoded_last_ar_mask(4, 1, context_order=np.array([0, 1, 2]))  # includes probed position
+  with pytest.raises(ValueError, match="context_order"):
+    decoded_last_ar_mask(4, 1, context_order=np.array([0, 2]))  # wrong length
+  with pytest.raises(ValueError, match="context_order"):
+    decoded_last_ar_mask(4, 1, context_order=np.array([0, 2, 2]))  # duplicate

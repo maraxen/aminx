@@ -7,6 +7,8 @@ from typing import Literal, NamedTuple, cast
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
+from jax.typing import DTypeLike
 from jaxtyping import PRNGKeyArray
 
 from aminx.inference import score_conditional
@@ -14,7 +16,7 @@ from aminx.inference.bundle_builder import build_inference_bundle
 from aminx.inference.logits import make_stage_set
 from aminx.types.encodings import EncoderOutput
 from aminx.types.protocols import ModelProtocol, ScoreFn
-from aminx.utils.autoregression import full_context_ar_mask
+from aminx.utils.autoregression import ar_mask_from_decoding_order, full_context_ar_mask
 from aminx.utils.decoding_order import DecodingOrderFn, random_decoding_order
 
 _DEFAULT_DECODING_ORDER_FN = cast("DecodingOrderFn", random_decoding_order)
@@ -44,6 +46,78 @@ move by no more. Use it as the tolerance when comparing
 scores of one sequence across different batch compositions; a larger difference is not
 reassociation.
 """
+
+
+def decoded_last_ar_mask(
+  seq_len: int,
+  position: int,
+  *,
+  context_order: jax.Array | np.ndarray | None = None,
+  dtype: DTypeLike = jnp.int8,
+) -> jax.Array:
+  """Build a causal ``(L, L)`` visibility mask with ``position`` decoded last (#3266).
+
+  Matches upstream ``ProteinMPNN.conditional_probs`` (``--conditional_probs_only``):
+  every other residue is decoded before ``position`` in a strictly causal order, and
+  ``position`` itself is decoded last. Column ``position`` is identically zero and row
+  ``position`` is all ones except the zero diagonal. Because no other residue sees
+  ``s_position`` at any decoder layer, row ``position`` of the resulting logits is
+  strictly independent of ``s_position`` and gives true ``log p(s_position | s_{-position}, X)``
+  (up to the log-normaliser).
+
+  By contrast, :func:`~aminx.utils.autoregression.full_context_ar_mask` (``1 - I``, the
+  default when ``ar_mask=None``) is cyclic: neighbours ``j != i`` see ``s_i`` in decoder
+  layer 0 and feed updated hidden states back to ``i`` in later layers (``i -> j -> i``),
+  so row ``i`` still depends on ``s_i``.
+
+  Stack masks over a set of probed positions and pass them via
+  :attr:`~aminx.run.specs.ScoringSpecification.ar_masks` to score all probed positions in
+  one encode-once call.
+
+  Args:
+    seq_len: Sequence length ``L`` (must be >= 1).
+    position: 0-based index of the probed position to decode last (``0 <= position < L``).
+    context_order: Optional 1-D permutation of ``{0, ..., L - 1} \\ {position}`` specifying
+      the causal order of the remaining ``L - 1`` context positions. Defaults to ascending
+      position index order.
+    dtype: Output mask dtype (default ``jnp.int8``).
+
+  Returns:
+    ``(L, L)`` binary causal mask where ``mask[i, j] == 1`` iff position ``i`` sees ``j``.
+
+  Raises:
+    ValueError: If ``seq_len < 1``, ``position`` is out of range, or ``context_order`` is
+      not a permutation of ``{0, ..., L - 1} \\ {position}``.
+  """
+  if seq_len < 1:
+    msg = f"decoded_last_ar_mask: seq_len must be >= 1, got {seq_len}."
+    raise ValueError(msg)
+  if not (0 <= position < seq_len):
+    msg = f"decoded_last_ar_mask: position must be in [0, {seq_len}), got {position}."
+    raise ValueError(msg)
+
+  if context_order is None:
+    prefix = np.concatenate(
+      [np.arange(position, dtype=np.int32), np.arange(position + 1, seq_len, dtype=np.int32)],
+    )
+  else:
+    prefix = np.asarray(context_order)
+    expected = [idx for idx in range(seq_len) if idx != position]
+    if (
+      prefix.ndim != 1
+      or prefix.shape[0] != seq_len - 1
+      or not np.issubdtype(prefix.dtype, np.integer)
+      or sorted(int(v) for v in prefix.tolist()) != expected
+    ):
+      msg = (
+        f"decoded_last_ar_mask: context_order must be a 1-D integer permutation of "
+        f"0..{seq_len - 1} excluding position {position}."
+      )
+      raise ValueError(msg)
+    prefix = prefix.astype(np.int32, copy=False)
+
+  order = jnp.asarray(np.append(prefix, np.int32(position)), dtype=jnp.int32)
+  return ar_mask_from_decoding_order(order, dtype=dtype)
 
 
 def _residue_mask_for_scoring(mask: jax.Array) -> jax.Array:
@@ -171,12 +245,17 @@ def make_score_fn(
     # longer selects the default mask -- see the ``ar_mask is None`` branch below.
     decoding_order, prng_key = decoding_order_fn(prng_key, L, None, None)
     if ar_mask is None:
-      # Full context minus self (``1 - I``): every position is scored given every OTHER
-      # position's sequence, never its own. This is the conditional estimand
-      # p(s_i | s_{-i}, X) -- the same quantity the reference exposes as
-      # ``--conditional_probs_only`` -- and it is what ``mode="score_conditional"`` means.
+      # Full context minus direct self-edge (``1 - I``): single-pass, order-free scoring
+      # with ``ar_mask[i, i] == 0``. NOTE (#3266): because ``1 - I`` is cyclic
+      # (``ar_mask[j, i] == 1`` for every ``j != i``), neighbour ``j``'s hidden state
+      # incorporates ``s_i`` in decoder layer 0 and passes it back into position ``i`` in
+      # later decoder layers (``i -> j -> i``). Row ``i`` therefore STILL depends on ``s_i``,
+      # so this is NOT upstream ``--conditional_probs_only`` (``p(s_i | s_{-i}, X)``). For
+      # strictly self-independent per-position conditionals, decode position ``i`` last
+      # (``decoded_last_ar_mask(L, i)``, column ``i`` all zero).
       #
-      # It replaces ``generate_ar_mask(decoding_order)``, which was wrong twice over:
+      # Keeping ``1 - I`` as the default preserves single-pass order-free scoring and
+      # replaces the old ``generate_ar_mask(decoding_order)``, which was wrong twice over:
       #
       # 1. Before the diagonal fix, its untied branch was ``(row_indices >= col_indices)`` --
       #    NON-strict -- so ``ar_mask[i, i] == 1`` under every permutation. The current
@@ -271,8 +350,10 @@ def make_score_split_fns(
     multi_state_strategy="arithmetic_mean", multi_state_temperature=1.0, ar_mask=None) ->
     (nll, logits, decoding_order)`` -- the same three outputs as ``make_score_fn``'s function,
     with the same key derivation (decoding-order draw, then ``score_conditional.split_keys``).
-    ``ar_mask=None`` scores under full context minus self; an ``(L, L)`` array scores under
-    that visibility pattern instead (``ar_mask[i, j] == 1`` iff i sees j, zero diagonal).
+    ``ar_mask=None`` scores under ``full_context_ar_mask(L)`` (``1 - I``: direct self-edge
+    masked, cyclic across decoder layers -- NOT upstream decoded-last ``conditional_probs``;
+    see :func:`decoded_last_ar_mask`); an ``(L, L)`` array scores under that visibility
+    pattern instead (``ar_mask[i, j] == 1`` iff i sees j, zero diagonal).
 
   ``encode_structure`` takes an optional ``backbone_noise`` level and ``noise_key``
   (defaults ``0.0`` / ``None``, which reproduce the old noise-free encoding exactly). Sharing
@@ -570,7 +651,13 @@ def score(
       chain_index: Chain indices.
       sequence: Protein sequence to score.
       backbone_noise: Noise level for backbone coordinates.
-      ar_mask: Autoregressive mask for scoring.
+      ar_mask: Optional ``(L, L)`` autoregressive visibility mask for scoring. ``None`` uses
+          ``full_context_ar_mask(L)`` (``1 - I``: direct self-edges masked, cyclic across
+          decoder layers, so row ``i`` still depends on ``s_i``; NOT upstream decoded-last
+          ``conditional_probs``). Pass :func:`decoded_last_ar_mask` for strictly
+          self-independent ``p(s_i | s_{-i}, X)`` or
+          :func:`~aminx.utils.autoregression.ar_mask_from_decoding_order` for a causal
+          factorisation.
       structure_mapping: Mapping between structures.
       tie_group_map: Groups of tied positions.
       state_position_map: Cross-state residue alignment for multi-state PoE fusion,

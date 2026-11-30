@@ -730,7 +730,7 @@ def _validated_scoring_ar_masks(ar_masks: ArrayLike) -> Any:
   return out
 
 
-def _validated_designable_mask(designable_mask: ArrayLike, masks: Any) -> Any:  # noqa: ANN401
+def _validated_designable_mask(designable_mask: ArrayLike, masks: Any) -> Any:
   """Check a ``(L,)`` 0/1 designable vector, and that no designable row of any mask is empty."""
   import numpy as np  # noqa: PLC0415
 
@@ -812,22 +812,39 @@ class ScoringSpecification(RunSpecification):
       multi_state_temperature: N/A for scoring; score() returns negative log-likelihood of a fixed sequence, invariant to temperature. Accepted for API symmetry but does not affect output.
       ar_mask: Optional ``(L, L)`` visibility mask, ``ar_mask[i, j] == 1`` iff position ``i``
           SEES the sequence token at ``j`` (the same convention the sampler uses). ``None``
-          (the default) scores every position under full context minus self,
-          ``p(s_i | s_{-i}, X)``, exactly as before. Set it to score under an
-          autoregressive factorisation instead: with a causal, self-excluding mask for an
-          order, the per-position logits are ``p(s_i | s_{earlier}, X)`` and their summed
-          log-probs are ``log p_order(s)``. This is a different estimand from the default,
-          not a refinement of it: the full-context conditionals do not multiply into a
-          normalised joint. Must be binary with a zero diagonal. Every sequence scored must
-          have exactly ``L`` residues. Supported on the plain per-structure path only;
-          ``average_node_features`` and ``state_position_map`` raise.
+          (the default) uses :func:`~aminx.utils.autoregression.full_context_ar_mask`
+          (``1 - I``): single-pass, order-free teacher-forced scoring with direct self-edges
+          masked (``ar_mask[i, i] == 0``), deterministic in the PRNG key at
+          ``backbone_noise=0``. **Note:** ``1 - I`` is cyclic (``ar_mask[j, i] == 1`` for all
+          ``j != i``), so neighbour ``j``'s hidden state incorporates ``s_i`` in decoder
+          layer 0 and passes it back to position ``i`` in subsequent decoder layers
+          (``i -> j -> i``). Row ``i`` of the resulting logits therefore still depends on
+          ``s_i``, so ``ar_mask=None`` is **not** ``p(s_i | s_{-i}, X)`` and **not** upstream
+          ProteinMPNN's ``--conditional_probs_only`` (``ProteinMPNN.conditional_probs``).
+          To compute true per-position conditionals ``log p(s_i | s_{-i}, X)`` whose row ``i``
+          is strictly independent of ``s_i``, decode position ``i`` last so column ``i`` is
+          all zero (``ar_mask[:, i] == 0`` and ``ar_mask[i, j] == 1`` for ``j != i``) via
+          :func:`~aminx.scoring.score.decoded_last_ar_mask` (or pass a stack of per-position
+          decoded-last masks via ``ar_masks`` to score multiple probed positions in one
+          encode-once call). Set ``ar_mask`` to a strictly causal mask
+          (:func:`~aminx.utils.autoregression.ar_mask_from_decoding_order`) to score an
+          autoregressive factorisation: per-position logits are ``p(s_i | s_{earlier}, X)``
+          and their summed log-probs give the normalised joint ``log p_order(s | X)``. Pass an
+          all-zero ``(L, L)`` mask for backbone-only conditionals ``p(s_i | X)`` (upstream
+          ``--conditional_probs_only_backbone``). Must be binary with a zero diagonal. Every
+          sequence scored must have exactly ``L`` residues. Supported on the plain
+          per-structure MPNN path only; ``average_node_features`` and ``state_position_map``
+          raise.
       ar_masks: Optional ``(K, L, L)`` stack of visibility masks, each with ``ar_mask``'s
           semantics, scored in ONE call (#3485): every sequence is scored under every mask,
           against one encoding, with the K x C (mask, sequence) pairs mapped by the planned
           candidate dispatch (vmap, or chunked ``lax.map`` when memory needs it) -- never a
           Python loop. ``score()`` then returns ``scores`` of shape ``(S, K, C)`` and ``logits``
-          of shape ``(S, K, C, L, 21)``. Mutually exclusive with ``ar_mask``. A mask whose
-          every row is zero is refused (it silently removes all sequence context).
+          of shape ``(S, K, C, L, 21)``. Useful both for multi-order causal scoring and for
+          batched decoded-last ``conditional_probs`` (stacking
+          :func:`~aminx.scoring.score.decoded_last_ar_mask` across probed positions). Mutually
+          exclusive with ``ar_mask``. A mask whose every row is zero is refused (it silently
+          removes all sequence context).
       designable_mask: Optional ``(L,)`` 0/1 vector naming the positions being designed.
           With ``ar_mask`` / ``ar_masks``, a designable position whose mask row is all zero is
           refused: it would be scored with no sequence context at all, which is never what a

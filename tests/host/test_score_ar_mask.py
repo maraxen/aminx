@@ -1,10 +1,12 @@
 """``ScoringSpecification.ar_mask``: score under a caller-chosen visibility pattern.
 
-``runner.score`` has always scored every position under full context minus self,
-``p(s_i | s_{-i}, X)``. That is a pseudo-likelihood: its per-position conditionals do not multiply
-into a normalised joint, so it cannot answer questions about an autoregressive factorisation
-(KL between staged orders, fragment mutual information). ``ar_mask`` lets a caller choose the
-visibility pattern; ``None`` -- the default -- must leave the old path exactly as it was.
+``runner.score`` with ``ar_mask=None`` scores every position in one pass under
+``full_context_ar_mask(L)`` (``1 - I``: direct self-edges masked, cyclic across decoder
+layers, so row ``i`` still depends on ``s_i`` through multi-hop neighbour states; NOT upstream
+decoded-last ``p(s_i | s_{-i}, X)`` and NOT a normalised joint). ``ar_mask`` lets a caller
+choose the visibility pattern (e.g. a strictly causal order mask, or
+``decoded_last_ar_mask(L, i)`` for true self-independent ``p(s_i | s_{-i}, X)``); ``None`` --
+the default -- must leave the old path exactly as it was.
 
 What this file pins:
 
