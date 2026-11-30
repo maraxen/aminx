@@ -37,17 +37,20 @@ from aminx.families.caliby.potts import (
 from aminx.families.caliby.sidechain_diffusion import CalibySidechainMLP, edm_sidechain_sample
 from aminx.host.bucketing import bucket_ladder
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
+from aminx.host.omit_aa_bias import omit_aa_is_active, omit_letter_indices
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
 from aminx.io.upstream_pdb import PottsInputError, parse_pdb_upstream
 from aminx.run.options import CalibyOptions
 
-_HANDLED: frozenset[str] = frozenset({
-  "sample",
-  "score:energy",
-  "score:nll",
-  "score:logits",
-})
+_HANDLED: frozenset[str] = frozenset(
+  {
+    "sample",
+    "score:energy",
+    "score:nll",
+    "score:logits",
+  },
+)
 
 _AMINX_TO_CALIBY_NP = np.asarray(AMINX21_TO_CALIBY21_IDXS, dtype=np.int32)
 
@@ -141,18 +144,139 @@ def _is_packer_checkpoint(spec: Any) -> bool:  # noqa: ANN401
 # Spec fields that constrain decoding but that no Caliby stage reads (verified by rg over
 # src/aminx/families/caliby: none of these names is referenced). Setting one would otherwise
 # return unconstrained output with no error, so ``load`` refuses the run instead.
+# ``omit_aa`` and ``omit_aa_per_position`` are applied by Potts checkpoints and refused on packers.
 _UNSUPPORTED_CONSTRAINT_FIELDS: tuple[str, ...] = (
   "fixed_positions",
   "fixed_tokens",
   "fixed_mask",
   "bias",
-  "omit_aa",
-  "omit_aa_per_position",
 )
+
+_STANDARD_AA_COUNT = 20
+_STANDARD_AA_INDICES: frozenset[int] = frozenset(range(_STANDARD_AA_COUNT))
 
 
 def _is_set(value: Any) -> bool:  # noqa: ANN401
   return value is not None and not (isinstance(value, (tuple, list, Mapping)) and len(value) == 0)
+
+
+def _normalize_omit_aa(spec: Any) -> tuple[str, ...]:  # noqa: ANN401
+  raw = getattr(spec, "omit_aa", ())
+  if raw is None:
+    return ()
+  if isinstance(raw, str):
+    return (raw,)
+  return tuple(str(token) for token in raw)
+
+
+def _normalize_omit_aa_per_position(spec: Any) -> dict[int, str] | None:  # noqa: ANN401
+  raw = getattr(spec, "omit_aa_per_position", None)
+  if raw is None:
+    return None
+  merged: dict[int, str] = {}
+  for pos, letters in raw.items():
+    position = int(pos)
+    merged[position] = merged.get(position, "") + str(letters)
+  return merged
+
+
+def _validate_omit_aa(spec: Any, *, is_packer: bool | None = None) -> None:  # noqa: ANN401
+  """Validate ``spec.omit_aa`` and ``spec.omit_aa_per_position`` before execution.
+
+  Raises
+  ------
+  ValueError
+    If omit constraints are set on a packer checkpoint, contain an invalid amino acid letter,
+    use a negative position index, or omit all 20 standard amino acids at any position.
+  """
+  omit_aa = _normalize_omit_aa(spec)
+  per_position = _normalize_omit_aa_per_position(spec)
+  if not omit_aa_is_active(omit_aa, per_position):
+    return
+
+  packer = _is_packer_checkpoint(spec) if is_packer is None else is_packer
+  if packer:
+    active_fields = [
+      name
+      for name, active in (
+        ("omit_aa", any(token for token in omit_aa)),
+        ("omit_aa_per_position", bool(per_position)),
+      )
+      if active
+    ]
+    msg = (
+      f"caliby packer does not apply {', '.join(active_fields)}; sidechain packing keeps the "
+      "input sequence fixed. Unset these fields for caliby packer checkpoints."
+    )
+    raise ValueError(msg)
+
+  global_idxs = set(omit_letter_indices(omit_aa))
+  if _STANDARD_AA_INDICES.issubset(global_idxs):
+    msg = "omit_aa omits all 20 standard amino acids; at least one amino acid must remain allowed"
+    raise ValueError(msg)
+
+  if per_position is not None:
+    for position, letters in per_position.items():
+      if position < 0:
+        msg = f"omit_aa_per_position key {position} must be non-negative"
+        raise ValueError(msg)
+      pos_idxs = set(omit_letter_indices((letters,)))
+      if _STANDARD_AA_INDICES.issubset(global_idxs | pos_idxs):
+        msg = (
+          f"omit_aa and omit_aa_per_position omit all 20 standard amino acids at position "
+          f"{position}; at least one amino acid must remain allowed"
+        )
+        raise ValueError(msg)
+
+
+def _build_omit_mask(spec: Any, seq_len: int) -> jax.Array | None:  # noqa: ANN401
+  """Build an ``(L, 21)`` boolean mask (``True`` = omitted) in ``AMINX21_ALPHABET`` order.
+
+  Returns ``None`` when neither ``omit_aa`` nor ``omit_aa_per_position`` omits any letter, so
+  unconstrained runs keep the exact unmasked code path.
+
+  Raises
+  ------
+  ValueError
+    If any amino acid letter is unknown, any per-position key is outside ``0..seq_len - 1``,
+    or all 20 standard amino acids are omitted at any position.
+  """
+  omit_aa = _normalize_omit_aa(spec)
+  per_position = _normalize_omit_aa_per_position(spec)
+  if not omit_aa_is_active(omit_aa, per_position):
+    return None
+
+  mask = np.zeros((seq_len, len(AMINX21_ALPHABET)), dtype=bool)
+  for aa_idx in omit_letter_indices(omit_aa):
+    mask[:, aa_idx] = True
+
+  if per_position is not None:
+    for position, letters in per_position.items():
+      if position < 0 or position >= seq_len:
+        msg = f"omit_aa_per_position key {position} is outside 0..{seq_len - 1}"
+        raise ValueError(msg)
+      for aa_idx in omit_letter_indices((letters,)):
+        mask[position, aa_idx] = True
+
+  all_standard_omitted = np.all(mask[:, :_STANDARD_AA_COUNT], axis=-1)
+  if np.any(all_standard_omitted):
+    bad_positions = np.flatnonzero(all_standard_omitted).tolist()
+    msg = (
+      f"omit_aa omits all 20 standard amino acids at position(s) {bad_positions}; "
+      "at least one amino acid must remain allowed"
+    )
+    raise ValueError(msg)
+
+  if not np.any(mask):
+    return None
+  return jnp.asarray(mask, dtype=jnp.bool_)
+
+
+def _apply_omit_mask(logits: jax.Array, omit_mask: jax.Array | None) -> jax.Array:
+  """Mask omitted amino acid logits to ``-inf`` while leaving allowed logits untouched."""
+  if omit_mask is None:
+    return logits
+  return jnp.where(omit_mask, jnp.asarray(-jnp.inf, dtype=logits.dtype), logits)
 
 
 def _reject_unsupported_constraints(spec: Any) -> None:  # noqa: ANN401
@@ -161,7 +285,8 @@ def _reject_unsupported_constraints(spec: Any) -> None:  # noqa: ANN401
   Raises
   ------
   ValueError
-    If any field in ``_UNSUPPORTED_CONSTRAINT_FIELDS`` is set to a non-empty value.
+    If any field in ``_UNSUPPORTED_CONSTRAINT_FIELDS`` is set to a non-empty value, or if
+    ``omit_aa`` / ``omit_aa_per_position`` are invalid or set on a packer checkpoint.
   """
   present = [name for name in _UNSUPPORTED_CONSTRAINT_FIELDS if _is_set(getattr(spec, name, None))]
   if present:
@@ -170,6 +295,7 @@ def _reject_unsupported_constraints(spec: Any) -> None:  # noqa: ANN401
       "unconstrained sequences. Unset these fields for caliby."
     )
     raise ValueError(msg)
+  _validate_omit_aa(spec)
 
 
 def _inputs(spec: Any) -> list[Any]:  # noqa: ANN401
@@ -196,9 +322,7 @@ def _prepare_structure(item: Any, spec: Any) -> CalibyPrepared:  # noqa: ANN401
   parsed = parsed_list[0]
 
   chain_letters = sorted(
-    key.removeprefix("seq_chain_")
-    for key in parsed
-    if key.startswith("seq_chain_")
+    key.removeprefix("seq_chain_") for key in parsed if key.startswith("seq_chain_")
   )
   coords_list: list[np.ndarray] = []
   seq_chars: list[str] = []
@@ -297,7 +421,10 @@ def _potts_21_in_aminx_order(
       )
       h_list.append(out_c.h_32)
       j_list.append(out_c.j_32)
-    h_32, j_32 = aggregate_ensemble_potts_params(jnp.stack(h_list, axis=0), jnp.stack(j_list, axis=0))
+    h_32, j_32 = aggregate_ensemble_potts_params(
+      jnp.stack(h_list, axis=0),
+      jnp.stack(j_list, axis=0),
+    )
   else:
     out = model(xyz, mask23, tok_mask, res_idx, tok_idx, asym_id, ent_id, sym_id)
     h_32, j_32 = out.h_32, out.j_32
@@ -329,6 +456,14 @@ class _CalibyStages:
     self._spec = spec
     self._purpose = purpose
     self._options = _options(spec)
+    is_packer: bool | None = (
+      True
+      if isinstance(model, CalibySidechainMLP)
+      else False
+      if isinstance(model, CalibyModel)
+      else None
+    )
+    _validate_omit_aa(spec, is_packer=is_packer)
 
   def _run_packer(
     self,
@@ -383,15 +518,21 @@ class _CalibyStages:
     """
     num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
     temps_raw = getattr(self._spec, "temperature", 0.01)
-    temps = [float(temps_raw)] if isinstance(temps_raw, (int, float)) else [float(t) for t in temps_raw]
+    temps = (
+      [float(temps_raw)] if isinstance(temps_raw, (int, float)) else [float(t) for t in temps_raw]
+    )
     seq_batches: list[jax.Array] = []
     energy_batches: list[jax.Array] = []
     for idx, item in enumerate(prepared):
+      num_l = int(item.atom23_xyz.shape[0])
+      omit_mask = _build_omit_mask(self._spec, num_l)
       h_21, j_21 = _potts_21_in_aminx_order(potts_model, item, self._options, seed + idx)
       tok_mask = jnp.asarray(item.token_mask, dtype=jnp.float32)
-      num_l = h_21.shape[0]
       j_off = j_21 * (1.0 - jnp.eye(num_l, dtype=jnp.float32))[:, :, None, None]
-      gap_pen = jax.nn.one_hot(jnp.full((num_l,), 20, dtype=jnp.int32), 21, dtype=jnp.float32) * self._options.omit_gap_penalty
+      gap_pen = (
+        jax.nn.one_hot(jnp.full((num_l,), 20, dtype=jnp.int32), 21, dtype=jnp.float32)
+        * self._options.omit_gap_penalty
+      )
       h_design = h_21 + gap_pen
 
       temp_seqs: list[jax.Array] = []
@@ -406,10 +547,12 @@ class _CalibyStages:
         e_list: list[jax.Array] = []
         for s_key in sample_keys:
           k_init, k_sweep = jax.random.split(s_key, 2)
-          cur_seq = jax.random.categorical(k_init, -h_design / t_eff, axis=-1)
+          init_logits = _apply_omit_mask(-h_design / t_eff, omit_mask)
+          cur_seq = jax.random.categorical(k_init, init_logits, axis=-1)
           cur_oh = jax.nn.one_hot(cur_seq, 21, dtype=jnp.float32) * tok_mask[:, None]
           local_field = h_design + jnp.einsum("ijab,jb->ia", j_off, cur_oh)
-          sampled_seq = jax.random.categorical(k_sweep, -local_field / t_eff, axis=-1).astype(jnp.int32)
+          sweep_logits = _apply_omit_mask(-local_field / t_eff, omit_mask)
+          sampled_seq = jax.random.categorical(k_sweep, sweep_logits, axis=-1).astype(jnp.int32)
           e_val = compute_caliby_potts_energy(h_21, j_21, sampled_seq, tok_mask)
           s_list.append(sampled_seq)
           e_list.append(e_val)
@@ -481,14 +624,19 @@ class _CalibyStages:
       logit_rows: list[jax.Array] = []
       nll_rows: list[jax.Array] = []
       for item in prepared:
+        num_l = int(item.atom23_xyz.shape[0])
+        omit_mask = _build_omit_mask(self._spec, num_l)
         h_21, j_21 = _potts_21_in_aminx_order(potts_model, item, self._options, seed)
-        wt_oh = jax.nn.one_hot(jnp.asarray(item.aatype_aminx, dtype=jnp.int32), 21, dtype=jnp.float32)
-        num_l = h_21.shape[0]
+        wt_oh = jax.nn.one_hot(
+          jnp.asarray(item.aatype_aminx, dtype=jnp.int32),
+          21,
+          dtype=jnp.float32,
+        )
         off_diag = (1.0 - jnp.eye(num_l, dtype=jnp.float32))[:, :, None, None]
         cond_field = h_21 + jnp.einsum("ijab,jb->ia", j_21 * off_diag, wt_oh)
-        pseudo_logits = -cond_field
-        # Normalised over all 21 states including GAP, unmasked: this matches upstream Caliby
-        # scoring (caliby potts.py:348), so NLL parity is kept at the cost of GAP taking mass.
+        pseudo_logits = _apply_omit_mask(-cond_field, omit_mask)
+        # Normalised over all 21 states including GAP, unmasked when omit_aa is inactive: this
+        # matches upstream Caliby scoring (caliby potts.py:348), keeping NLL parity.
         log_probs = jax.nn.log_softmax(pseudo_logits, axis=-1)
         picked = jnp.take_along_axis(
           log_probs,
@@ -510,7 +658,9 @@ def _load_caliby_eqx(path: Path, checkpoint_id: str) -> eqx.Module:
   model_version = (
     1 if ("v1" in checkpoint_id or "distill" in checkpoint_id or "packer" in checkpoint_id) else 0
   )
-  kind = "packer" if checkpoint_id in CALIBY_PACKER_CHECKPOINTS or "packer" in path.name else "potts"
+  kind = (
+    "packer" if checkpoint_id in CALIBY_PACKER_CHECKPOINTS or "packer" in path.name else "potts"
+  )
   meta: dict[str, Any] = {}
   if manifest_path.is_file():
     meta = json.loads(manifest_path.read_text(encoding="utf-8"))
