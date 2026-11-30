@@ -175,6 +175,14 @@ A missing manifest row hard-fails, mirroring `laser_rotamers/algo.py:60-63`.
   - Rationale: upstream only ever writes protonated output, so parity cannot decide this. The cleanup removes atoms that are wrong at both widths: HG on disulfide-bonded Cys, and His with both HD1 and HE2. The N-H is an added hydrogen, like the non-rotatable H that #307 already gates on `build_hydrogens`.
 - **OD2. Size:** one sprint, under a debt or backlog item, not an epic.
 - **OD3. Reference variant:** `run_inference.py`.
+- **OD4. Disulfide evidence:** if the T1 probe finds no rebuilt SG–SG pair under 2.5 Å, the synthetic upstream cleanup rows in §4 are enough. No new fixture.
+- **OD5. Chain breaks:** match upstream exactly, whatever prody `calcPhi` does. A chain-break fixture test pins the behavior, and any oddity is recorded as an upstream quirk, not guarded.
+- **OD6. Consumers:** every affected golden, test or doc that asserts PDB atom counts or names is fixed in this PR.
+- **OD7. Oracle host:** the `h_out` dump runs in the titanix oracle env and is sealed under `AMINX_LASER_ORACLE_DIR` (`~/projects/aminx-oracles/dumps/b3_laser_owned`).
+- **OD8. Same PR:** the T6 ADR amendment and the implementation ship in #313.
+- **OD9. Release:** an Unreleased changelog entry, no version bump.
+- **OD10. Runs:** narrow pytest and the graded `bth run` happen on titanix from a pushed commit. CI gates the full suite.
+- **OD11. Finish:** when CI is green, the graded run passes and review is clean, #313 is marked ready for review. The owner merges.
 
 ## 8. Risks
 
