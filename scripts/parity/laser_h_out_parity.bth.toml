@@ -32,11 +32,21 @@ synthetic = "str"
 n_controls = "int"
 n_controls_failed = "int"
 coverage_ok = "bool"
+n_x_residues_remapped = "int"
 
 [dependencies]
 aminx_version = { type = "git_sha", required = true, doc = "aminx commit SHA" }
 
 [data]
+x_hydrogen_names = """
+DISCLOSED 2026-11-30, BEFORE ANY GRADED RUN, NO CRITERIA CHANGE. An un-graded wave run at commit
+57afdcde found upstream's X naming bug: protonated UNK (LASEr letter X) reuses glycine geometry, so
+filled slots 4 and 5 are alpha hydrogens, but upstream's x_placeholder writes alanine's names CB and
+HA. Owner decision OD12 maps those two X alpha-hydrogen names to HA2 and HA3 in the writer check. No
+tolerance, outcome condition, control, fixture or coverage requirement changed. Coordinates for X
+residues are still compared. n_x_residues_remapped counts residues whose slots 4 and 5 were remapped.
+It is informational and is not part of the pass condition.
+"""
 reference = "LASErMPNN run_inference.py (OD3): output_protein_structure, RotamerBuilder.impute_backbone_nh_coords, RotamerBuilder.cleanup_titratable_hydrogens. The detector argument is unused."
 oracle_dir_env = "AMINX_LASER_ORACLE_DIR (default ~/projects/aminx-oracles/dumps/b3_laser_owned)"
 oracle_files = "laser_h_out/h_out_f32.npz and laser_h_out/h_out_f64.npz"

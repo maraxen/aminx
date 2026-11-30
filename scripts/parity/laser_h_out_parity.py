@@ -26,7 +26,7 @@ if _TESTS not in sys.path:
   sys.path.insert(0, _TESTS)
 
 import numpy as np
-from port.reference.laser_h_out.algo import near_miss
+from port.reference.laser_h_out.algo import expected_writer_names, near_miss
 
 from aminx.families.laser_mpnn.featurize import (
   LASER_ALPHABET,
@@ -283,8 +283,9 @@ def _writer_groups(protein: object) -> list[tuple[list[str], np.ndarray]]:
   return packed
 
 
-def _writer(data: np.lib.npyio.NpzFile) -> bool:
+def _writer(data: np.lib.npyio.NpzFile) -> tuple[bool, int]:
   ok = True
+  n_remapped = 0
   for checkpoint in _names(data["checkpoint_ids"]):
     for fixture in _names(data["fixture_names"]):
       prefix = f"{checkpoint}__{fixture}__"
@@ -312,16 +313,32 @@ def _writer(data: np.lib.npyio.NpzFile) -> bool:
         for index in range(int(counts.shape[0]))
         if int(counts[index])
       ]
-      if len(built) != len(dumped):
+      present = [index for index in range(int(counts.shape[0])) if int(counts[index])]
+      if len(built) != len(dumped) or len(present) != len(dumped):
         ok = False
         logger.info("writer %s group count %s vs %s", prefix, len(built), len(dumped))
         continue
-      for (got_names, got_coords), (ref_names, ref_coords) in zip(built, dumped, strict=True):
+      if sequence.shape[0] != counts.shape[0]:
+        ok = False
+        logger.info(
+          "writer %s sequence length %s != writer rows %s",
+          prefix,
+          sequence.shape[0],
+          counts.shape[0],
+        )
+        continue
+      for seq_i, ((got_names, got_coords), (ref_names, ref_coords)) in zip(
+        present,
+        zip(built, dumped, strict=True),
+        strict=True,
+      ):
+        expected, remapped = expected_writer_names(ref_names, int(sequence[seq_i]))
+        n_remapped += int(remapped)
         passed, _err = _worst(got_coords, ref_coords, atol=_PDB_ATOL, rtol=0.0)
-        if got_names != ref_names or not passed:
+        if got_names != expected or not passed:
           ok = False
           logger.info("writer %s names or coordinates missed", prefix)
-  return ok
+  return ok, n_remapped
 
 
 def _synthetic(data: np.lib.npyio.NpzFile) -> bool:
@@ -491,6 +508,7 @@ def _fail_payload() -> dict[str, object]:
     "n_controls": _N_CONTROLS,
     "n_controls_failed": 0,
     "coverage_ok": False,
+    "n_x_residues_remapped": 0,
   }
 
 
@@ -506,7 +524,7 @@ def _evaluate(root: Path) -> dict[str, object]:
     k64_ok, k64 = _tier_k(f64, "f64")
     p32_ok, p32 = _tier_p(f32, "f32")
     p64_ok, p64 = _tier_p(f64, "f64")
-    writer_ok = _writer(f32)
+    writer_ok, n_x_residues_remapped = _writer(f32)
     synthetic_ok = _synthetic(f32) and _synthetic(f64)
     failed = _controls(f32)
   finally:
@@ -525,6 +543,7 @@ def _evaluate(root: Path) -> dict[str, object]:
     "n_controls": _N_CONTROLS,
     "n_controls_failed": failed,
     "coverage_ok": True,
+    "n_x_residues_remapped": n_x_residues_remapped,
   }
 
 

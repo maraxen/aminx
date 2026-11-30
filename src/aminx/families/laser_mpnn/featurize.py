@@ -108,7 +108,8 @@ _CHI_ATOMS: dict[str, dict[int, tuple[str, ...]]] = {
   "Y": {1: ("N", "CA", "CB", "CG"), 2: ("CA", "CB", "CG", "CD1"), 3: ("CE1", "CZ", "OH", "HH")},
 }
 # Non-rotatable hydrogens appended after ``_ATOM_ORDER``, same lists upstream
-# builds ``hydrogen_extended_dataset_atom_order`` from. ``X`` copies alanine.
+# builds ``hydrogen_extended_dataset_atom_order`` from. ``X`` copies glycine
+# (HA2, HA3). Upstream's ``x_placeholder`` uses alanine's names (OD12).
 _NONROTATABLE_H: dict[str, tuple[str, ...]] = {
   "G": ("HA2", "HA3"),
   "A": ("HA", "HB1", "HB2", "HB3"),
@@ -130,7 +131,7 @@ _NONROTATABLE_H: dict[str, tuple[str, ...]] = {
   "R": ("HA", "HB2", "HB3", "HG2", "HG3", "HD2", "HD3", "HE", "HH21", "HH22", "HH12", "HH11"),
   "Y": ("HA", "HB2", "HB3", "HD1", "HD2", "HE1", "HE2"),
   "W": ("HA", "HB2", "HB3", "HD1", "HE1", "HE3", "HZ2", "HZ3", "HH2"),
-  "X": ("HA", "HB1", "HB2", "HB3"),
+  "X": ("HA2", "HA3"),
 }
 # Heavy-atom triads used to place those hydrogens. Insertion order is the
 # upstream triad order. Backbone amide hydrogens are not in this map.
@@ -225,11 +226,12 @@ def _hydrogen_extended(letter: str) -> tuple[str, ...]:
 
 
 def residue_atom_names(letter: str, *, protonated: bool) -> tuple[str, ...]:
-  """Upstream atom names for one residue, heavy or protonated layout.
+  """Atom names for one residue, heavy or protonated layout.
 
-  Heavy names are ``dataset_atom_order``. Protonated names are
-  ``hydrogen_extended_dataset_atom_order``. ``X`` uses alanine's non-rotatable
-  hydrogens, matching the layout ``build_rotamers`` pads.
+  Heavy names are upstream ``dataset_atom_order``. Protonated names follow
+  ``hydrogen_extended_dataset_atom_order``, except ``X`` (written UNK). ``X``
+  reuses glycine geometry, so its two alpha hydrogens are HA2 and HA3 (OD12).
+  Upstream's ``x_placeholder`` labels those slots CB and HA.
   """
   if letter not in _ATOM_ORDER:
     msg = f"unknown LASEr residue {letter!r}"

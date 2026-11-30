@@ -131,6 +131,45 @@ def test_builder_names_drop_nan_slots(tmp_path: Path) -> None:
       assert width == coords.shape[1]
 
 
+def test_unk_protonated_hydrogens_are_ha2_ha3(tmp_path: Path) -> None:
+  """OD12: a written protonated UNK residue carries HA2 and HA3, both element H, and no CB."""
+  from aminx.families.laser_mpnn.pdb_sink import write_sample_pdb
+
+  assert residue_atom_names("X", protonated=True) == ("N", "CA", "C", "O", "HA2", "HA3")
+  path = tmp_path / "one.pdb"
+  path.write_text(
+    _atom(1, "N", "ALA", "A", 1, 0.0, 0.0, 0.0, element="N")
+    + "\n"
+    + _atom(2, "CA", "ALA", "A", 1, 1.5, 0.0, 0.0, element="C")
+    + "\n"
+    + _atom(3, "C", "ALA", "A", 1, 2.5, 1.0, 0.0, element="C")
+    + "\n"
+    + _atom(4, "O", "ALA", "A", 1, 2.2, 2.2, 0.0, element="O")
+    + "\n",
+  )
+  features = featurize(path)
+  features = replace(features, phi_psi_angles=np.full((1, 2), np.nan, dtype=np.float64))
+  index = np.array([LASER_ALPHABET.index("X")], dtype=np.int64)
+  coords = _coords_for("X", protonated=True)
+  out = tmp_path / "unk.pdb"
+  write_sample_pdb(
+    features,
+    index,
+    coords,
+    np.array([0.5], dtype=np.float32),
+    out,
+    structure_id="unk",
+    provenance="none",
+  )
+  rows = [_columns(line) for line in out.read_text().splitlines() if line.startswith("ATOM")]
+  names = [str(row["name"]) for row in rows]
+  assert names == ["N", "CA", "C", "O", "HA2", "HA3"]
+  assert "CB" not in names
+  assert [str(row["resname"]) for row in rows] == ["UNK"] * len(names)
+  hydrogens = [row for row in rows if str(row["name"]) in {"HA2", "HA3"}]
+  assert [str(row["element"]) for row in hydrogens] == ["H", "H"]
+
+
 def test_builder_broadcasts_probability_hetero_and_resnum(tmp_path: Path) -> None:
   """B-factors, HETATM flags, insertion codes and residue numbers follow the residue."""
   from aminx.families.laser_mpnn.pdb_sink import build_full_protein

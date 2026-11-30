@@ -29,6 +29,8 @@ fixed, and writes ligand B-factors as 0.0. Further divergences:
   ``UNK``, histidine is ``HIS``). Input residue names are not preserved.
   A residue skipped because its backbone N, CA or C is missing is absent,
   which leaves a gap in the residue numbering.
+- UNK (X) residues name their two alpha hydrogens HA2/HA3; upstream labels
+  them CB/HA (alanine's names on glycine geometry).
 """
 
 from __future__ import annotations

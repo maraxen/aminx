@@ -16,10 +16,16 @@ import numpy as np
 from port.reference.laser_score.sealed import OracleAbsentError, oracle_root
 
 from aminx.families.laser_mpnn.featurize import (
+  LASER_ALPHABET,
   _extend,  # same NeRF extension upstream extend_coordinates uses
 )
 
-__all__ = ["OracleAbsentError", "load", "near_miss"]
+__all__ = ["OracleAbsentError", "expected_writer_names", "load", "near_miss"]
+
+# LASER_ALPHABET.index("X") is 20. Upstream writes alanine's x_placeholder names there.
+_X_INDEX = LASER_ALPHABET.index("X")
+_X_SLOT_4 = 4
+_X_SLOT_5 = 5
 
 _RELATIVE = {
   "f64": "laser_h_out/h_out_f64.npz",
@@ -86,3 +92,31 @@ def near_miss(fa: np.ndarray, phi: np.ndarray, *, bond: float, plus_180: bool) -
   )
   dihedral = angle_phi + working.type(180) if plus_180 else angle_phi
   return np.asarray(_extend(parents, length, angle, np.deg2rad(dihedral), working), dtype=working)
+
+
+def expected_writer_names(
+  upstream_names: list[str],
+  sequence_index: int,
+) -> tuple[list[str], bool]:
+  """Names the writer check expects for one residue.
+
+  OD12 (``.praxia/docs/specs/261129_laser-h-parity-port.md``): an X residue
+  (``LASER_ALPHABET`` index 20, written UNK) reuses glycine geometry, so the
+  two filled hydrogen slots are alpha hydrogens. Upstream's ``x_placeholder``
+  writes alanine's names CB and HA at filled slots 4 and 5. This check expects
+  HA2 and HA3 at those positions. Every other residue keeps upstream's names.
+  Coordinates are compared separately and are not changed here.
+
+  The second value is true when this residue's slots 4 and 5 were remapped.
+  """
+  names = list(upstream_names)
+  if (
+    int(sequence_index) == _X_INDEX
+    and len(names) > _X_SLOT_5
+    and names[_X_SLOT_4] == "CB"
+    and names[_X_SLOT_5] == "HA"
+  ):
+    names[_X_SLOT_4] = "HA2"
+    names[_X_SLOT_5] = "HA3"
+    return names, True
+  return names, False

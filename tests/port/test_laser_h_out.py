@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from port.a1_compare import names, open_dump, x64_context
-from port.reference.laser_h_out.algo import OracleAbsentError, near_miss
+from port.reference.laser_h_out.algo import OracleAbsentError, expected_writer_names, near_miss
 from port.reference.laser_h_out.algo import load as load_h_out
 
 from aminx.families.laser_mpnn.featurize import build_rotamers, featurize
@@ -319,12 +319,21 @@ def test_writer_atom_order(oracle: object, checkpoint: str, fixture: str) -> Non
       for index in range(counts.shape[0])
       if int(counts[index])
     ]
-    if len(built) != len(dumped):
+    present = [index for index in range(int(counts.shape[0])) if int(counts[index])]
+    if len(built) != len(dumped) or len(present) != len(dumped):
       msg = f"{prefix} writer groups {len(built)} vs {len(dumped)}"
       raise AssertionError(msg)
-    for (got_names, got_coords), (ref_names, ref_coords) in zip(built, dumped, strict=True):
-      if got_names != ref_names:
-        msg = f"{prefix} atom names {got_names} vs {ref_names}"
+    if sequence.shape[0] != counts.shape[0]:
+      msg = f"{prefix} sequence length {sequence.shape[0]} != writer rows {counts.shape[0]}"
+      raise AssertionError(msg)
+    for seq_i, ((got_names, got_coords), (ref_names, ref_coords)) in zip(
+      present,
+      zip(built, dumped, strict=True),
+      strict=True,
+    ):
+      expected, _remapped = expected_writer_names(ref_names, int(sequence[seq_i]))
+      if got_names != expected:
+        msg = f"{prefix} atom names {got_names} vs {expected}"
         raise AssertionError(msg)
       _compare(got_coords, ref_coords, rtol=0.0, atol=_PDB_ATOL, label=f"writer coords {prefix}")
   finally:
