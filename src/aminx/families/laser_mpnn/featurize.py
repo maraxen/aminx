@@ -19,6 +19,8 @@ from prody.measure.measure import calcPhi, calcPsi
 from scipy.spatial import Delaunay
 from scipy.spatial.transform import Rotation
 
+from aminx.io.charmm import CHARMM_RESNAME_MAP, CHARMM_TERMINAL_ATOM_MAP
+
 LASER_ALPHABET = "ARNDCEQGHILKMFPSTWYVX"
 HEAVY_ATOM_CONTACT_A = 5.0
 GLY_CONTACT_PAD_A = 0.3
@@ -1454,6 +1456,70 @@ def _ligand_arrays(
   )
 
 
+def _normalize_charmm_atomgroup(parsed: pr.AtomGroup) -> None:
+  """Normalize CHARMM histidine and C-terminal oxygen names in place on a ProDy AtomGroup.
+
+  Maps ``HSD``/``HSE``/``HSP`` -> ``HIS`` and, on protein residues (residues having a
+  standard/CHARMM amino-acid name or backbone ``N``, ``CA``, ``C``), maps ``OT1`` -> ``O``
+  and ``OT2`` -> ``OXT`` when the target atom name is not already present.
+  """
+  raw_resnames = parsed.getResnames()
+  raw_names = parsed.getNames()
+  if raw_resnames is None or raw_names is None:
+    return
+  resnames_list = [str(item).strip() for item in raw_resnames]
+  names_list = [str(item).strip() for item in raw_names]
+  if not any(name in CHARMM_RESNAME_MAP for name in resnames_list) and not any(
+    name in CHARMM_TERMINAL_ATOM_MAP for name in names_list
+  ):
+    return
+
+  resnames_changed = False
+  names_changed = False
+  for chain in parsed.getHierView():
+    for residue in chain:
+      indices = residue.getIndices()
+      if len(indices) == 0:
+        continue
+      res_atom_names = {names_list[int(idx)] for idx in indices}
+      has_protein_resname = False
+      for idx in indices:
+        slot = int(idx)
+        mapped = CHARMM_RESNAME_MAP.get(resnames_list[slot])
+        if mapped is not None:
+          resnames_list[slot] = mapped
+          resnames_changed = True
+          has_protein_resname = True
+        elif resnames_list[slot] in _LONG_TO_SHORT:
+          has_protein_resname = True
+      if has_protein_resname or {"N", "CA", "C"} <= res_atom_names:
+        for idx in indices:
+          slot = int(idx)
+          target = CHARMM_TERMINAL_ATOM_MAP.get(names_list[slot])
+          if target is not None and target not in res_atom_names:
+            names_list[slot] = target
+            names_changed = True
+
+  if resnames_changed:
+    parsed.setResnames(np.asarray(resnames_list, dtype=raw_resnames.dtype))
+  if names_changed:
+    parsed.setNames(np.asarray(names_list, dtype=raw_names.dtype))
+
+
+def _parse_atomgroup(pdb_path: Path) -> pr.AtomGroup:
+  if not pdb_path.is_file():
+    msg = f"missing pdb: {pdb_path}"
+    raise LaserInputError(msg)
+  is_cif = pdb_path.suffix.lower() in {".cif", ".mmcif"}
+  parsed = pr.parseMMCIF(str(pdb_path)) if is_cif else pr.parsePDB(str(pdb_path))
+  if not isinstance(parsed, pr.AtomGroup):
+    parser_name = "parseMMCIF" if is_cif else "parsePDB"
+    msg = f"ProDy {parser_name} failed for {pdb_path}"
+    raise LaserInputError(msg)
+  _normalize_charmm_atomgroup(parsed)
+  return parsed
+
+
 def featurize(
   path: Path | str,
   *,
@@ -1465,16 +1531,10 @@ def featurize(
   lig_pr_distance_cutoff: float = LIG_PR_DISTANCE_CUTOFF,
   dtype: np.dtype[np.floating] | type[np.floating] = np.float32,
 ) -> LaserFeatures:
-  """Featurize one PDB the way LASEr inference builds ``BatchData`` before the model."""
+  """Featurize one PDB or mmCIF the way LASEr inference builds ``BatchData`` before the model."""
   pr.confProDy(verbosity="none")
   pdb_path = Path(path)
-  if not pdb_path.is_file():
-    msg = f"missing pdb: {pdb_path}"
-    raise LaserInputError(msg)
-  parsed = pr.parsePDB(str(pdb_path))
-  if not isinstance(parsed, pr.AtomGroup):
-    msg = f"ProDy parsePDB failed for {pdb_path}"
-    raise LaserInputError(msg)
+  parsed = _parse_atomgroup(pdb_path)
   view = parsed.getHierView()
   if fix_from_bfactor:
     _require_binary_bfactors(view)
