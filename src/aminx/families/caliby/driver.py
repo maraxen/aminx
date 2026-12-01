@@ -609,6 +609,7 @@ class _CalibyStages:
       energy_rows: list[jax.Array] = []
       cand_ids: list[jax.Array] = []
       for item in prepared:
+        _ = _build_omit_mask(self._spec, int(item.atom23_xyz.shape[0]))
         h_21, j_21 = _potts_21_in_aminx_order(potts_model, item, self._options, seed)
         cands = jnp.asarray(item.candidate_sequences_aminx, dtype=jnp.int32)
         tok_mask = jnp.asarray(item.token_mask, dtype=jnp.float32)

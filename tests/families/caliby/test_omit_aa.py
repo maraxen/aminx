@@ -385,6 +385,12 @@ def test_omit_aa_per_position_out_of_range_raises() -> None:
     _run_stage(model, prep, "sample", omit_aa_per_position={6: "C"})
   with pytest.raises(ValueError, match=r"outside 0\.\.5"):
     _run_stage(model, prep, "score:logits", omit_aa_per_position={6: ""})
+  with pytest.raises(ValueError, match=r"outside 0\.\.5"):
+    _run_stage(model, prep, "score:energy", omit_aa_per_position={6: ""})
+
+  base_energy = _run_stage(model, prep, "score:energy")["energy"]
+  valid_omit_energy = _run_stage(model, prep, "score:energy", omit_aa=("C",))["energy"]
+  np.testing.assert_array_equal(valid_omit_energy, base_energy)
 
 
 def test_omit_aa_rejected_for_packer_checkpoint() -> None:
