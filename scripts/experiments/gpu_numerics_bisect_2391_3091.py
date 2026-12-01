@@ -43,6 +43,7 @@ import argparse
 import contextlib
 import copy
 import difflib
+import gc
 import importlib.metadata
 import json
 import logging
@@ -938,6 +939,63 @@ def _wave0_position(bundle: Any, sample_key: Any) -> int:  # noqa: ANN401
   return int(np.asarray(b.wave.group_positions[0, 0, 0]))
 
 
+def _run_stripped_vmap_decode_f64_truth(
+  plan: Any,  # noqa: ANN401
+  enc_f64: Any,  # noqa: ANN401
+  bundle: Any,  # noqa: ANN401
+  config: Any,  # noqa: ANN401
+  keys: Any,  # noqa: ANN401
+  ref_seqs: np.ndarray,
+  cpu: Any,  # noqa: ANN401
+) -> tuple[np.ndarray, np.ndarray]:
+  """Compute exact CPU float64 decode logits for the EXACT f32 decoding orders and prefix tokens.
+
+  Under ``jax_enable_x64=True``, ``jax.random.uniform`` and ``jax.random.gumbel`` draw float64
+  variates with a different PRNG bit stream than float32. To measure pure floating-point accuracy
+  (without PRNG-dtype mismatch), we pre-build each sample's decoding order in float32, then
+  teacher-force ``ref_seqs`` via ``fixed_mask=1`` in float64 so every wave ``0..L-1`` evaluates
+  the exact float64 logits conditioned on the identical decoding order and prefix tokens.
+  """
+  import equinox as eqx  # noqa: PLC0415
+  import jax  # noqa: PLC0415
+  import jax.numpy as jnp  # noqa: PLC0415
+
+  from aminx.inference.bundle_builder import (  # noqa: PLC0415
+    decoding_order_key,
+    with_decoding_order,
+  )
+
+  # Pre-build exact f32 decoding orders BEFORE entering x64!
+  with jax.default_device(cpu):
+    bundle_cpu = _put_tree(bundle, cpu)
+    keys_cpu = jax.device_put(keys, cpu)
+    b_ords_f32 = jax.vmap(
+      lambda k: with_decoding_order(bundle_cpu, decoding_order_key(k, None), None, None)
+    )(keys_cpu)
+
+  n_check, seq_len = ref_seqs.shape
+  with _x64_enabled(), jax.default_device(cpu):
+    plan_use = (
+      plan.with_decode_fn(_with_static_attr(plan.decode_fn, "incremental", "force"))
+      if hasattr(plan.decode_fn, "incremental")
+      else plan
+    )
+    plan_d = _put_tree(_to_float_dtype(plan_use, jnp.float64), cpu)
+    enc_d = _put_tree(_to_float_dtype(enc_f64, jnp.float64), cpu)
+    b_ords_f64 = _put_tree(_to_float_dtype(b_ords_f32, jnp.float64), cpu)
+    fixed_masks = jnp.ones((n_check, seq_len), dtype=jnp.float64)
+    fixed_toks = jnp.asarray(ref_seqs, dtype=jnp.int32)
+    b_ords_f64 = eqx.tree_at(lambda b: b.conditioning.fixed_mask, b_ords_f64, fixed_masks)
+    b_ords_f64 = eqx.tree_at(lambda b: b.conditioning.fixed_tokens, b_ords_f64, fixed_toks)
+
+    def run_one(b_ord: Any, k: Any) -> tuple[Any, Any]:  # noqa: ANN401
+      res = plan_d.decode(enc_d, b_ord, k, config)
+      return res.sequence, res.logits
+
+    seqs, logits = jax.jit(jax.vmap(run_one))(b_ords_f64, keys_cpu)
+    return np.asarray(seqs), np.asarray(logits)
+
+
 def _run_stripped_vmap_decode(
   plan: Any,  # noqa: ANN401
   enc: Any,  # noqa: ANN401
@@ -1078,9 +1136,6 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
   check_indices = [0, 1, 127, 255, 383, 510, 511]
   f64_keys = jnp.stack([all_keys_513[i] for i in check_indices])
   wave0_positions = [_wave0_position(bundle, all_keys_513[i]) for i in check_indices]
-  f64_seqs, f64_logits = _run_stripped_vmap_decode(
-    plan, enc_f64, bundle, config, f64_keys, cpu, f64=True
-  )
 
   # CPU f32 reference for all 513 samples (run in chunks of 128 on CPU to be fast & clean)
   cpu_seq_chunks: list[np.ndarray] = []
@@ -1094,6 +1149,12 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
     cpu_logit_chunks.append(l_c)
   cpu_seqs_513 = np.concatenate(cpu_seq_chunks, axis=0)
   cpu_logits_513 = np.concatenate(cpu_logit_chunks, axis=0)
+
+  # Exact CPU float64 truth for the checked indices (identical f32 decoding order & prefix tokens)
+  f64_ref_seqs = np.stack([cpu_seqs_513[i] for i in check_indices], axis=0)
+  f64_seqs, f64_logits = _run_stripped_vmap_decode_f64_truth(
+    plan, enc_f64, bundle, config, f64_keys, f64_ref_seqs, cpu
+  )
 
   # Instrument control: stripped decode N=4 matches runner.sample N=4 on GPU!
   s4_k, l4_k = _run_stripped_vmap_decode(
@@ -1135,6 +1196,8 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
   min_seq_frac = 1.0
   worst_n = 0
   for n in _DECODE_NS:
+    jax.clear_caches()
+    gc.collect()
     g_seqs, g_logits = _run_stripped_vmap_decode(
       plan, enc_gpu, bundle, config, all_keys_513[:n], gpu, f64=False
     )
@@ -1148,6 +1211,7 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
       f64_logits,
       wave0_positions,
     )
+    del g_seqs, g_logits
     c1_rows.append(stats)
     if stats["wave0_max_err_f64"] > worst_w0 or stats["matched_max_err_f64"] > worst_matched:
       worst_n = n
@@ -1168,7 +1232,9 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
   prev_budget = os.environ.get("AMINX_MEMORY_BUDGET_BYTES")
   c2_results: dict[str, Any] = {}
   try:
-    # Arm 1: Forced Vmap(512)
+    # Arm 1: Forced Vmap(512) — release C1 GPU executable caches first so 24 GiB GPUs have headroom.
+    jax.clear_caches()
+    gc.collect()
     os.environ["AMINX_MEMORY_BUDGET_BYTES"] = str(10**13)
     with jax.default_device(gpu):
       bp_vmap = make_sampling_planner(spec, n_samples_override=512, seq_len=96)
@@ -1176,6 +1242,7 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
       out_vmap = runner_sample(spec)
     vmap_seqs = np.asarray(out_vmap["sequences"]).reshape(512, 96)
     vmap_logits = np.asarray(out_vmap["logits"]).reshape(512, 96, 21)
+    del out_vmap
     vmap_stats = _compare_sample_outputs(
       vmap_seqs,
       vmap_logits,
@@ -1186,6 +1253,7 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
       f64_logits,
       wave0_positions,
     )
+    del vmap_seqs, vmap_logits
     vmap_stats["planner_strategy"] = vmap_strategy
     c2_results["vmap512"] = vmap_stats
     logger.info(
@@ -1197,6 +1265,8 @@ def _run_cell_c1_and_c2_sampling(  # noqa: PLR0915
     )
 
     # Arm 2: Default planner (unset AMINX_MEMORY_BUDGET_BYTES)
+    jax.clear_caches()
+    gc.collect()
     os.environ.pop("AMINX_MEMORY_BUDGET_BYTES", None)
     with jax.default_device(gpu):
       bp_def = make_sampling_planner(spec, n_samples_override=512, seq_len=96)
