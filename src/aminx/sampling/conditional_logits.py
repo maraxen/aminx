@@ -273,7 +273,8 @@ def make_encoding_conditional_logits_split_fn(
       mode="score_conditional",
       inference=True,
     )
-    enc = score_conditional.encode(inference_model, prng_key, bundle, config)
+    k_enc, _ = score_conditional.split_keys(prng_key)
+    enc = score_conditional.encode(inference_model, k_enc, bundle, config)
     return EncoderOutput(
       node_features=enc.node_features[0],
       edge_features=enc.edge_features[0],

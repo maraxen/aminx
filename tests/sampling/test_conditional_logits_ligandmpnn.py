@@ -94,7 +94,8 @@ def _synthetic_protein_and_ligand(seed: int = 1) -> dict[str, jax.Array]:
   }
 
 
-def test_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
+@pytest.mark.parametrize("backbone_noise", [0.0, 0.2])
+def test_split_fn_ligand_free_matches_conditional_and_kernel(backbone_noise: float) -> None:
   """(a) Ligand-free split fn matches make_conditional_logits_fn and score_conditional.kernel."""
   model = _make_ligand_model(seed=10)
   data = _synthetic_protein_and_ligand(seed=11)
@@ -106,7 +107,7 @@ def test_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
     data["mask"],
     data["residue_index"],
     data["chain_index"],
-    backbone_noise=0.0,
+    backbone_noise=backbone_noise,
     prng_key=key,
   )
   split_logits = decode_fn(encoding, data["sequence"])
@@ -119,7 +120,7 @@ def test_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
     data["residue_index"],
     data["chain_index"],
     data["sequence"],
-    backbone_noise=0.0,
+    backbone_noise=backbone_noise,
   )
 
   bundle, config = build_inference_bundle(
@@ -128,7 +129,7 @@ def test_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
     residue_index=data["residue_index"],
     chain_index=data["chain_index"],
     sequence=data["sequence"],
-    backbone_noise=0.0,
+    backbone_noise=backbone_noise,
     mode="score_conditional",
     inference=True,
   )
@@ -144,7 +145,8 @@ def test_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
   )
 
 
-def test_batched_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
+@pytest.mark.parametrize("backbone_noise", [0.0, 0.2])
+def test_batched_split_fn_ligand_free_matches_conditional_and_kernel(backbone_noise: float) -> None:
   """(a) Batched split and monolithic fns on LigandMPNN match make_conditional_logits_fn."""
   model = _make_ligand_model(seed=12)
   data = _synthetic_protein_and_ligand(seed=13)
@@ -159,7 +161,7 @@ def test_batched_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
     data["residue_index"],
     data["chain_index"],
     replicate_keys,
-    backbone_noise=0.0,
+    backbone_noise=backbone_noise,
   )
   batched_logits = batched_decode_fn(encodings, candidates)
   assert batched_logits.shape == (2, 3, _SEQ_LEN, NUM_TOKENS)
@@ -171,7 +173,7 @@ def test_batched_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
     data["chain_index"],
     replicate_keys,
     candidates,
-    backbone_noise=0.0,
+    backbone_noise=backbone_noise,
   )
   np.testing.assert_allclose(
     np.asarray(batched_logits), np.asarray(monolithic_logits), rtol=1e-5, atol=1e-5,
@@ -187,7 +189,7 @@ def test_batched_split_fn_ligand_free_matches_conditional_and_kernel() -> None:
         data["residue_index"],
         data["chain_index"],
         candidates[c],
-        backbone_noise=0.0,
+        backbone_noise=backbone_noise,
       )
       np.testing.assert_allclose(
         np.asarray(batched_logits[r, c]), np.asarray(expected), rtol=1e-5, atol=1e-5,

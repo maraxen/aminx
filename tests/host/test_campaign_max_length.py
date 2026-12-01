@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -167,8 +168,9 @@ def test_cli_ramp_plan_max_length_256_with_arm_bias_and_tie(tmp_path: Path) -> N
 def test_cli_bias_help_does_not_hardcode_512(subcommand: str) -> None:
   result = CliRunner().invoke(app, ["campaign", subcommand, "--help"])
   assert result.exit_code == 0, result.output
-  assert "max_length=512" not in result.output
-  assert "--max-length" in result.output
+  plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+  assert "max_length=512" not in plain
+  assert "--max-length" in plain
 
 
 # ---------------------------------------------------------------------------

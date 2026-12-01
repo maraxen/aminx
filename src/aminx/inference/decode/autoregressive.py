@@ -73,7 +73,10 @@ def _max_tie_group_size(tie_group_map: object) -> int | None:
 
   Safe to call on host arrays, Python sequences, ``None``, mocks, or JAX tracers
   (returns ``None`` for tracers without converting or branching on traced values).
-  Uses the state-0 convention for 2D ``(S, L)`` maps and ignores negative sentinel IDs.
+  Uses the state-0 convention for 2D ``(S, L)`` maps and filters negative entries before
+  calling ``np.bincount`` (avoiding ``ValueError``), while ``AutoregressiveDecode`` itself
+  requires ``0 <= tie_group_map < L`` for incremental decoding and falls back to
+  ``run_full()`` otherwise.
   """
   if tie_group_map is None or isinstance(tie_group_map, jax.core.Tracer):
     return None
@@ -1012,6 +1015,8 @@ class AutoregressiveDecode(eqx.Module):
     identity_frame = jnp.all(
       cond.state_position_map == jnp.arange(length, dtype=cond.state_position_map.dtype)[None, :],
     )
+    tie0 = cond.tie_group_map[0]
+    valid_tie_ids = jnp.all((tie0 >= 0) & (tie0 < length))
     if wave.mask_consistent:
       # The ar_mask was generated from this wave (`with_decoding_order`), so consistency
       # holds by construction, and each wave covers exactly one tie group (G = P = 1), so the
@@ -1020,11 +1025,11 @@ class AutoregressiveDecode(eqx.Module):
       # sampling vmap over keys the predicate stays unbatched and `lax.cond` stays a real
       # branch. Computing them from the per-sample wave and mask (below) batched the
       # predicate, which lowers the cond to a select that runs BOTH bodies (aminx #272).
-      group_sizes = jnp.zeros((length,), jnp.int32).at[cond.tie_group_map[0]].add(1)
-      return identity_frame & (jnp.max(group_sizes) <= slab)
+      group_sizes = jnp.zeros((length,), jnp.int32).at[tie0].add(1, mode="drop")
+      return identity_frame & valid_tie_ids & (jnp.max(group_sizes) <= slab)
     consistent = ~jnp.any(reads & (wave_nbr > wave_row))
     fits_slab = jnp.all((wave_start[1:] - wave_start[:-1]) <= slab)
-    return consistent & identity_frame & fits_slab
+    return consistent & identity_frame & valid_tie_ids & fits_slab
 
   def _can_increment(
     self,

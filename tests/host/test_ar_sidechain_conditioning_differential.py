@@ -172,7 +172,7 @@ def test_runner_sample_ar_sidechain_conditioning_differential(
   assert delta_zero < _NEG_ATOL, (
     f"length_bucketing={length_bucketing}: expected SC+zero fixed_mask delta < {_NEG_ATOL}, got {delta_zero}"
   )
-  assert not [w for w in caught_zero if "sidechain" in str(w.message).lower()]
+  assert not [w for w in caught_zero if "structures are padded to max_length=" not in str(w.message)]
 
   # Negative control 2: unset fixed_mask=None also matches SC-off (< 1e-6) with no UserWarning.
   logits_none_off = _run(
@@ -191,7 +191,7 @@ def test_runner_sample_ar_sidechain_conditioning_differential(
   assert delta_none < _NEG_ATOL, (
     f"length_bucketing={length_bucketing}: expected SC+unset fixed_mask delta < {_NEG_ATOL}, got {delta_none}"
   )
-  assert not [w for w in caught_none if "sidechain" in str(w.message).lower()]
+  assert not [w for w in caught_none if "structures are padded to max_length=" not in str(w.message)]
 
 
 @pytest.mark.knob_differential
@@ -260,18 +260,39 @@ def test_multistate_poe_bead_ar_sidechain_conditioning_differential(
   )
   np.testing.assert_array_equal(logits_on_implied, logits_on_explicit)
 
-  # Negative control: all-zero fixed_mask strictly gates off SC (< 1e-6 vs SC-off).
+  # Negative controls: all-zero and unset fixed_mask strictly gate off SC (< 1e-6 vs SC-off) without UserWarning.
   logits_zero_off = _run(
     sidechain_conditioning=False,
     fixed_mask_arg=fixed_zeros,
     fixed_tokens_arg=None,
   )
-  logits_zero_on = _run(
-    sidechain_conditioning=True,
-    fixed_mask_arg=fixed_zeros,
-    fixed_tokens_arg=None,
-  )
+  with warnings.catch_warnings(record=True) as caught_zero:
+    warnings.simplefilter("always", UserWarning)
+    logits_zero_on = _run(
+      sidechain_conditioning=True,
+      fixed_mask_arg=fixed_zeros,
+      fixed_tokens_arg=None,
+    )
   delta_zero = float(np.abs(logits_zero_on - logits_zero_off).max())
   assert delta_zero < _NEG_ATOL, (
     f"PoE bead: expected SC+zero fixed_mask delta < {_NEG_ATOL}, got {delta_zero}"
   )
+  assert not caught_zero
+
+  logits_none_off = _run(
+    sidechain_conditioning=False,
+    fixed_mask_arg=None,
+    fixed_tokens_arg=None,
+  )
+  with warnings.catch_warnings(record=True) as caught_none:
+    warnings.simplefilter("always", UserWarning)
+    logits_none_on = _run(
+      sidechain_conditioning=True,
+      fixed_mask_arg=None,
+      fixed_tokens_arg=None,
+    )
+  delta_none = float(np.abs(logits_none_on - logits_none_off).max())
+  assert delta_none < _NEG_ATOL, (
+    f"PoE bead: expected SC+unset fixed_mask delta < {_NEG_ATOL}, got {delta_none}"
+  )
+  assert not caught_none

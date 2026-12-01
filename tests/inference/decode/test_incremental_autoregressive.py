@@ -614,12 +614,13 @@ def test_tied_groups_without_max_positions_per_wave_trigger_fallback(
   assert bool(decode_unset._can_increment(enc, bundle, config, make_stage_set())) is False
   assert bool(decode_too_small._can_increment(enc, bundle, config, make_stage_set())) is False
 
-  # auto falls back and matches off; force with slab=1 truncates ties (proving fallback is load-bearing).
+  # auto falls back and matches off; force with undersized slab truncates ties (proving fallback is load-bearing).
   full = _decode(model, bundle, config, incremental="off")
-  auto = _decode(model, bundle, config, incremental="auto", max_positions_per_wave=None)
-  forced = _decode(model, bundle, config, incremental="force", max_positions_per_wave=None)
-  _assert_same(full, auto)
-  assert not np.array_equal(np.asarray(forced.sequence), np.asarray(full.sequence))
+  for bad_slab in (None, 2):
+    auto = _decode(model, bundle, config, incremental="auto", max_positions_per_wave=bad_slab)
+    forced = _decode(model, bundle, config, incremental="force", max_positions_per_wave=bad_slab)
+    _assert_same(full, auto)
+    assert not np.array_equal(np.asarray(forced.sequence), np.asarray(full.sequence))
 
 
 def test_make_inference_plan_wires_max_positions_per_wave_for_ties(model) -> None:
@@ -649,6 +650,7 @@ def test_make_inference_plan_wires_max_positions_per_wave_for_ties(model) -> Non
   rows = _scaling_rows(fn, make_args)
   assert any(_trips_scale(s, g) for _, s, g in rows), "no length-scaling loop -- guard vacuous"
   assert _unconditional_quadratic_loops(rows) == []
+  assert _quadratic_loops(rows), "the full-recompute fallback branch disappeared"
 
   # can_increment == True on both with_decoding_order and WaveScheduleBundle.empty() + parity.
   keys, enc, bundle, config = _sample_vmapped_args(model, L_DEFAULT, {"tie_group_map": _tie_map(L_DEFAULT)})
@@ -701,6 +703,7 @@ def test_sample_autoregressive_and_sample_states_fused_wire_max_positions_per_wa
   )
   assert any(_trips_scale(s, g) for _, s, g in rows), "no length-scaling loop -- guard vacuous"
   assert _unconditional_quadratic_loops(rows) == []
+  assert _quadratic_loops(rows), "the full-recompute fallback branch disappeared"
 
   # Complexity guard & parity through sample_states_fused (max_positions_per_wave=3).
   def fn_fused(prng_key, bundle_in, config_in):
@@ -723,6 +726,7 @@ def test_sample_autoregressive_and_sample_states_fused_wire_max_positions_per_wa
   fused_rows = _scaling_rows(fn_fused, make_fused_args)
   assert any(_trips_scale(s, g) for _, s, g in fused_rows), "no length-scaling loop -- guard vacuous"
   assert _unconditional_quadratic_loops(fused_rows) == []
+  assert _quadratic_loops(fused_rows), "the full-recompute fallback branch disappeared"
 
   # Parity: sample_states_fused with max_positions_per_wave=3 matches incremental="off".
   for randomize in (True, False):
@@ -816,3 +820,31 @@ def test_option_a_fallback_debug_observability_and_jit_safety(model, caplog) -> 
     caplog.clear()
     res = _run_sample_vmapped(model, "auto", bundle_kw={"tie_group_map": _tie_map(L_DEFAULT)})
   assert res.logits.shape == (N_SAMPLE_KEYS, L_DEFAULT, 21)
+
+
+def test_out_of_range_tie_group_ids_fall_back_to_full_recompute(model) -> None:
+  """Out-of-range (<0) tie_group_map IDs must fall back cleanly (`auto == off`, `force` diverges)."""
+  tie = np.arange(L_DEFAULT, dtype=np.int32)
+  tie[0:2] = 0  # real tie group size == 2
+  tie[2:8] = -1  # 6 negative entries (> 2)
+  assert _max_tie_group_size(tie) == 2
+
+  bundle, config = _bundle(length=L_DEFAULT, tie_group_map=jnp.asarray(tie), temperature=1.0)
+  bundle = with_decoding_order(bundle, jax.random.PRNGKey(31))
+  assert bundle.wave.mask_consistent
+  enc = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(0), config)
+
+  decode_auto = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="auto", max_positions_per_wave=2),
+  )
+  assert isinstance(decode_auto, AutoregressiveDecode)
+  assert bool(decode_auto._can_increment(enc, bundle, config, make_stage_set())) is False
+
+  full = _decode(model, bundle, config, incremental="off")
+  auto = _decode(model, bundle, config, incremental="auto", max_positions_per_wave=2)
+  forced = _decode(model, bundle, config, incremental="force", max_positions_per_wave=2)
+  _assert_same(full, auto)
+  assert not np.array_equal(np.asarray(forced.sequence), np.asarray(full.sequence))

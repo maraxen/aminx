@@ -198,6 +198,32 @@ def test_make_sample_sequences_straight_through_sc_differential_and_omission() -
   delta_pos = float(np.abs(np.asarray(logits_on) - np.asarray(logits_off)).max())
   assert delta_pos > _MOVED, f"Expected STE SC+fixed_mask to move logits > {_MOVED}, got {delta_pos}"
 
+  # Negative control: all-zero fixed_mask strictly gates off SC (< 1e-6 vs SC-off).
+  _, logits_on_zeros, _ = ste_on(
+    key,
+    inp["coords"],
+    inp["mask"],
+    inp["residue_index"],
+    inp["chain_index"],
+    fixed_mask=inp["fixed_zeros"],
+    fixed_tokens=None,
+    iterations=2,
+    atom_37=inp["atom_37"],
+    atom_37_mask=inp["atom_37_mask"],
+  )
+  _, logits_off_zeros, _ = ste_off(
+    key,
+    inp["coords"],
+    inp["mask"],
+    inp["residue_index"],
+    inp["chain_index"],
+    fixed_mask=inp["fixed_zeros"],
+    fixed_tokens=None,
+    iterations=2,
+  )
+  delta_neg = float(np.abs(np.asarray(logits_on_zeros) - np.asarray(logits_off_zeros)).max())
+  assert delta_neg < _NEG_ATOL, f"Expected STE SC+zero fixed_mask delta < {_NEG_ATOL}, got {delta_neg}"
+
   with pytest.raises(ValueError, match="atom_37 and atom_37_mask must be provided"):
     ste_on(
       key,

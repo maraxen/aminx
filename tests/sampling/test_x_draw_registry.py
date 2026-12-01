@@ -144,6 +144,10 @@ REGISTRY: dict[str, tuple[str, str]] = {
     "exempt",
     "searchsorted over chromatic wave boundaries; selects a schedule index, not a residue",
   ),
+  "inference/decode/autoregressive.py::_can_increment": (
+    "exempt",
+    "searchsorted over chromatic wave boundaries; selects a schedule index, not a residue",
+  ),
   "families/laser_mpnn/pdb_sink.py::_as_protein": (
     "exempt",
     "searchsorted over np.unique chain ids; maps chain ids to chain_index, not a draw",
