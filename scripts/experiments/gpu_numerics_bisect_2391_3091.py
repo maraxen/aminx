@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import difflib
 import importlib.metadata
 import json
@@ -126,6 +127,13 @@ def _put_tree(tree: Any, device: Any) -> Any:  # noqa: ANN401
   import jax  # noqa: PLC0415
 
   return jax.tree.map(lambda x: jax.device_put(x, device) if eqx.is_array(x) else x, tree)
+
+
+def _with_static_attr(obj: Any, attr: str, value: Any) -> Any:  # noqa: ANN401
+  """Shallow-copy a frozen Equinox module and override one static attribute."""
+  cloned = copy.copy(obj)
+  object.__setattr__(cloned, attr, value)
+  return cloned
 
 
 def _safe_float(val: float) -> float:
@@ -828,8 +836,6 @@ def _run_cell_b3_ligand512(
       ligand_conditioning=lig_cond,
       return_logits=False,
     )
-    import equinox as eqx  # noqa: PLC0415
-
     batch, model, lig_tuple = _prep_score_batch_and_model(
       _UBQ,
       checkpoint_id=_CHECKPOINT_LIGAND,
@@ -838,10 +844,10 @@ def _run_cell_b3_ligand512(
       ligand_context_path=lig_path,
       ligand_conditioning=lig_cond,
     )
-    # Disable ligand_l_chunk only for the CPU float64 truth call: ligand_tiling.map_chunks_axis0
-    # mixes int32 loop indices with Python-0 (int64 under x64=True) dynamic_slice indices.
+    # Disable ligand_l_chunk (static field) only for the CPU float64 truth call:
+    # ligand_tiling.map_chunks_axis0 mixes int32 loop indices with Python-0 (int64 under x64=True).
     model_f64 = (
-      eqx.tree_at(lambda m: m.features.ligand_l_chunk, model, 0)
+      _with_static_attr(model, "features", _with_static_attr(model.features, "ligand_l_chunk", 0))
       if hasattr(getattr(model, "features", None), "ligand_l_chunk")
       else model
     )
@@ -907,7 +913,7 @@ def _prep_sample_plan(max_length: int = 96) -> tuple[Any, Any, Any, Any, Any, An
   )
   iterator, model = prep_protein_stream_and_model(spec)
   batch = next(iter(iterator))
-  plan = make_inference_plan(spec, model, purpose="sample")
+  plan = make_inference_plan(model, spec, purpose="sample")
   bundle, config = build_inference_bundle(
     coords=jnp.asarray(batch.coordinates[0]),
     mask=jnp.asarray(batch.mask[0]),
@@ -954,7 +960,12 @@ def _run_stripped_vmap_decode(
   ctx_mgr = _x64_enabled() if f64 else contextlib.nullcontext()
   with ctx_mgr, jax.default_device(device):
     dtype = jnp.float64 if f64 else jnp.float32
-    plan_d = _put_tree(_to_float_dtype(plan, dtype), device)
+    plan_use = (
+      plan.with_decode_fn(_with_static_attr(plan.decode_fn, "incremental", "force"))
+      if f64 and hasattr(plan.decode_fn, "incremental")
+      else plan
+    )
+    plan_d = _put_tree(_to_float_dtype(plan_use, dtype), device)
     enc_d = _put_tree(_to_float_dtype(enc, dtype), device)
     bundle_d = _put_tree(_to_float_dtype(bundle, dtype), device)
     keys_d = jax.device_put(keys, device)
@@ -1519,7 +1530,7 @@ def _run_probe2_2391_bisect(
   cpu_logits = ctx_cache["cpu_logits_513"][:512]
 
   # Arm 1: incremental="force" (slab == 1)
-  plan_force = plan.with_decode_fn(eqx.tree_at(lambda d: d.incremental, plan.decode_fn, "force"))
+  plan_force = plan.with_decode_fn(_with_static_attr(plan.decode_fn, "incremental", "force"))
   s_force, l_force = _run_stripped_vmap_decode(
     plan_force, enc_gpu, bundle, config, keys_512, gpu, f64=False
   )
@@ -1535,7 +1546,7 @@ def _run_probe2_2391_bisect(
   )
 
   # Arm 2: incremental="off" (verified full recompute, B == L == 96)
-  plan_off = plan.with_decode_fn(eqx.tree_at(lambda d: d.incremental, plan.decode_fn, "off"))
+  plan_off = plan.with_decode_fn(_with_static_attr(plan.decode_fn, "incremental", "off"))
   s_off, l_off = _run_stripped_vmap_decode(
     plan_off, enc_gpu, bundle, config, keys_512, gpu, f64=False
   )
