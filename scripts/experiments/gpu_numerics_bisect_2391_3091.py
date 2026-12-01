@@ -828,6 +828,8 @@ def _run_cell_b3_ligand512(
       ligand_conditioning=lig_cond,
       return_logits=False,
     )
+    import equinox as eqx  # noqa: PLC0415
+
     batch, model, lig_tuple = _prep_score_batch_and_model(
       _UBQ,
       checkpoint_id=_CHECKPOINT_LIGAND,
@@ -836,8 +838,15 @@ def _run_cell_b3_ligand512(
       ligand_context_path=lig_path,
       ligand_conditioning=lig_cond,
     )
+    # Disable ligand_l_chunk only for the CPU float64 truth call: ligand_tiling.map_chunks_axis0
+    # mixes int32 loop indices with Python-0 (int64 under x64=True) dynamic_slice indices.
+    model_f64 = (
+      eqx.tree_at(lambda m: m.features.ligand_l_chunk, model, 0)
+      if hasattr(getattr(model, "features", None), "ligand_l_chunk")
+      else model
+    )
     f64_score, f64_logits = _score_kernel_call(
-      model,
+      model_f64,
       batch,
       _UBQ_SEQ,
       cpu,
