@@ -18,13 +18,15 @@ Key invariants:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import equinox as eqx
 import jax
 import jax.lax
 import jax.numpy as jnp
+import numpy as np
 from jaxtyping import PRNGKeyArray
 from xtrax.tiling import CarryShape, MapIterator, ScanIterator
 
@@ -38,6 +40,11 @@ from aminx.types.bundles import EncoderOutput, InferenceBundle
 from aminx.types.configs import InferenceConfig
 from aminx.types.stages import StageSet
 from aminx.utils.sampling_support import exclude_x_logits
+
+if TYPE_CHECKING:
+  from aminx.types.bundles import ConditioningBundle, WaveScheduleBundle
+
+logger = logging.getLogger(__name__)
 
 try:  # xtrax.intent is experimental and absent from xtrax <= 0.4.1b3.
   from xtrax.intent import loop as _intent_loop
@@ -59,6 +66,84 @@ except ImportError:
 UNDRAWN_TOKEN = -1
 
 _N_TOKENS = 21
+
+
+def _max_tie_group_size(tie_group_map: object) -> int | None:
+  """Compute the concrete maximum tie-group size on host, or ``None`` if unavailable.
+
+  Safe to call on host arrays, Python sequences, ``None``, mocks, or JAX tracers
+  (returns ``None`` for tracers without converting or branching on traced values).
+  Uses the state-0 convention for 2D ``(S, L)`` maps and ignores negative sentinel IDs.
+  """
+  if tie_group_map is None or isinstance(tie_group_map, jax.core.Tracer):
+    return None
+  arr = np.asarray(tie_group_map)
+  if arr.ndim == 0 or arr.size == 0 or not np.issubdtype(arr.dtype, np.integer):
+    return None
+  tie = (arr[0] if arr.ndim >= 2 else arr).reshape(-1)
+  nonneg = tie[tie >= 0]
+  if nonneg.size == 0:
+    return None
+  return int(np.max(np.bincount(nonneg)))
+
+
+def _is_identity_state_position_map(state_position_map: object) -> bool | None:
+  """Return whether a concrete host ``state_position_map`` is the identity frame.
+
+  Returns ``None`` when ``state_position_map`` is ``None``, a JAX tracer, or not a
+  non-empty integer array (so callers never branch on a tracer inside JIT).
+  """
+  if state_position_map is None or isinstance(state_position_map, jax.core.Tracer):
+    return None
+  arr = np.asarray(state_position_map)
+  if arr.ndim == 0 or arr.size == 0 or not np.issubdtype(arr.dtype, np.integer):
+    return None
+  if arr.ndim == 1:
+    return bool(np.array_equal(arr, np.arange(arr.shape[0], dtype=arr.dtype)))
+  if arr.ndim == 2:
+    expected = np.arange(arr.shape[1], dtype=arr.dtype)[None, :]
+    return bool(np.all(arr == expected))
+  return False
+
+
+def _log_incremental_fallback_hints(
+  *,
+  state_position_map: object = None,
+  max_tie_group_size: int | None = None,
+  max_positions_per_wave: int | None = None,
+  slab_capacity: int | None = None,
+  caller: str = "AutoregressiveDecode",
+) -> None:
+  """Emit host-only debug logs when incremental AR decode will fall back to ``run_full()``.
+
+  Never branches on or converts JAX tracers; safe to invoke from both pure host wiring
+  (``make_inference_plan``, ``sample_multistate_poe_bead``) and eager decode calls.
+  """
+  if not logger.isEnabledFor(logging.DEBUG):
+    return
+  is_identity = _is_identity_state_position_map(state_position_map)
+  if is_identity is False:
+    logger.debug(
+      "%s: non-identity/gapped state_position_map detected; incremental AR decode "
+      "requires an identity reference frame (Option A) and will fall back to O(L^2) "
+      "full recompute (run_full).",
+      caller,
+    )
+  effective_slab = slab_capacity if slab_capacity is not None else max_positions_per_wave
+  if (
+    max_tie_group_size is not None
+    and max_tie_group_size > 1
+    and (effective_slab is None or effective_slab < max_tie_group_size)
+  ):
+    logger.debug(
+      "%s: tie_group_map max group size (%d) exceeds incremental slab capacity (%s); "
+      "incremental AR decode will fall back to O(L^2) full recompute (run_full). "
+      "Set max_positions_per_wave>=%d to stay on the incremental path.",
+      caller,
+      max_tie_group_size,
+      effective_slab,
+      max_tie_group_size,
+    )
 
 
 def _one_hot_tokens(tokens: jnp.ndarray) -> jnp.ndarray:
@@ -321,6 +406,34 @@ class AutoregressiveDecode(eqx.Module):
       (see ``aminx.inference.decode.factory.make_decode_fn`` and
       ``aminx.inference.decode.mode.AutoregressiveConfig``); never set True in
       training code paths.
+  incremental : str = eqx.field(static=True, default="auto")
+      Decoder work per wave: ``"auto"``, ``"off"``, or ``"force"``. The incremental
+      path decodes only the current wave's positions against a per-layer cache of
+      already-decoded positions (O(L k) per sequence instead of O(L^2 k)).
+      Incremental decoding is exact iff:
+
+      1. Every position's visible neighbours in ``cond.ar_mask`` were decoded in an
+         earlier wave or the current wave (schedule/mask consistency).
+      2. ``cond.state_position_map`` is the **identity frame** (``state_position_map[s, i] == i``
+         for every state ``s`` and position ``i``). Non-identity or gapped multistate
+         alignments (e.g., indels encoded as ``-1`` or shifted/permuted state frames)
+         violate the per-state cache's reference-frame indexing and fall back to
+         ``run_full()`` under ``incremental="auto"`` (Option A).
+      3. Every wave's covered position count fits within the static slab capacity
+         ``min(max(G * P, max_positions_per_wave or 0), L)``.
+
+      ``incremental="force"`` skips the runtime ``can_increment`` check and therefore
+      **requires** an identity ``state_position_map`` (as well as consistent ``ar_mask``
+      and sufficient ``max_positions_per_wave``); passing a gapped/non-identity
+      ``state_position_map`` with ``incremental="force"`` produces incorrect logits.
+  max_positions_per_wave : int | None = eqx.field(static=True, default=None)
+      Static capacity floor for the incremental path's per-wave position slab.
+      Schedules produced by ``WaveScheduleBundle.from_decoding_order`` (via
+      ``with_decoding_order``) and ``WaveScheduleBundle.empty()`` have shape
+      ``G = 1, P = 1``, so when ``cond.tie_group_map`` contains tied groups of size
+      >= 2, callers must set ``max_positions_per_wave >= max_tie_group_size`` (wired
+      on host by ``make_inference_plan`` and ``sample_multistate_poe_bead``);
+      otherwise ``incremental="auto"`` falls back to ``run_full()``.
   intent_loop : bool = eqx.field(static=True)
       When True, the wave axis is ``xtrax.intent.loop``: a single ``while_loop``
       undifferentiated and ``lax.scan`` under differentiation, so it is safe on
@@ -666,16 +779,31 @@ class AutoregressiveDecode(eqx.Module):
       and cond.state_position_map.shape == (S, L)
     )
     if not static_ok:
+      if self.incremental != "off" and logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+          "AutoregressiveDecode: falling back to run_full() due to static preconditions "
+          "(decode_step=%s, inference=%s, bias_len=%d, L=%d, state_position_map_shape=%s, S=%d).",
+          stage_set.decode_step is not None,
+          config.inference,
+          cond.bias.shape[-2],
+          L,
+          cond.state_position_map.shape,
+          S,
+        )
       final_seq, logits_stack = run_full()
     else:
       layers = self.model.decoder.layers
       n_cache = max(len(layers) - 1, 1)  # >= 1: see _decode_positions
       hidden = enc.node_features.shape[-1]
-      slab = max_groups_per_wave * wave.group_positions.shape[2]
-      if self.max_positions_per_wave is not None:
-        slab = max(slab, self.max_positions_per_wave)
-      slab = min(slab, L)
+      slab = self._incremental_slab(wave, L)
       w_s = self.model.w_s_embed.weight
+      if self.incremental != "force":
+        _log_incremental_fallback_hints(
+          state_position_map=cond.state_position_map,
+          max_tie_group_size=_max_tie_group_size(cond.tie_group_map),
+          slab_capacity=slab,
+          caller="AutoregressiveDecode",
+        )
 
       # Wave in which each position is sampled (its tie group's first occurrence).
       pos_rank = group_first_rank[cond.tie_group_map[0]]  # (L,)
@@ -831,23 +959,16 @@ class AutoregressiveDecode(eqx.Module):
       if self.incremental == "force":
         final_seq, logits_stack = run_incremental()
       else:
-        identity_frame = jnp.all(
-          cond.state_position_map == jnp.arange(L, dtype=cond.state_position_map.dtype)[None, :],
+        can_increment = self._can_increment_from_prepared(
+          cond=cond,
+          wave=wave,
+          length=L,
+          slab=slab,
+          reads=reads,
+          wave_row=wave_row,
+          wave_nbr=wave_nbr,
+          wave_start=wave_start,
         )
-        if wave.mask_consistent:
-          # The ar_mask was generated from this wave (`with_decoding_order`), so consistency
-          # holds by construction, and each wave covers exactly one tie group (G = P = 1), so the
-          # slab fits iff the largest tie group does. Both now read only the tie map and the
-          # state_position_map, which do not depend on the per-sample decoding order: under the
-          # sampling vmap over keys the predicate stays unbatched and `lax.cond` stays a real
-          # branch. Computing them from the per-sample wave and mask (below) batched the
-          # predicate, which lowers the cond to a select that runs BOTH bodies (aminx #272).
-          group_sizes = jnp.zeros((L,), jnp.int32).at[cond.tie_group_map[0]].add(1)
-          can_increment = identity_frame & (jnp.max(group_sizes) <= slab)
-        else:
-          consistent = ~jnp.any(reads & (wave_nbr > wave_row))
-          fits_slab = jnp.all((wave_start[1:] - wave_start[:-1]) <= slab)
-          can_increment = consistent & identity_frame & fits_slab
         final_seq, logits_stack = jax.lax.cond(can_increment, run_incremental, run_full)
 
     # 4. Per-position logits: each position takes its group's slot at the group's first
@@ -865,6 +986,120 @@ class AutoregressiveDecode(eqx.Module):
     return SampleResult(
       sequence=final_seq,
       logits=logits_final,
+    )
+
+  def _incremental_slab(self, wave: WaveScheduleBundle, length: int) -> int:
+    """Static per-wave slab capacity for the incremental decoder."""
+    max_groups_per_wave = wave.group_ids.shape[1]
+    slab = max_groups_per_wave * wave.group_positions.shape[2]
+    if self.max_positions_per_wave is not None:
+      slab = max(slab, self.max_positions_per_wave)
+    return min(slab, length)
+
+  @staticmethod
+  def _can_increment_from_prepared(
+    *,
+    cond: ConditioningBundle,
+    wave: WaveScheduleBundle,
+    length: int,
+    slab: int,
+    reads: jnp.ndarray,
+    wave_row: jnp.ndarray,
+    wave_nbr: jnp.ndarray,
+    wave_start: jnp.ndarray,
+  ) -> jnp.ndarray:
+    """Runtime incremental-exactness predicate shared by ``__call__`` and ``_can_increment``."""
+    identity_frame = jnp.all(
+      cond.state_position_map == jnp.arange(length, dtype=cond.state_position_map.dtype)[None, :],
+    )
+    if wave.mask_consistent:
+      # The ar_mask was generated from this wave (`with_decoding_order`), so consistency
+      # holds by construction, and each wave covers exactly one tie group (G = P = 1), so the
+      # slab fits iff the largest tie group does. Both now read only the tie map and the
+      # state_position_map, which do not depend on the per-sample decoding order: under the
+      # sampling vmap over keys the predicate stays unbatched and `lax.cond` stays a real
+      # branch. Computing them from the per-sample wave and mask (below) batched the
+      # predicate, which lowers the cond to a select that runs BOTH bodies (aminx #272).
+      group_sizes = jnp.zeros((length,), jnp.int32).at[cond.tie_group_map[0]].add(1)
+      return identity_frame & (jnp.max(group_sizes) <= slab)
+    consistent = ~jnp.any(reads & (wave_nbr > wave_row))
+    fits_slab = jnp.all((wave_start[1:] - wave_start[:-1]) <= slab)
+    return consistent & identity_frame & fits_slab
+
+  def _can_increment(
+    self,
+    enc: EncoderOutput,
+    bundle: InferenceBundle,
+    config: InferenceConfig,
+    stage_set: StageSet,
+  ) -> jnp.ndarray:
+    """Evaluate whether ``incremental="auto"`` takes the incremental path for these inputs."""
+    length = enc.node_features.shape[1]
+    n_states = enc.node_features.shape[0]
+    cond = bundle.conditioning
+    wave = bundle.wave
+    static_ok = (
+      self.incremental != "off"
+      and stage_set.decode_step is None
+      and config.inference
+      and cond.bias.shape[-2] == length
+      and cond.state_position_map.shape == (n_states, length)
+    )
+    if not static_ok:
+      return jnp.zeros((), dtype=jnp.bool_)
+    if self.incremental == "force":
+      return jnp.ones((), dtype=jnp.bool_)
+    n_waves, max_groups_per_wave = wave.group_ids.shape
+    slab = self._incremental_slab(wave, length)
+    pos0_grid = wave.group_positions[:, :, 0]
+    real_group_id_grid = cond.tie_group_map[0, pos0_grid]
+    wave_index_grid = jnp.broadcast_to(
+      jnp.arange(n_waves, dtype=jnp.int32)[:, None],
+      (n_waves, max_groups_per_wave),
+    )
+    slot_grid = jnp.broadcast_to(
+      jnp.arange(max_groups_per_wave, dtype=jnp.int32)[None, :],
+      (n_waves, max_groups_per_wave),
+    )
+    combined_rank_grid = wave_index_grid * max_groups_per_wave + slot_grid
+    no_occurrence_sentinel = n_waves * max_groups_per_wave
+    flat_group_id = jnp.where(wave.group_valid, real_group_id_grid, 0).reshape(-1)
+    flat_rank = jnp.where(wave.group_valid, combined_rank_grid, no_occurrence_sentinel).reshape(-1)
+    group_first_rank = (
+      jnp.full((length,), no_occurrence_sentinel, dtype=jnp.int32).at[flat_group_id].min(flat_rank)
+    )
+    pos_rank = group_first_rank[cond.tie_group_map[0]]
+    decode_wave = jnp.where(
+      pos_rank < no_occurrence_sentinel,
+      pos_rank // max_groups_per_wave,
+      n_waves,
+    ).astype(jnp.int32)
+    sort_key = decode_wave * length + jnp.arange(length, dtype=jnp.int32)
+    order_pos = jnp.argsort(sort_key, stable=False)
+    wave_start = jnp.searchsorted(
+      decode_wave[order_pos],
+      jnp.arange(n_waves + 1, dtype=jnp.int32),
+      side="left",
+    ).astype(jnp.int32)
+    nbr_all = enc.neighbor_indices
+    ar_neighbors = jnp.take_along_axis(cond.ar_mask, nbr_all, axis=2)
+    valid_row = enc.mask > 0.5
+    valid_nbr = (
+      jnp.take_along_axis(enc.mask, nbr_all.reshape(n_states, -1), axis=1).reshape(nbr_all.shape)
+      > 0.5
+    )
+    reads = valid_row[..., None] & valid_nbr & (ar_neighbors != 0)
+    wave_row = decode_wave[None, :, None]
+    wave_nbr = decode_wave[nbr_all]
+    return self._can_increment_from_prepared(
+      cond=cond,
+      wave=wave,
+      length=length,
+      slab=slab,
+      reads=reads,
+      wave_row=wave_row,
+      wave_nbr=wave_nbr,
+      wave_start=wave_start,
     )
 
 
