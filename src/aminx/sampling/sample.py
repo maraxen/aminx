@@ -131,6 +131,8 @@ def make_sample_sequences(
       ligand_atom_types: jax.Array | None = None,
       ligand_mask: jax.Array | None = None,
       wave_schedule: WaveScheduleBundle | None = None,
+      atom_37: jax.Array | None = None,
+      atom_37_mask: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
 
       L = (
@@ -154,13 +156,17 @@ def make_sample_sequences(
         ligand_coords=ligand_coords,
         ligand_atom_types=ligand_atom_types,
         ligand_mask=ligand_mask,
+        atom_37=atom_37,
+        atom_37_mask=atom_37_mask,
         temperature=temperature,
         mode="score_conditional",
         inference=True,
       )
       if wave_schedule is not None:
         wave_mask = generate_wave_ar_mask(
-          wave_schedule, bundle.conditioning.tie_group_map[0], dtype=bundle.conditioning.ar_mask.dtype
+          wave_schedule,
+          bundle.conditioning.tie_group_map[0],
+          dtype=bundle.conditioning.ar_mask.dtype,
         )
         wave_mask = jnp.broadcast_to(wave_mask[None, ...], (S, L, L))
         bundle = eqx.tree_at(
@@ -222,6 +228,8 @@ def make_sample_sequences(
       precomputed_neighbor_indices: jax.Array | None = None,
       wave_schedule: WaveScheduleBundle | None = None,
       inference_only: bool = False,
+      atom_37: jax.Array | None = None,
+      atom_37_mask: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
 
       # Split unconditionally so the sampling key stream is the same whether or not the
@@ -243,6 +251,8 @@ def make_sample_sequences(
         ligand_coords=ligand_coords,
         ligand_atom_types=ligand_atom_types,
         ligand_mask=ligand_mask,
+        atom_37=atom_37,
+        atom_37_mask=atom_37_mask,
         temperature=temperature,
         mode="sample_ar",
         inference=True,
