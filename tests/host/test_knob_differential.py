@@ -60,6 +60,11 @@ _LIGAND_CKPT = "ligandmpnn_v_32_020_25"
 
 def _plan_one_row(**spec_kwargs: Any) -> dict[str, Any]:
   """Drive the REAL planner and return the row's serialized sampling_spec."""
+  if "max_length" not in spec_kwargs and any(
+    k in spec_kwargs for k in ("fixed_mask", "fixed_tokens", "bias", "tie_group_map")
+  ):
+    # DIFFERENTIAL_PAIRS uses 4-position arrays; align max_length so manifest length validation passes.
+    spec_kwargs = {"max_length": 4, **spec_kwargs}
   base = SamplingSpecification(
     inputs=["ref.pdb"],
     checkpoint_id=_LIGAND_CKPT,

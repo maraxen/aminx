@@ -139,6 +139,12 @@ def make_categorical_jacobian_fn(
     sequence: jax.Array,
     *,
     backbone_noise: float = 0.0,
+    ligand_coords: jax.Array | None = None,
+    ligand_atom_types: jax.Array | None = None,
+    ligand_mask: jax.Array | None = None,
+    atom_37: jax.Array | None = None,
+    atom_37_mask: jax.Array | None = None,
+    fixed_mask: jax.Array | None = None,
   ) -> CategoricalJacobian:
     encoding = encode_fn(
       structure_coordinates,
@@ -148,6 +154,12 @@ def make_categorical_jacobian_fn(
       backbone_noise=backbone_noise,
       prng_key=prng_key,
       structure_mapping=None,
+      ligand_coords=ligand_coords,
+      ligand_atom_types=ligand_atom_types,
+      ligand_mask=ligand_mask,
+      atom_37=atom_37,
+      atom_37_mask=atom_37_mask,
+      fixed_mask=fixed_mask,
     )
     one_hot = jax.nn.one_hot(sequence, NUM_TOKENS) if sequence.ndim == 1 else sequence
 
@@ -207,6 +219,12 @@ def make_reference_categorical_jacobian_fn(model):
     sequence: jax.Array,
     *,
     backbone_noise: float = 0.0,
+    ligand_coords: jax.Array | None = None,
+    ligand_atom_types: jax.Array | None = None,
+    ligand_mask: jax.Array | None = None,
+    atom_37: jax.Array | None = None,
+    atom_37_mask: jax.Array | None = None,
+    fixed_mask: jax.Array | None = None,
   ) -> CategoricalJacobian:
     encoding = encode_fn(
       structure_coordinates,
@@ -216,6 +234,12 @@ def make_reference_categorical_jacobian_fn(model):
       backbone_noise=backbone_noise,
       prng_key=prng_key,
       structure_mapping=None,
+      ligand_coords=ligand_coords,
+      ligand_atom_types=ligand_atom_types,
+      ligand_mask=ligand_mask,
+      atom_37=atom_37,
+      atom_37_mask=atom_37_mask,
+      fixed_mask=fixed_mask,
     )
     one_hot = jax.nn.one_hot(sequence, NUM_TOKENS) if sequence.ndim == 1 else sequence
 

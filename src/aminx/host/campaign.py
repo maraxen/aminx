@@ -386,6 +386,65 @@ def load_manifest(manifest_path: str | Path) -> dict[str, Any]:
   return payload
 
 
+def _default_campaign_max_length() -> int:
+  return int(next(f.default for f in fields(SamplingSpecification) if f.name == "max_length"))
+
+
+def _validate_max_length(max_length: int | None) -> int | None:
+  if max_length is not None and (
+    isinstance(max_length, bool) or not isinstance(max_length, int) or max_length <= 0
+  ):
+    msg = f"--max-length must be a positive integer (> 0), got {max_length!r}."
+    raise ValueError(msg)
+  return max_length
+
+
+def _validate_sampling_spec_lengths(
+  spec_payload: Mapping[str, Any],
+  *,
+  row_hash: str,
+) -> None:
+  """Validate per-position array lengths against ``max_length`` in a sampling_spec."""
+  if "max_length" not in spec_payload:
+    return
+  raw_max_length = spec_payload.get("max_length")
+  if raw_max_length is None:
+    return
+  if isinstance(raw_max_length, bool) or not isinstance(raw_max_length, int) or raw_max_length <= 0:
+    msg = (
+      f"Row {row_hash} has invalid sampling_spec.max_length={raw_max_length!r}; "
+      f"max_length must be a positive integer (> 0)."
+    )
+    raise ValueError(msg)
+  max_length = int(raw_max_length)
+
+  from aminx.run.batch_mapping import MappedBy  # noqa: PLC0415
+
+  for field_name, expected_ndim in (
+    ("fixed_mask", 1),
+    ("fixed_tokens", 1),
+    ("tie_group_map", 1),
+    ("bias", 2),
+  ):
+    value = spec_payload.get(field_name)
+    if value is None or isinstance(value, (MappedBy, Mapping)):
+      continue
+    arr = np.asarray(value)
+    if arr.ndim != expected_ndim:
+      msg = (
+        f"Row {row_hash} sampling_spec.{field_name} has shape {arr.shape}; "
+        f"expected {expected_ndim}-D array with leading length {max_length} matching "
+        f"max_length={max_length}."
+      )
+      raise ValueError(msg)
+    if arr.shape[0] != max_length:
+      msg = (
+        f"Row {row_hash} sampling_spec.{field_name} has length {arr.shape[0]} "
+        f"(shape {arr.shape}), which does not match sampling_spec.max_length={max_length}."
+      )
+      raise ValueError(msg)
+
+
 def validate_manifest_rows(rows: list[dict[str, Any]]) -> None:
   """Validate manifest rows for uniqueness and required fields.
 
@@ -452,8 +511,8 @@ def validate_manifest_rows(rows: list[dict[str, Any]]) -> None:
     # A row that names an arm must CARRY that arm's mask. Checks the row against itself --
     # unlike the deleted `required_fixed_policies` arm, which checked the planner's output
     # against the planner's own input and therefore could never fail.
+    spec_payload = row.get("sampling_spec") or {}
     if str(fixed_policy).strip() != _NO_ARM:
-      spec_payload = row.get("sampling_spec") or {}
       arm_mask = spec_payload.get("fixed_mask")
       if arm_mask is None or not np.any(np.asarray(arm_mask)):
         msg = (
@@ -464,6 +523,8 @@ def validate_manifest_rows(rows: list[dict[str, Any]]) -> None:
           f"fixed_policy={_NO_ARM!r} if nothing should be fixed."
         )
         raise ValueError(msg)
+    if isinstance(spec_payload, Mapping):
+      _validate_sampling_spec_lengths(spec_payload, row_hash=row_hash)
 
 
 def write_manifest(
@@ -1270,6 +1331,12 @@ def _resolve_arm(
       f"instead."
     )
     raise ValueError(msg)
+  if mask.shape[0] != length:
+    msg = (
+      f"fixed_arms[{label!r}] has length {mask.shape[0]} (shape {mask.shape}), "
+      f"expected length {length} to match campaign max_length."
+    )
+    raise ValueError(msg)
   return mask, None
 
 
@@ -1513,9 +1580,11 @@ def plan_campaign_manifest(  # noqa: PLR0915
   arms: Mapping[str, Any] = fixed_arms if fixed_arms is not None else {_NO_ARM: None}
   # Length comes from base_spec.max_length: the dataset op pads to it (prep.py:117), and
   # _prepare_fixed_controls sizes the mask against the PARSED structure. The planner parses
-  # nothing, so this is the only length it can honestly use -- and the campaign CLIs expose
-  # no --max-length, so it is the one every campaign actually runs.
-  arm_length = base_spec.max_length or 512
+  # nothing, so this is the only length it can honestly use.
+  _validate_max_length(base_spec.max_length)
+  arm_length = (
+    base_spec.max_length if base_spec.max_length is not None else _default_campaign_max_length()
+  )
   resolved_arms = {
     label: _resolve_arm(label, src, length=arm_length) for label, src in arms.items()
   }
@@ -2005,6 +2074,16 @@ def run_manifest_row(  # noqa: PLR0915
       is_multi_backend_arm = "backend_arm_id" in row
       if not is_multi_backend_arm:
         refuse_driver_family(sampling_spec, surface="campaign")
+      _validate_sampling_spec_lengths(
+        {
+          "max_length": sampling_spec.max_length,
+          "fixed_mask": sampling_spec.fixed_mask,
+          "fixed_tokens": sampling_spec.fixed_tokens,
+          "bias": sampling_spec.bias,
+          "tie_group_map": sampling_spec.tie_group_map,
+        },
+        row_hash=manifest_hash,
+      )
 
     shape_class = _shape_class_label(row_compile_key(row))
     first_of_class = shape_class is None or shape_class not in _SEEN_SHAPE_CLASSES
@@ -2971,6 +3050,7 @@ def load_campaign_tie_group_map(path: str | Path, *, length: int) -> np.ndarray:
 def campaign_residue_overrides(
   bias_path: str | Path | None,
   tie_group_map_path: str | Path | None,
+  max_length: int | None = None,
 ) -> dict[str, np.ndarray]:
   """``SamplingSpecification`` kwargs for ``--bias`` / ``--tie-group-map`` (empty if neither).
 
@@ -2980,13 +3060,16 @@ def campaign_residue_overrides(
     Parameter ``bias_path``.
   tie_group_map_path : str | Path | None
     Parameter ``tie_group_map_path``.
+  max_length : int | None
+    Campaign padded length; falls back to ``SamplingSpecification.max_length`` (512) when ``None``.
 
   Returns
   -------
   dict[str, np.ndarray]
     Result of ``campaign_residue_overrides``.
   """
-  length = int(next(f.default for f in fields(SamplingSpecification) if f.name == "max_length"))
+  _validate_max_length(max_length)
+  length = max_length if max_length is not None else _default_campaign_max_length()
   overrides: dict[str, np.ndarray] = {}
   if bias_path is not None:
     overrides["bias"] = load_campaign_bias(bias_path, length=length)
@@ -3125,6 +3208,15 @@ def _add_plan_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
   )
   _add_state_weight_arguments(parser)
   _add_residue_override_arguments(parser)
+  parser.add_argument(
+    "--max-length",
+    type=int,
+    default=None,
+    help=(
+      "Padded sequence length for the campaign (default: SamplingSpecification.max_length). "
+      "Must be > 0; sizes --fixed-arm, --bias, and --tie-group-map."
+    ),
+  )
 
 
 def _add_worker_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -3212,6 +3304,15 @@ def _add_ramp_plan_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   )
   _add_state_weight_arguments(parser)
   _add_residue_override_arguments(parser)
+  parser.add_argument(
+    "--max-length",
+    type=int,
+    default=None,
+    help=(
+      "Padded sequence length for the campaign (default: SamplingSpecification.max_length). "
+      "Must be > 0; sizes --fixed-arm, --bias, and --tie-group-map."
+    ),
+  )
   parser.add_argument("--plan-path", default=None)
 
 
@@ -3227,10 +3328,12 @@ def _add_ramp_eval_parser(subparsers: argparse._SubParsersAction[argparse.Argume
 
 
 def _handle_plan_command(args: argparse.Namespace) -> int:
+  _validate_max_length(args.max_length)
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
-    **campaign_residue_overrides(args.bias, args.tie_group_map),
+    **({"max_length": args.max_length} if args.max_length is not None else {}),
+    **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
   )
   write_campaign_manifest(
     base_spec=base_spec,
@@ -3293,10 +3396,12 @@ def _handle_gates_command(args: argparse.Namespace) -> int:
 
 
 def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
+  _validate_max_length(args.max_length)
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
-    **campaign_residue_overrides(args.bias, args.tie_group_map),
+    **({"max_length": args.max_length} if args.max_length is not None else {}),
+    **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
   )
   plan_payload = plan_scale_ramp(
     base_spec=base_spec,

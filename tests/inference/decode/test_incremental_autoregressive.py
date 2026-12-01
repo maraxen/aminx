@@ -13,22 +13,34 @@ matmul inside the wave loop may grow with L.
 
 from __future__ import annotations
 
+import logging
+from unittest.mock import patch
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from xtrax.profiling.loop_scaling import extent_scaling_report, loop_bodies
+from xtrax.tiling import ChunkedMap, Vmap
 
+from aminx.host.plan import make_inference_plan
 from aminx.inference.bundle_builder import build_inference_bundle, with_decoding_order
+from aminx.inference.decode.autoregressive import (
+  AutoregressiveDecode,
+  _is_identity_state_position_map,
+  _max_tie_group_size,
+)
 from aminx.inference.decode.factory import make_decode_fn
 from aminx.inference.decode.mode import AutoregressiveConfig, AutoregressiveMode
 from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import make_stage_set
+from aminx.inference.sample_autoregressive import decode_sampling, kernel as sample_ar_kernel
 from aminx.model.mpnn import Aminx
+from aminx.run.specs import SamplingSpecification
+from aminx.sampling.multistate_poe import sample_multistate_poe_bead, sample_states_fused
 from aminx.types.bundles import WaveScheduleBundle
 from aminx.utils.autoregression import generate_ar_mask
-from xtrax.tiling import ChunkedMap, Vmap
 
 L_DEFAULT = 24
 LOGIT_ATOL = 1e-5
@@ -79,6 +91,7 @@ def _decode(
   *,
   incremental: str,
   inference_only: bool = False,
+  max_positions_per_wave: int | None = None,
   seed: int = 3,
   strategy=None,
 ):
@@ -90,7 +103,9 @@ def _decode(
     mode=AutoregressiveMode(),
     strategy=strategy if strategy is not None else Vmap(),
     autoregressive_config=AutoregressiveConfig(
-      inference_only=inference_only, incremental=incremental
+      inference_only=inference_only,
+      incremental=incremental,
+      max_positions_per_wave=max_positions_per_wave,
     ),
   )
   return eqx.filter_jit(decode_fn)(k_dec, enc, bundle, config, make_stage_set())
@@ -312,13 +327,21 @@ def test_full_recompute_wave_body_work_grows_with_length(model) -> None:
 N_SAMPLE_KEYS = 3
 
 
-def _sample_vmapped_fn(model, incremental: str, fixed_context: str = "random_order"):
+def _sample_vmapped_fn(
+  model,
+  incremental: str,
+  fixed_context: str = "random_order",
+  max_positions_per_wave: int | None = None,
+):
   """fn(keys, enc, bundle, config): decode once per key, each with its own drawn order."""
   decode_fn = make_decode_fn(
     model=model,
     mode=AutoregressiveMode(),
     strategy=Vmap(),
-    autoregressive_config=AutoregressiveConfig(incremental=incremental),
+    autoregressive_config=AutoregressiveConfig(
+      incremental=incremental,
+      max_positions_per_wave=max_positions_per_wave,
+    ),
   )
 
   def fn(keys, enc, bundle, config):
@@ -432,3 +455,396 @@ def test_non_identity_frame_under_sample_vmap_falls_back(model) -> None:
   _assert_same(full, run("auto"))
   forced = run("force")
   assert not np.allclose(np.asarray(forced.logits), np.asarray(full.logits), atol=LOGIT_ATOL)
+
+
+# --------------------------------------------------------------------------------------
+# #1982: Tied groups host wiring (max_positions_per_wave) + Option A observability
+# --------------------------------------------------------------------------------------
+
+REPO_TESTS_DATA = __file__.rsplit("/tests/", 1)[0] + "/tests/data"
+
+
+def _scaling_rows(fn, make_args):
+  report = extent_scaling_report(fn, make_args, GUARD_EXTENT)
+  small = loop_bodies(fn, *make_args(GUARD_EXTENT))
+  large = loop_bodies(fn, *make_args(2 * GUARD_EXTENT))
+  assert [b.path for b in small] == [f.path for f in report.findings]
+  return [
+    (f, s.trip_count, g.trip_count)
+    for f, s, g in zip(report.findings, small, large, strict=True)
+  ]
+
+
+def test_max_tie_group_size_helper_handles_edge_cases_and_tracers() -> None:
+  assert _max_tie_group_size(None) is None
+  assert _max_tie_group_size(np.array([], dtype=np.int32)) is None
+  assert _max_tie_group_size(np.array([-1, -2], dtype=np.int32)) is None
+  assert _max_tie_group_size(np.array([-1, 0, 0, 1, 0], dtype=np.int32)) == 3
+  assert _max_tie_group_size(np.arange(12, dtype=np.int32)) == 1
+  tie = np.asarray(_tie_map(L_DEFAULT))
+  assert _max_tie_group_size(tie) == 3
+  # 2D (S, L) follows the state-0 convention rather than multiplying counts by S.
+  assert _max_tie_group_size(np.broadcast_to(tie[None, :], (4, L_DEFAULT))) == 3
+
+  # Must never convert or branch on a JAX tracer inside jit.
+  seen: list[int | None] = []
+
+  @jax.jit
+  def _traced(x):
+    seen.append(_max_tie_group_size(x))
+    return x
+
+  _traced(jnp.asarray(tie))
+  assert seen == [None]
+
+
+def test_is_identity_state_position_map_helper_handles_tracers() -> None:
+  assert _is_identity_state_position_map(None) is None
+  ident = jnp.broadcast_to(jnp.arange(8, dtype=jnp.int32)[None, :], (2, 8))
+  assert _is_identity_state_position_map(ident) is True
+  gapped = ident.at[1, 6:].set(-1)
+  assert _is_identity_state_position_map(gapped) is False
+
+  seen: list[bool | None] = []
+
+  @jax.jit
+  def _traced(x):
+    seen.append(_is_identity_state_position_map(x))
+    return x
+
+  _traced(gapped)
+  assert seen == [None]
+
+
+def test_tied_groups_with_decoding_order_and_slab_stay_incremental(model) -> None:
+  """Tied groups (sizes 2-3) via with_decoding_order + max_positions_per_wave=3 stay incremental."""
+  fn = _sample_vmapped_fn(model, "auto", max_positions_per_wave=3)
+
+  def make_args(length: int):
+    return _sample_vmapped_args(model, length, {"tie_group_map": _tie_map(length)})
+
+  rows = _scaling_rows(fn, make_args)
+  assert any(_trips_scale(s, g) for _, s, g in rows), "no length-scaling loop -- guard vacuous"
+  assert _unconditional_quadratic_loops(rows) == []
+  assert _quadratic_loops(rows), "the full-recompute fallback branch disappeared"
+
+  # Predicate + exact parity auto == off.
+  keys, enc, bundle, config = _sample_vmapped_args(model, L_DEFAULT, {"tie_group_map": _tie_map(L_DEFAULT)})
+  ordered_bundle = with_decoding_order(bundle, keys[0])
+  decode_fn = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="auto", max_positions_per_wave=3),
+  )
+  assert isinstance(decode_fn, AutoregressiveDecode)
+  assert bool(decode_fn._can_increment(enc, ordered_bundle, config, make_stage_set())) is True
+
+  full = eqx.filter_jit(_sample_vmapped_fn(model, "off"))(keys, enc, bundle, config)
+  inc = eqx.filter_jit(fn)(keys, enc, bundle, config)
+  _assert_same(full, inc)
+  seq = np.asarray(inc.sequence)
+  assert np.all(seq[:, 0] == seq[:, 5]) and np.all(seq[:, 5] == seq[:, 9])
+  assert np.all(seq[:, 2] == seq[:, 17]) and np.all(seq[:, 11] == seq[:, 12])
+
+
+def test_tied_groups_with_empty_wave_and_slab_stay_incremental(model) -> None:
+  """Tied groups (sizes 2-3) via WaveScheduleBundle.empty() + max_positions_per_wave=3 stay incremental."""
+  decode_fn = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="auto", max_positions_per_wave=3),
+  )
+  assert isinstance(decode_fn, AutoregressiveDecode)
+
+  def make_args(length: int):
+    tie = _tie_map(length)
+    bundle, config = _bundle(length=length, tie_group_map=tie, temperature=1.0)
+    assert not bundle.wave.mask_consistent
+    assert bundle.wave.group_positions.shape == (length, 1, 1)
+    enc = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(0), config)
+    return (jax.random.PRNGKey(1), enc, bundle, config)
+
+  def fn(key, enc, bundle, config):
+    return decode_fn(key, enc, bundle, config, make_stage_set())
+
+  rows = _scaling_rows(fn, make_args)
+  assert any(_trips_scale(s, g) for _, s, g in rows), "no length-scaling loop -- guard vacuous"
+  assert _unconditional_quadratic_loops(rows) == []
+  assert _quadratic_loops(rows), "the full-recompute fallback branch disappeared"
+
+  bundle, config = _bundle(length=L_DEFAULT, tie_group_map=_tie_map(L_DEFAULT), temperature=1.0)
+  enc = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(0), config)
+  assert bool(decode_fn._can_increment(enc, bundle, config, make_stage_set())) is True
+
+  full = _decode(model, bundle, config, incremental="off")
+  inc = _decode(model, bundle, config, incremental="auto", max_positions_per_wave=3)
+  _assert_same(full, inc)
+  seq = np.asarray(inc.sequence)
+  assert seq[0] == seq[5] == seq[9] and seq[2] == seq[17] and seq[11] == seq[12]
+
+
+@pytest.mark.parametrize("use_with_decoding_order", [True, False])
+def test_tied_groups_without_max_positions_per_wave_trigger_fallback(
+  model,
+  use_with_decoding_order: bool,
+) -> None:
+  """Negative control: max_positions_per_wave=None with tie group size >= 2 sets can_increment=False."""
+  tie = _tie_map(L_DEFAULT)
+  bundle, config = _bundle(length=L_DEFAULT, tie_group_map=tie, temperature=1.0)
+  if use_with_decoding_order:
+    bundle = with_decoding_order(bundle, jax.random.PRNGKey(17))
+  enc = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(0), config)
+
+  decode_unset = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="auto", max_positions_per_wave=None),
+  )
+  decode_too_small = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="auto", max_positions_per_wave=2),
+  )
+  assert isinstance(decode_unset, AutoregressiveDecode)
+  assert isinstance(decode_too_small, AutoregressiveDecode)
+  assert bool(decode_unset._can_increment(enc, bundle, config, make_stage_set())) is False
+  assert bool(decode_too_small._can_increment(enc, bundle, config, make_stage_set())) is False
+
+  # auto falls back and matches off; force with undersized slab truncates ties (proving fallback is load-bearing).
+  full = _decode(model, bundle, config, incremental="off")
+  for bad_slab in (None, 2):
+    auto = _decode(model, bundle, config, incremental="auto", max_positions_per_wave=bad_slab)
+    forced = _decode(model, bundle, config, incremental="force", max_positions_per_wave=bad_slab)
+    _assert_same(full, auto)
+    assert not np.array_equal(np.asarray(forced.sequence), np.asarray(full.sequence))
+
+
+def test_make_inference_plan_wires_max_positions_per_wave_for_ties(model) -> None:
+  """make_inference_plan computes max_tie_group_size on host and keeps tied AR decode incremental."""
+  tie_default = np.asarray(_tie_map(L_DEFAULT))
+  spec_tied = SamplingSpecification(inputs=["dummy.pdb"], tie_group_map=tie_default)
+  plan = make_inference_plan(model, spec_tied, purpose="sample")
+  assert isinstance(plan.decode_fn, AutoregressiveDecode)
+  assert plan.decode_fn.max_positions_per_wave == 3
+
+  spec_untied = SamplingSpecification(inputs=["dummy.pdb"])
+  plan_untied = make_inference_plan(model, spec_untied, purpose="sample")
+  assert isinstance(plan_untied.decode_fn, AutoregressiveDecode)
+  assert plan_untied.decode_fn.max_positions_per_wave is None
+
+  # Complexity guard through plan.decode_fn under sample vmap with ties (sizes 2-3).
+  def fn(keys, enc, bundle, config):
+    def one(k):
+      b = with_decoding_order(bundle, k)
+      return plan.decode_fn(k, enc, b, config, plan.stage_set)
+
+    return jax.vmap(one)(keys)
+
+  def make_args(length: int):
+    return _sample_vmapped_args(model, length, {"tie_group_map": _tie_map(length)})
+
+  rows = _scaling_rows(fn, make_args)
+  assert any(_trips_scale(s, g) for _, s, g in rows), "no length-scaling loop -- guard vacuous"
+  assert _unconditional_quadratic_loops(rows) == []
+  assert _quadratic_loops(rows), "the full-recompute fallback branch disappeared"
+
+  # can_increment == True on both with_decoding_order and WaveScheduleBundle.empty() + parity.
+  keys, enc, bundle, config = _sample_vmapped_args(model, L_DEFAULT, {"tie_group_map": _tie_map(L_DEFAULT)})
+  assert bool(plan.decode_fn._can_increment(enc, bundle, config, plan.stage_set)) is True
+  assert (
+    bool(plan.decode_fn._can_increment(enc, with_decoding_order(bundle, keys[0]), config, plan.stage_set))
+    is True
+  )
+  full = eqx.filter_jit(_sample_vmapped_fn(model, "off"))(keys, enc, bundle, config)
+  planned = eqx.filter_jit(fn)(keys, enc, bundle, config)
+  _assert_same(full, planned)
+
+
+def test_sample_autoregressive_and_sample_states_fused_wire_max_positions_per_wave(model) -> None:
+  """sample_autoregressive.{kernel,decode_sampling} and sample_states_fused stay incremental with ties."""
+  tie = _tie_map(L_DEFAULT)
+  bundle, config = _bundle(length=L_DEFAULT, n_states=1, tie_group_map=tie, temperature=1.0)
+  stage_set = make_stage_set()
+  key = jax.random.PRNGKey(13)
+
+  # Direct decode_sampling / kernel parity with max_positions_per_wave=3.
+  k_enc, k_dec = jax.random.split(key)
+  enc = make_encode_fn(model, use_rolling_state=False)(bundle, k_enc, config)
+  full_single = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="off"),
+  )(k_dec, enc, bundle, config, stage_set)
+  res_decode = decode_sampling(
+    model, k_dec, enc, bundle, config, stage_set, max_positions_per_wave=3
+  )
+  res_kernel = sample_ar_kernel(
+    model, key, bundle, config, stage_set, max_positions_per_wave=3
+  )
+  _assert_same(full_single, res_decode)
+  _assert_same(full_single, res_kernel)
+
+  # Complexity guard via sample_autoregressive.decode_sampling with ties under sample vmap.
+  def fn_decode_sampling(keys, enc_in, bundle_in, config_in):
+    def one(k):
+      b = with_decoding_order(bundle_in, k)
+      return decode_sampling(model, k, enc_in, b, config_in, stage_set, max_positions_per_wave=3)
+
+    return jax.vmap(one)(keys)
+
+  rows = _scaling_rows(
+    fn_decode_sampling,
+    lambda length: _sample_vmapped_args(model, length, {"tie_group_map": _tie_map(length)}),
+  )
+  assert any(_trips_scale(s, g) for _, s, g in rows), "no length-scaling loop -- guard vacuous"
+  assert _unconditional_quadratic_loops(rows) == []
+  assert _quadratic_loops(rows), "the full-recompute fallback branch disappeared"
+
+  # Complexity guard & parity through sample_states_fused (max_positions_per_wave=3).
+  def fn_fused(prng_key, bundle_in, config_in):
+    return sample_states_fused(
+      model,
+      bundle_in,
+      config_in,
+      stage_set,
+      prng_key,
+      n_samples=N_SAMPLE_KEYS,
+      sample_batch_size=N_SAMPLE_KEYS,
+      randomize_decoding_order=True,
+      max_positions_per_wave=3,
+    )
+
+  def make_fused_args(length: int):
+    b, c = _bundle(length=length, n_states=1, tie_group_map=_tie_map(length), temperature=1.0)
+    return (jax.random.PRNGKey(21), b, c)
+
+  fused_rows = _scaling_rows(fn_fused, make_fused_args)
+  assert any(_trips_scale(s, g) for _, s, g in fused_rows), "no length-scaling loop -- guard vacuous"
+  assert _unconditional_quadratic_loops(fused_rows) == []
+  assert _quadratic_loops(fused_rows), "the full-recompute fallback branch disappeared"
+
+  # Parity: sample_states_fused with max_positions_per_wave=3 matches incremental="off".
+  for randomize in (True, False):
+    seqs_inc, logits_inc = sample_states_fused(
+      model,
+      bundle,
+      config,
+      stage_set,
+      jax.random.PRNGKey(23),
+      n_samples=2,
+      sample_batch_size=2,
+      randomize_decoding_order=randomize,
+      max_positions_per_wave=3,
+    )
+    seqs_off, logits_off = sample_states_fused(
+      model,
+      bundle,
+      config,
+      stage_set,
+      jax.random.PRNGKey(23),
+      n_samples=2,
+      sample_batch_size=2,
+      randomize_decoding_order=randomize,
+      max_positions_per_wave=None,
+    )
+    np.testing.assert_array_equal(np.asarray(seqs_inc), np.asarray(seqs_off))
+    np.testing.assert_allclose(np.asarray(logits_inc), np.asarray(logits_off), atol=LOGIT_ATOL, rtol=0)
+
+
+def test_sample_multistate_poe_bead_forwards_max_positions_per_wave(model) -> None:
+  """sample_multistate_poe_bead computes max_tie_group_size from spec.tie_group_map and forwards it."""
+  inputs = [f"{REPO_TESTS_DATA}/1ubq.pdb", f"{REPO_TESTS_DATA}/1mbn.pdb"]
+  max_length = 200
+  tie = np.arange(max_length, dtype=np.int32)
+  tie[5] = 0
+  tie[9] = 0  # group size 3
+  tie[12] = 11  # group size 2
+
+  seen: dict[str, object] = {}
+
+  def _spy(*args, **kwargs):
+    seen["max_positions_per_wave"] = kwargs.get("max_positions_per_wave", "ABSENT")
+    return jnp.zeros((1, max_length), jnp.int32), jnp.zeros((1, max_length, 21), jnp.float32)
+
+  for tie_arg, expected in ((tie, 3), (None, None)):
+    spec = SamplingSpecification(
+      inputs=inputs,
+      batch_size=len(inputs),
+      max_length=max_length,
+      multi_state_strategy="product",
+      tie_group_map=tie_arg,
+    )
+    seen.clear()
+    with (
+      patch("aminx.host.prep.load_model", return_value=model),
+      patch("aminx.sampling.multistate_poe.sample_states_fused", _spy),
+    ):
+      sample_multistate_poe_bead(spec, jax.random.PRNGKey(0), n_samples=1)
+    assert seen["max_positions_per_wave"] == expected
+
+
+def test_option_a_fallback_debug_observability_and_jit_safety(model, caplog) -> None:
+  """Host debug logs explain run_full() fallback for gapped maps / undersized slab without tracer errors."""
+  ar_logger = "aminx.inference.decode.autoregressive"
+
+  # 1. make_inference_plan with non-identity/gapped state_position_map logs Option A fallback.
+  gapped_spm = np.stack([np.arange(L_DEFAULT, dtype=np.int32), np.arange(L_DEFAULT, dtype=np.int32)])
+  gapped_spm[1, -3:] = -1
+  spec_gapped = SamplingSpecification(inputs=["dummy.pdb"], state_position_map=gapped_spm)
+  with caplog.at_level(logging.DEBUG, logger=ar_logger):
+    caplog.clear()
+    make_inference_plan(model, spec_gapped, purpose="sample")
+  assert any("state_position_map" in r.message and "run_full" in r.message for r in caplog.records)
+
+  # 2. Eager AutoregressiveDecode with unset max_positions_per_wave + ties logs slab fallback.
+  bundle, config = _bundle(length=L_DEFAULT, tie_group_map=_tie_map(L_DEFAULT), temperature=1.0)
+  enc = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(0), config)
+  decode_unset = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="auto", max_positions_per_wave=None),
+  )
+  with caplog.at_level(logging.DEBUG, logger=ar_logger):
+    caplog.clear()
+    decode_unset(jax.random.PRNGKey(1), enc, bundle, config, make_stage_set())
+  assert any("max_positions_per_wave" in r.message and "run_full" in r.message for r in caplog.records)
+
+  # 3. Inside eqx.filter_jit + jax.vmap with DEBUG logging enabled, no tracer errors occur.
+  with caplog.at_level(logging.DEBUG, logger=ar_logger):
+    caplog.clear()
+    res = _run_sample_vmapped(model, "auto", bundle_kw={"tie_group_map": _tie_map(L_DEFAULT)})
+  assert res.logits.shape == (N_SAMPLE_KEYS, L_DEFAULT, 21)
+
+
+def test_out_of_range_tie_group_ids_fall_back_to_full_recompute(model) -> None:
+  """Out-of-range (<0) tie_group_map IDs must fall back cleanly (`auto == off`, `force` diverges)."""
+  tie = np.arange(L_DEFAULT, dtype=np.int32)
+  tie[0:2] = 0  # real tie group size == 2
+  tie[2:8] = -1  # 6 negative entries (> 2)
+  assert _max_tie_group_size(tie) == 2
+
+  bundle, config = _bundle(length=L_DEFAULT, tie_group_map=jnp.asarray(tie), temperature=1.0)
+  bundle = with_decoding_order(bundle, jax.random.PRNGKey(31))
+  assert bundle.wave.mask_consistent
+  enc = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(0), config)
+
+  decode_auto = make_decode_fn(
+    model=model,
+    mode=AutoregressiveMode(),
+    strategy=Vmap(),
+    autoregressive_config=AutoregressiveConfig(incremental="auto", max_positions_per_wave=2),
+  )
+  assert isinstance(decode_auto, AutoregressiveDecode)
+  assert bool(decode_auto._can_increment(enc, bundle, config, make_stage_set())) is False
+
+  full = _decode(model, bundle, config, incremental="off")
+  auto = _decode(model, bundle, config, incremental="auto", max_positions_per_wave=2)
+  forced = _decode(model, bundle, config, incremental="force", max_positions_per_wave=2)
+  _assert_same(full, auto)
+  assert not np.array_equal(np.asarray(forced.sequence), np.asarray(full.sequence))

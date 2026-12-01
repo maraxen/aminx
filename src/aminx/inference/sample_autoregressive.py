@@ -82,6 +82,7 @@ def kernel(
   inference_only: bool = False,
   state_strategy: AxisStrategy | None = None,
   gumbel_noise: Float[Array, "L 21"] | None = None,
+  max_positions_per_wave: int | None = None,
 ) -> SampleResult:
   """Autoregressive sampling kernel.
 
@@ -113,6 +114,12 @@ def kernel(
       call for n_samples, with the state axis never resolved through
       BatchPlanner at all despite N_STATES already declaring the correct
       default_batch_size=1 SafeMap-per-state convention).
+    gumbel_noise: Optional pre-drawn Gumbel noise table of shape ``(L, 21)``
+      used by the export path instead of in-graph PRNG sampling.
+    max_positions_per_wave: Optional static slab capacity forwarded to
+      ``AutoregressiveConfig(max_positions_per_wave=...)`` so tied schedules
+      (``with_decoding_order`` or ``WaveScheduleBundle.empty()``) stay on the
+      incremental decoder path when tie groups have size >= 2.
 
   """
   k_enc, k_dec = jax.random.split(prng_key)
@@ -127,6 +134,7 @@ def kernel(
     state_strategy=state_strategy,
     inference_only=inference_only,
     gumbel_noise=gumbel_noise,
+    max_positions_per_wave=max_positions_per_wave,
   )
 
 
@@ -159,6 +167,7 @@ def decode_sampling(
   state_strategy: AxisStrategy | None = None,
   inference_only: bool = False,
   gumbel_noise: Float[Array, "L 21"] | None = None,
+  max_positions_per_wave: int | None = None,
 ) -> SampleResult:
   """Autoregressive decode of an existing encoder output (see ``encode_for_sampling``)."""
   from xtrax.tiling import Vmap
@@ -170,6 +179,9 @@ def decode_sampling(
     model=model,
     mode=AutoregressiveMode(),
     strategy=state_strategy if state_strategy is not None else Vmap(),
-    autoregressive_config=AutoregressiveConfig(inference_only=inference_only),
+    autoregressive_config=AutoregressiveConfig(
+      inference_only=inference_only,
+      max_positions_per_wave=max_positions_per_wave,
+    ),
   )
   return decode_fn(k_dec, enc, bundle, config, stage_set, gumbel_noise=gumbel_noise)

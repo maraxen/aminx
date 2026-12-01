@@ -24,11 +24,12 @@ from typing import cast
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 from jaxtyping import PRNGKeyArray
 
+from aminx.inference import score_conditional
 from aminx.inference.bundle_builder import build_inference_bundle
 from aminx.inference.logits import make_stage_set
-from aminx.inference.score_conditional import kernel as score_conditional
 from aminx.tiling.axes import N_CANDIDATES, N_REPLICATES
 from aminx.tiling.dispatch import make_axis_dispatch
 from aminx.tiling.planner import plan_axis_strategy
@@ -45,6 +46,27 @@ from aminx.types.arrays import (
 from aminx.types.encodings import EncoderOutput
 from aminx.types.protocols import ConditionalLogitsFn, ModelProtocol
 from aminx.utils.autoregression import full_context_ar_mask
+
+
+def _validate_ligand_triple(
+  ligand_coords: jax.Array | None,
+  ligand_atom_types: jax.Array | None,
+  ligand_mask: jax.Array | None,
+) -> None:
+  """Reject partial ligand triples loudly with ValueError."""
+  fields = (
+    ("ligand_coords", ligand_coords),
+    ("ligand_atom_types", ligand_atom_types),
+    ("ligand_mask", ligand_mask),
+  )
+  present = [name for name, val in fields if val is not None]
+  if 0 < len(present) < len(fields):
+    missing = [name for name, val in fields if val is None]
+    msg = (
+      "Ligand context must provide all three of (ligand_coords, ligand_atom_types, "
+      f"ligand_mask) or none; got {present} without {missing}."
+    )
+    raise ValueError(msg)
 
 
 def make_conditional_logits_fn(
@@ -80,6 +102,12 @@ def make_conditional_logits_fn(
     ar_mask: AutoRegressiveMask | None = None,
     backbone_noise: BackboneNoise | None = None,
     structure_mapping: jax.Array | None = None,
+    ligand_coords: jax.Array | None = None,
+    ligand_atom_types: jax.Array | None = None,
+    ligand_mask: jax.Array | None = None,
+    atom_37: jax.Array | None = None,
+    atom_37_mask: jax.Array | None = None,
+    fixed_mask: jax.Array | None = None,
   ) -> Logits:
     """Compute conditional logits for a sequence-structure pair.
 
@@ -96,6 +124,12 @@ def make_conditional_logits_fn(
       structure_mapping: Optional (N,) array mapping each residue to a structure ID.
                         When provided (multi-state mode), prevents cross-structure
                         neighbors to avoid information leakage between conformational states.
+      ligand_coords: Optional ligand atom coordinates for LigandMPNN.
+      ligand_atom_types: Optional ligand atom type tokens for LigandMPNN.
+      ligand_mask: Optional ligand atom validity mask for LigandMPNN.
+      atom_37: Optional full-atom coordinates (N, 37, 3) for side-chain conditioning.
+      atom_37_mask: Optional full-atom mask (N, 37) for side-chain conditioning.
+      fixed_mask: Optional residue fixed mask (N,) (1 = fixed/visible side chain).
 
     Returns:
       Logits of shape (N, 21) for each residue position.
@@ -106,6 +140,8 @@ def make_conditional_logits_fn(
       ... )
 
     """
+    _validate_ligand_triple(ligand_coords, ligand_atom_types, ligand_mask)
+    fixed_mask_arr = jnp.asarray(fixed_mask, dtype=jnp.float32) if fixed_mask is not None else None
     bundle, config = build_inference_bundle(
       coords=structure_coordinates,
       mask=mask,
@@ -115,12 +151,18 @@ def make_conditional_logits_fn(
       backbone_noise=backbone_noise if backbone_noise is not None else 0.0,
       ar_mask=ar_mask,
       structure_mapping=structure_mapping,
+      ligand_coords=ligand_coords,
+      ligand_atom_types=ligand_atom_types,
+      ligand_mask=ligand_mask,
+      atom_37=atom_37,
+      atom_37_mask=atom_37_mask,
+      fixed_mask=fixed_mask_arr,
       mode="score_conditional",
       inference=True,
     )
     stage_set = make_stage_set()
 
-    return score_conditional(
+    return score_conditional.kernel(
       model=model,
       prng_key=prng_key,
       bundle=bundle,
@@ -157,13 +199,13 @@ def make_encoding_conditional_logits_split_fn(
     >>> encode_fn, decode_fn = make_encoding_conditional_logits_split_fn(model)
     >>> # Encode once
     >>> key = jax.random.key(0)
-    >>> encoding = encode_fn(key, coords, mask, res_idx, chain_idx, noise=0.1)
+    >>> encoding = encode_fn(coords, mask, res_idx, chain_idx, backbone_noise=0.1, prng_key=key)
     >>> # Decode multiple sequences using same encoding
     >>> logits1 = decode_fn(encoding, sequence1)
     >>> logits2 = decode_fn(encoding, sequence2)
 
   """
-  # Use inference mode for decoding to skip dropout (allows running without PRNG key)
+  # Use inference mode for encoding/decoding to skip dropout (allows running without PRNG key)
   inference_model = eqx.nn.inference_mode(model, value=True)
 
   def encode_fn(
@@ -174,8 +216,18 @@ def make_encoding_conditional_logits_split_fn(
     backbone_noise: BackboneNoise | None = None,
     prng_key: PRNGKeyArray | None = None,
     structure_mapping: jax.Array | None = None,
-  ) -> tuple:
+    ligand_coords: jax.Array | None = None,
+    ligand_atom_types: jax.Array | None = None,
+    ligand_mask: jax.Array | None = None,
+    atom_37: jax.Array | None = None,
+    atom_37_mask: jax.Array | None = None,
+    fixed_mask: jax.Array | None = None,
+  ) -> EncoderOutput:
     """Encode structure to get encoder features.
+
+    Routes through :func:`build_inference_bundle` and :func:`score_conditional.encode`
+    so both ``Aminx`` and ``PrxteinLigandMPNN`` execute their full encoder pipeline
+    (including ligand cross-attention and optional side-chain context).
 
     Args:
       structure_coordinates: Atomic coordinates (N, 4, 3).
@@ -187,43 +239,47 @@ def make_encoding_conditional_logits_split_fn(
       structure_mapping: Optional (N,) array mapping each residue to a structure ID.
                         When provided (multi-state mode), prevents cross-structure
                         neighbors to avoid information leakage between conformational states.
+      ligand_coords: Optional ligand atom coordinates for LigandMPNN.
+      ligand_atom_types: Optional ligand atom type tokens for LigandMPNN.
+      ligand_mask: Optional ligand atom validity mask for LigandMPNN.
+      atom_37: Optional full-atom coordinates (N, 37, 3) for side-chain conditioning.
+      atom_37_mask: Optional full-atom mask (N, 37) for side-chain conditioning.
+      fixed_mask: Optional residue fixed mask (N,) (1 = fixed/visible side chain).
 
     Returns:
-      Tuple of (node_features, edge_features, neighbor_indices, mask, ar_mask_placeholder)
-      where ar_mask_placeholder is zeros to maintain consistent shape.
+      EncoderOutput containing single-state (node_features, edge_features,
+      neighbor_indices, mask).
 
     """
-    if backbone_noise is None:
-      backbone_noise = jax.numpy.array(0.0, dtype=jax.numpy.float32)
+    _validate_ligand_triple(ligand_coords, ligand_atom_types, ligand_mask)
 
     if prng_key is None:
       prng_key = jax.random.PRNGKey(0)
 
-    key_features, key_encoder = jax.random.split(prng_key, 2)
-
-    edge_features, neighbor_indices, initial_node_features, _ = model.features(
-      key_features,
-      structure_coordinates,
-      mask,
-      residue_index,
-      chain_index,
-      backbone_noise,
-      structure_mapping=structure_mapping,
-    )
-
-    node_features, processed_edge_features = model.encoder(
-      edge_features,
-      neighbor_indices,
-      mask,
-      initial_node_features,
-      key=key_encoder,
-    )
-
-    return EncoderOutput(
-      node_features=node_features,
-      edge_features=processed_edge_features,
-      neighbor_indices=neighbor_indices,
+    fixed_mask_arr = jnp.asarray(fixed_mask, dtype=jnp.float32) if fixed_mask is not None else None
+    bundle, config = build_inference_bundle(
+      coords=structure_coordinates,
       mask=mask,
+      residue_index=residue_index,
+      chain_index=chain_index,
+      backbone_noise=backbone_noise if backbone_noise is not None else 0.0,
+      structure_mapping=structure_mapping,
+      ligand_coords=ligand_coords,
+      ligand_atom_types=ligand_atom_types,
+      ligand_mask=ligand_mask,
+      atom_37=atom_37,
+      atom_37_mask=atom_37_mask,
+      fixed_mask=fixed_mask_arr,
+      mode="score_conditional",
+      inference=True,
+    )
+    k_enc, _ = score_conditional.split_keys(prng_key)
+    enc = score_conditional.encode(inference_model, k_enc, bundle, config)
+    return EncoderOutput(
+      node_features=enc.node_features[0],
+      edge_features=enc.edge_features[0],
+      neighbor_indices=enc.neighbor_indices[0],
+      mask=enc.mask[0] if enc.mask is not None else mask,
     )
 
   def decode_fn(
@@ -336,8 +392,15 @@ def make_batched_conditional_logits_split_fn(
     replicate_keys: PRNGKeyArray,
     backbone_noise: BackboneNoise | None = None,
     structure_mapping: jax.Array | None = None,
+    ligand_coords: jax.Array | None = None,
+    ligand_atom_types: jax.Array | None = None,
+    ligand_mask: jax.Array | None = None,
+    atom_37: jax.Array | None = None,
+    atom_37_mask: jax.Array | None = None,
+    fixed_mask: jax.Array | None = None,
   ) -> EncoderOutput:
     """Encode a structure once per replicate key; returns EncoderOutput batched over R."""
+    _validate_ligand_triple(ligand_coords, ligand_atom_types, ligand_mask)
     n_replicates = replicate_keys.shape[0]
     seq_len = structure_coordinates.shape[0]
     # Conservative per-replicate activation estimate (node + edge features, float32).
@@ -359,6 +422,12 @@ def make_batched_conditional_logits_split_fn(
         backbone_noise=backbone_noise,
         prng_key=key,
         structure_mapping=structure_mapping,
+        ligand_coords=ligand_coords,
+        ligand_atom_types=ligand_atom_types,
+        ligand_mask=ligand_mask,
+        atom_37=atom_37,
+        atom_37_mask=atom_37_mask,
+        fixed_mask=fixed_mask,
       )
 
     return iterator(_encode_one, replicate_keys)
@@ -427,6 +496,12 @@ def make_batched_conditional_logits_fn(
     ar_mask: AutoRegressiveMask | None = None,
     backbone_noise: BackboneNoise | None = None,
     structure_mapping: jax.Array | None = None,
+    ligand_coords: jax.Array | None = None,
+    ligand_atom_types: jax.Array | None = None,
+    ligand_mask: jax.Array | None = None,
+    atom_37: jax.Array | None = None,
+    atom_37_mask: jax.Array | None = None,
+    fixed_mask: jax.Array | None = None,
   ) -> Logits:
     encodings = batched_encode_fn(
       structure_coordinates,
@@ -436,6 +511,12 @@ def make_batched_conditional_logits_fn(
       replicate_keys,
       backbone_noise=backbone_noise,
       structure_mapping=structure_mapping,
+      ligand_coords=ligand_coords,
+      ligand_atom_types=ligand_atom_types,
+      ligand_mask=ligand_mask,
+      atom_37=atom_37,
+      atom_37_mask=atom_37_mask,
+      fixed_mask=fixed_mask,
     )
     return batched_decode_fn(encodings, candidate_sequences, ar_mask)
 

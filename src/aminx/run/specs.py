@@ -1092,12 +1092,16 @@ class JacobianSpecification(RunSpecification):
   apc_batch_size: int = 8
   apc_residue_batch_size: int = 1000
   jacobian_mode: Literal["categorical", "reverse"] = "categorical"
+  ligand_conditioning: bool | None = None
+  ligand_context_path: str | Path | None = None
 
   def __post_init__(self) -> None:
     """Post-initialization processing."""
     object.__setattr__(self, "_run_spec_synced", False)
     super().__post_init__()
     _resolve_output_paths(self)
+    if self.ligand_context_path and isinstance(self.ligand_context_path, str):
+      object.__setattr__(self, "ligand_context_path", Path(self.ligand_context_path))
     self._sync_run_spec()
 
 
@@ -1134,6 +1138,8 @@ class InspectionSpecification(RunSpecification):
   ] = "rmsd"
   sidechain_conditioning: bool = False
   fixed_mask: ArrayLike | None = None
+  ligand_conditioning: bool | None = None
+  ligand_context_path: str | Path | None = None
   candidate_sequences: Sequence[str] = ()
   n_replicates: int = 1
   replicate_batch_size: int | None = None
@@ -1144,6 +1150,8 @@ class InspectionSpecification(RunSpecification):
     object.__setattr__(self, "_run_spec_synced", False)
     super().__post_init__()
     _resolve_output_paths(self)
+    if self.ligand_context_path and isinstance(self.ligand_context_path, str):
+      object.__setattr__(self, "ligand_context_path", Path(self.ligand_context_path))
     if self.cross_input_similarity and len(_loader_inputs(self.inputs)) < MIN_PAIR:
       msg = f"Cross-input similarity requires at least {MIN_PAIR} input structures."
       raise ValueError(msg)

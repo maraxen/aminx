@@ -1869,6 +1869,8 @@ def inspect(  # noqa: PLR0915
     msg = "inspect runner: HDF5 streaming output not yet implemented; omit --output-h5-path for in-memory results"
     raise NotImplementedError(msg)
 
+  _validate_ligand_request_for_family(spec, runner_name="inspect")
+
   from aminx.inference.bundle_builder import build_inference_bundle  # noqa: PLC0415
   from aminx.inference.score_unconditional import kernel as score_unconditional  # noqa: PLC0415
   from aminx.sampling.conditional_logits import (  # noqa: PLC0415
@@ -1912,10 +1914,19 @@ def inspect(  # noqa: PLR0915
 
   for _batch_idx, batched_ensemble in enumerate(protein_iterator):
     batch_size = batched_ensemble.coordinates.shape[0]
+    seq_len = batched_ensemble.coordinates.shape[1]
     batch_structure_ids = _structure_ids_for_batch(
       canonical_structure_ids,
       structure_offset=structure_offset,
       batch_size=batch_size,
+    )
+    ligand_context = _prepare_ligand_context(
+      spec,  # type: ignore[arg-type]
+      batched_ensemble,
+      batch_size,
+      seq_len,
+      canonical_structure_ids=canonical_structure_ids,
+      batch_structure_ids=batch_structure_ids,
     )
 
     for struct_idx in range(batch_size):
@@ -1923,6 +1934,7 @@ def inspect(  # noqa: PLR0915
       struct_mask = batched_ensemble.mask[struct_idx]
       struct_residue_index = batched_ensemble.residue_index[struct_idx]
       struct_chain_index = batched_ensemble.chain_index[struct_idx]
+      struct_ligand_kwargs = _slice_ligand_context_for_structure(ligand_context, struct_idx)
 
       prng_key, subkey = jax.random.split(prng_key)
       shared_encoding = None  # filled by the first encoder-sharing feature
@@ -1931,7 +1943,11 @@ def inspect(  # noqa: PLR0915
         if feature_name == "unconditional_logits":
           # Build inference bundle and compute unconditional logits
           # Prepare atom_37 data if sidechain conditioning is enabled
-          if spec.sidechain_conditioning and hasattr(batched_ensemble, "coordinates"):
+          if struct_ligand_kwargs["atom_37"] is not None:
+            atom_37 = struct_ligand_kwargs["atom_37"]
+            atom_37_mask = struct_ligand_kwargs["atom_37_mask"]
+            uncond_fixed_mask = struct_ligand_kwargs["fixed_mask"]
+          elif spec.sidechain_conditioning and hasattr(batched_ensemble, "coordinates"):
             atom_37 = batched_ensemble.coordinates[struct_idx]
             atom_37_mask = (
               batched_ensemble.atom_mask[struct_idx]
@@ -1943,9 +1959,11 @@ def inspect(  # noqa: PLR0915
                 else None
               )
             )
+            uncond_fixed_mask = spec.fixed_mask
           else:
             atom_37 = None
             atom_37_mask = None
+            uncond_fixed_mask = spec.fixed_mask
 
           bundle, config = build_inference_bundle(
             coords=struct_coords,
@@ -1956,7 +1974,10 @@ def inspect(  # noqa: PLR0915
             backbone_noise=0.0,
             ar_mask=None,
             structure_mapping=None,
-            fixed_mask=spec.fixed_mask,
+            ligand_coords=struct_ligand_kwargs["ligand_coords"],
+            ligand_atom_types=struct_ligand_kwargs["ligand_atom_types"],
+            ligand_mask=struct_ligand_kwargs["ligand_mask"],
+            fixed_mask=uncond_fixed_mask,
             atom_37=atom_37,
             atom_37_mask=atom_37_mask,
             mode="score_unconditional",
@@ -1988,6 +2009,7 @@ def inspect(  # noqa: PLR0915
             struct_residue_index,
             struct_chain_index,
             native_seq,
+            **struct_ligand_kwargs,
           )
           results_per_feature[feature_name].append(logits)
 
@@ -2026,6 +2048,7 @@ def inspect(  # noqa: PLR0915
             replicate_keys,
             backbone_noise=bb_noise_scalar,
             structure_mapping=None,
+            **struct_ligand_kwargs,
           )
           batched_logits = batched_decode_fn(encodings, candidate_array)  # (R, C, L, 21)
           results_per_feature[feature_name].append(batched_logits)
@@ -2050,6 +2073,7 @@ def inspect(  # noqa: PLR0915
               backbone_noise=0.0,
               prng_key=subkey,
               structure_mapping=None,
+              **struct_ligand_kwargs,
             )
           encoding = shared_encoding
           one_hot = jax.nn.one_hot(native_seq, 21)
@@ -2083,6 +2107,7 @@ def inspect(  # noqa: PLR0915
               backbone_noise=0.0,
               prng_key=subkey,
               structure_mapping=None,
+              **struct_ligand_kwargs,
             )
           enc_output = shared_encoding
 
@@ -2156,6 +2181,51 @@ def inspect(  # noqa: PLR0915
   return results
 
 
+def _validate_ligand_request_for_family(
+  spec: InspectionSpecification | JacobianSpecification,
+  *,
+  runner_name: str,
+) -> None:
+  """Reject ligand conditioning requests on checkpoints with no ligand channel."""
+  ligand_requested = bool(spec.ligand_conditioning) or (
+    spec.ligand_context_path is not None and spec.ligand_conditioning is not False
+  )
+  if ligand_requested and spec.model_family != "ligandmpnn":
+    msg = (
+      f"{runner_name} runner: ligand conditioning was requested (ligand_conditioning="
+      f"{spec.ligand_conditioning}, ligand_context_path={spec.ligand_context_path}) but the "
+      f"checkpoint is model_family={spec.model_family!r}, which has no ligand channel; the "
+      "ligand would be silently ignored. Use a LigandMPNN checkpoint or drop the ligand fields."
+    )
+    raise ValueError(msg)
+
+
+def _slice_ligand_context_for_structure(
+  ligand_context: dict[str, jax.Array | None],
+  struct_idx: int,
+) -> dict[str, jax.Array | None]:
+  """Slice per-structure ligand and side-chain tensors from a batched ligand context dict."""
+  chain_mask = ligand_context["chain_mask"]
+  return {
+    "ligand_coords": (ligand_context["Y"][struct_idx] if ligand_context["Y"] is not None else None),
+    "ligand_atom_types": (
+      ligand_context["Y_t"][struct_idx] if ligand_context["Y_t"] is not None else None
+    ),
+    "ligand_mask": (
+      ligand_context["Y_m"][struct_idx] if ligand_context["Y_m"] is not None else None
+    ),
+    "atom_37": (
+      ligand_context["atom_37"][struct_idx] if ligand_context["atom_37"] is not None else None
+    ),
+    "atom_37_mask": (
+      ligand_context["atom_37_mask"][struct_idx]
+      if ligand_context["atom_37_mask"] is not None
+      else None
+    ),
+    "fixed_mask": 1.0 - chain_mask[struct_idx] if chain_mask is not None else None,
+  }
+
+
 def jacobian(
   spec: JacobianSpecification | None = None,
   **kwargs: Any,  # noqa: ANN401
@@ -2223,6 +2293,8 @@ def jacobian(
       "Omit fixed_mask when calling jacobian()."
     )
     raise NotImplementedError(msg)
+
+  _validate_ligand_request_for_family(spec, runner_name="jacobian")
 
   from xtrax.run import ZarrStagingSink, derive_sink_spec  # noqa: PLC0415
 
@@ -2299,10 +2371,19 @@ def jacobian(
     global_idx = 0
     for _batch_idx, batched_ensemble in enumerate(protein_iterator):
       batch_size = batched_ensemble.coordinates.shape[0]
+      seq_len = batched_ensemble.coordinates.shape[1]
       batch_structure_ids = _structure_ids_for_batch(
         canonical_structure_ids,
         structure_offset=structure_offset,
         batch_size=batch_size,
+      )
+      ligand_context = _prepare_ligand_context(
+        spec,  # type: ignore[arg-type]
+        batched_ensemble,
+        batch_size,
+        seq_len,
+        canonical_structure_ids=canonical_structure_ids,
+        batch_structure_ids=batch_structure_ids,
       )
 
       for struct_idx in range(batch_size):
@@ -2310,6 +2391,7 @@ def jacobian(
         struct_mask = batched_ensemble.mask[struct_idx]
         struct_residue_index = batched_ensemble.residue_index[struct_idx]
         struct_chain_index = batched_ensemble.chain_index[struct_idx]
+        struct_ligand_kwargs = _slice_ligand_context_for_structure(ligand_context, struct_idx)
 
         from aminx.utils.aa_convert import af_to_mpnn  # noqa: PLC0415
 
@@ -2329,6 +2411,7 @@ def jacobian(
             backbone_noise=0.0,
             prng_key=subkey,
             structure_mapping=None,
+            **struct_ligand_kwargs,
           )
           one_hot = jax.nn.one_hot(native_seq, 21)
           length = one_hot.shape[0]
@@ -2348,6 +2431,7 @@ def jacobian(
             struct_residue_index,
             struct_chain_index,
             native_seq,
+            **struct_ligand_kwargs,
           )
 
         apc = None

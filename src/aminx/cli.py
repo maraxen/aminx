@@ -1834,8 +1834,8 @@ def campaign_plan(
       "--bias",
       help=(
         "Path to a (L, 21) float .npy of per-position, per-token logit bias (L = the "
-        "campaign's padded length, max_length=512). Applied to every row of the grid and "
-        "carried in each row's sampling_spec."
+        "campaign's padded length from --max-length or SamplingSpecification default). "
+        "Applied to every row of the grid and carried in each row's sampling_spec."
       ),
     ),
   ] = None,
@@ -1847,6 +1847,16 @@ def campaign_plan(
       help=(
         "Path to a (L,) integer .npy of per-position tie-group ids; positions sharing an id "
         "are decoded tied. Applied to every row of the grid."
+      ),
+    ),
+  ] = None,
+  max_length: Annotated[
+    int | None,
+    _OPT(
+      "--max-length",
+      help=(
+        "Padded sequence length for the campaign (default: SamplingSpecification.max_length). "
+        "Must be > 0; sizes --fixed-arm, --bias, and --tie-group-map."
       ),
     ),
   ] = None,
@@ -1891,19 +1901,22 @@ def campaign_plan(
   from aminx.host.campaign import (  # noqa: PLC0415
     SamplingSpecification,
     _parse_csv,
+    _validate_max_length,
     campaign_residue_overrides,
     parse_fixed_arms,
     parse_state_weight_profiles,
     write_campaign_manifest,
   )
 
+  _validate_max_length(max_length)
   parsed_chain_id = json.loads(chain_id) if chain_id is not None else None
   base_spec = SamplingSpecification(
     inputs=_parse_csv(inputs),
     return_logits=False,
+    **({"max_length": max_length} if max_length is not None else {}),
     **({"checkpoint_id": checkpoint_id} if checkpoint_id is not None else {}),
     **({"chain_id": parsed_chain_id} if parsed_chain_id is not None else {}),
-    **campaign_residue_overrides(bias, tie_group_map),
+    **campaign_residue_overrides(bias, tie_group_map, max_length=max_length),
     **({"ligand_context_path": ligand_context_path} if ligand_context_path is not None else {}),
   )
   write_campaign_manifest(
@@ -2198,8 +2211,8 @@ def campaign_ramp_plan(
       "--bias",
       help=(
         "Path to a (L, 21) float .npy of per-position, per-token logit bias (L = the "
-        "campaign's padded length, max_length=512). Applied to every row of the grid and "
-        "carried in each row's sampling_spec."
+        "campaign's padded length from --max-length or SamplingSpecification default). "
+        "Applied to every row of the grid and carried in each row's sampling_spec."
       ),
     ),
   ] = None,
@@ -2214,6 +2227,16 @@ def campaign_ramp_plan(
       ),
     ),
   ] = None,
+  max_length: Annotated[
+    int | None,
+    _OPT(
+      "--max-length",
+      help=(
+        "Padded sequence length for the campaign (default: SamplingSpecification.max_length). "
+        "Must be > 0; sizes --fixed-arm, --bias, and --tie-group-map."
+      ),
+    ),
+  ] = None,
   checkpoint_id: Annotated[
     str | None,
     _OPT("--checkpoint-id", help="Checkpoint identifier for manifest rows"),
@@ -2225,17 +2248,20 @@ def campaign_ramp_plan(
     _emit_json,
     _parse_csv,
     _parse_int_csv,
+    _validate_max_length,
     campaign_residue_overrides,
     parse_fixed_arms,
     parse_state_weight_profiles,
     plan_scale_ramp,
   )
 
+  _validate_max_length(max_length)
   base_spec = SamplingSpecification(
     inputs=_parse_csv(inputs),
     return_logits=False,
+    **({"max_length": max_length} if max_length is not None else {}),
     **({"checkpoint_id": checkpoint_id} if checkpoint_id is not None else {}),
-    **campaign_residue_overrides(bias, tie_group_map),
+    **campaign_residue_overrides(bias, tie_group_map, max_length=max_length),
   )
   plan_payload = plan_scale_ramp(
     base_spec=base_spec,

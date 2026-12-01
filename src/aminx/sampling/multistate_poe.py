@@ -116,6 +116,7 @@ def sample_states_fused(
   randomize_decoding_order: bool = True,  # noqa: FBT001, FBT002
   decoding_order_seed: int | None = None,
   fixed_position_context: str = "random_order",
+  max_positions_per_wave: int | None = None,
 ) -> tuple[Int[Array, "n_samples L"], Float[Array, "n_samples L 21"]]:
   """Draw n_samples independent samples from an already-built, already-fused bundle.
 
@@ -194,6 +195,11 @@ def sample_states_fused(
   fixed_position_context : str, default "random_order"
       How fixed positions are conditioned on each other: ``random_order`` (reference
       behaviour), ``canonical_order`` or ``mutual_context``. See ``with_decoding_order``.
+  max_positions_per_wave : int | None, default None
+      Static per-wave slab capacity for incremental autoregressive decode (forwarded to
+      ``sample_autoregressive.kernel`` / ``AutoregressiveConfig``). Set on host to at least
+      the largest tie-group size when ``bundle.conditioning.tie_group_map`` has ties of size
+      >= 2 so decoding stays on the incremental path instead of falling back to ``run_full()``.
 
   Returns
   -------
@@ -202,7 +208,9 @@ def sample_states_fused(
       (n_samples, L, 21) float32.
 
   """
-  if not randomize_decoding_order and (fixed_position_context != "random_order" or decoding_order_seed is not None):
+  if not randomize_decoding_order and (
+    fixed_position_context != "random_order" or decoding_order_seed is not None
+  ):
     msg = (
       "fixed_position_context / decoding_order_seed have no effect with randomize_decoding_order=False "
       "(the bundle's own schedule is used); unset them or randomize the order."
@@ -222,10 +230,7 @@ def sample_states_fused(
   state_spec = dataclasses.replace(N_STATES, cardinality=num_states)
   state_strategy = BatchPlanner().plan([state_spec]).decisions[0].strategy
   if not isinstance(state_strategy, (ChunkedMap, Vmap)):
-    msg = (
-      "sample_states_fused: unexpected BatchPlanner state-axis decision "
-      f"{type(state_strategy)}"
-    )
+    msg = f"sample_states_fused: unexpected BatchPlanner state-axis decision {type(state_strategy)}"
     raise TypeError(msg)
 
   def _one_sample(key: PRNGKeyArray) -> tuple[Any, Any]:
@@ -240,7 +245,13 @@ def sample_states_fused(
       else bundle
     )
     result = _sample_autoregressive_kernel(
-      model, key, sample_bundle, config, stage_set, state_strategy=state_strategy,
+      model,
+      key,
+      sample_bundle,
+      config,
+      stage_set,
+      state_strategy=state_strategy,
+      max_positions_per_wave=max_positions_per_wave,
     )
     return result.sequence, result.logits
 
@@ -377,7 +388,9 @@ def sample_multistate_poe_bead(
   # positions would hit the ValueError below, correctly, rather than this function silently
   # picking an arbitrary one of several different real fixed-position sets.
   fixed_mask_per_structure, fixed_tokens_per_structure = _prepare_fixed_controls(
-    spec, batched_ensemble=batched_ensemble, batch_structure_ids=canonical_structure_ids,
+    spec,
+    batched_ensemble=batched_ensemble,
+    batch_structure_ids=canonical_structure_ids,
   )
   if not bool(jnp.all(fixed_mask_per_structure == fixed_mask_per_structure[0])) or not bool(
     jnp.all(fixed_tokens_per_structure == fixed_tokens_per_structure[0]),
@@ -418,7 +431,19 @@ def sample_multistate_poe_bead(
       "_realign_states_to_reference now rejects at fusion time, per the corruption fix)."
     )
     raise ValueError(msg)
+  from aminx.inference.decode.autoregressive import (  # noqa: PLC0415
+    _log_incremental_fallback_hints,
+    _max_tie_group_size,
+  )
+
   tie_group_map = jnp.asarray(spec.tie_group_map) if spec.tie_group_map is not None else None
+  max_tie_group_size = _max_tie_group_size(spec.tie_group_map)
+  _log_incremental_fallback_hints(
+    state_position_map=spec.state_position_map,
+    max_tie_group_size=max_tie_group_size,
+    max_positions_per_wave=max_tie_group_size,
+    caller="sample_multistate_poe_bead",
+  )
 
   temperature_val = mpnn_temperatures(spec.run_spec)
   temperature = float(temperature_val[0])
@@ -495,6 +520,7 @@ def sample_multistate_poe_bead(
     n_samples,
     decoding_order_seed=spec.run_spec.sampling.decoding_order_seed,
     fixed_position_context=spec.run_spec.sampling.fixed_position_context,
+    max_positions_per_wave=max_tie_group_size,
   )
 
 
@@ -675,10 +701,14 @@ def sample_multistate_poe_campaign_row(spec: SamplingSpecification) -> dict[str,
     for temp_idx, temperature in enumerate(temperatures):
       cell_key = jax.random.fold_in(jax.random.fold_in(base_key, noise_idx), temp_idx)
       cell_spec = dataclasses.replace(
-        spec, backbone_noise=[noise], temperature=[temperature],
+        spec,
+        backbone_noise=[noise],
+        temperature=[temperature],
       )
       cell_sequences, cell_logits = sample_multistate_poe_bead(
-        cell_spec, cell_key, n_samples=chunk_size,
+        cell_spec,
+        cell_key,
+        n_samples=chunk_size,
       )
       cell_sequences_np = np.asarray(jax.device_get(cell_sequences), dtype=np.int32)
       cell_logits_np = np.asarray(jax.device_get(cell_logits), dtype=np.float32)
@@ -704,12 +734,11 @@ def sample_multistate_poe_campaign_row(spec: SamplingSpecification) -> dict[str,
   # schema uses, so a reader (e.g. a future necklace_zarr_reader.py) sees the same axis order
   # regardless of whether a row is fused or per-structure.
   sequences_arr = np.stack(
-    [np.stack(row, axis=1) for row in sequence_rows], axis=1,
+    [np.stack(row, axis=1) for row in sequence_rows],
+    axis=1,
   )  # (chunk_size, num_noise, num_temperatures, L)
   logits_arr = (
-    np.stack([np.stack(row, axis=1) for row in logits_rows], axis=1)
-    if return_logits
-    else None
+    np.stack([np.stack(row, axis=1) for row in logits_rows], axis=1) if return_logits else None
   )  # (chunk_size, num_noise, num_temperatures, L, 21)
 
   output_dir = Path(spec.run_spec.io.output_h5_path)
@@ -770,18 +799,21 @@ def sample_multistate_poe_campaign_row(spec: SamplingSpecification) -> dict[str,
     # the fold-in ORDER from this source file, not the attrs in isolation.
     root_attrs["grid_job_seed_hash"] = _grid_job_seed_hash(spec, grid_lineage)
     iteration_ids, iteration_starts, iteration_counts = _grid_iteration_arrays(
-      grid_lineage, chunk_size=chunk_size,
+      grid_lineage,
+      chunk_size=chunk_size,
     )
     # `.update(...)`, NOT reassignment -- a bare `root_arrays = {...}` here silently
     # discarded whatever `bias_arrays` staged above (audit finding, task_id
     # `260910_aminx-sink-provenance-schema`): `bias_persisted: true` would then be a lying
     # attr, since the `bias` array it claims exists never reached the store in grid mode.
-    root_arrays.update({
-      "sample_indices": _grid_sample_indices(grid_lineage),
-      "grid_iteration_ids": iteration_ids,
-      "grid_iteration_sample_start": iteration_starts,
-      "grid_iteration_sample_count": iteration_counts,
-    })
+    root_arrays.update(
+      {
+        "sample_indices": _grid_sample_indices(grid_lineage),
+        "grid_iteration_ids": iteration_ids,
+        "grid_iteration_sample_start": iteration_starts,
+        "grid_iteration_sample_count": iteration_counts,
+      }
+    )
   sink.stage((), attrs=root_attrs, **root_arrays)
 
   key = ("poe_fused",)
@@ -823,7 +855,8 @@ def sample_multistate_poe_campaign_row(spec: SamplingSpecification) -> dict[str,
   if grid_lineage is not None:
     manifest_row_hash = _grid_manifest_row_hash(spec, grid_lineage)
     iteration_ids, iteration_starts, iteration_counts = _grid_iteration_arrays(
-      grid_lineage, chunk_size=chunk_size,
+      grid_lineage,
+      chunk_size=chunk_size,
     )
     results["metadata"]["lineage"] = {
       **grid_lineage,
