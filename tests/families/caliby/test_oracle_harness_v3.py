@@ -621,3 +621,70 @@ def test_load_dump_rejects_unpinned_or_tampered_npz(tmp_path: Path) -> None:
   npz_path.write_bytes(npz_path.read_bytes() + b"corrupt")
   with pytest.raises(RuntimeError, match="dump sha256"):
     v3.load_dump(tmp_path, "caliby", "float64", {"caliby_1ubq_float64": sha})
+
+
+def test_potts_proposals_preserve_float64_lcp_precision() -> None:
+  """``potts_proposal_dlmc`` and ``potts_proposal_gibbs`` pass ``dtype=u_i.dtype`` to ``complexity_lcp``.
+
+  Regression guard against the ~2.8e-6 f32 downcast drift in float64 mode.
+  """
+  rng = np.random.default_rng(20261203)
+  seq_len, num_k, num_states = 36, 6, 21
+  h = jnp.asarray(rng.normal(0.0, 0.4, size=(1, seq_len, num_states)), dtype=jnp.float64)
+  j_raw = rng.normal(0.0, 0.2, size=(1, seq_len, num_k, num_states, num_states))
+  j_arr = jnp.asarray(j_raw, dtype=jnp.float64)
+  e_idx = jnp.asarray(
+    [[[(i + off) % seq_len for off in range(1, num_k + 1)] for i in range(seq_len)]],
+    dtype=jnp.int32,
+  )
+  mask_i = jnp.ones((1, seq_len), dtype=jnp.float64)
+  mask_ij = jnp.ones((1, seq_len, num_k), dtype=jnp.float64)
+  safe_mask = jnp.ones((1, seq_len, num_states), dtype=jnp.bool_).at[:, :, 20:].set(False)
+  # Low-complexity sequence (only tokens 0..2) so LCP penalty and gradient are strictly active
+  s_cur = jnp.asarray(rng.integers(0, 3, size=(1, seq_len)), dtype=jnp.int32)
+  c_comp = psmp.compute_lcp_chain_ids(jnp.zeros((1, seq_len), dtype=jnp.int32), mask_i)
+
+  u_base, u_i_base = psmp.compute_potts_energy(s_cur, h, j_arr, e_idx, mask_i=mask_i, mask_ij=mask_ij)
+  u_lcp_f64, grad_f64 = psmp.complexity_lcp(
+    s_cur, c_comp, num_states=num_states, dtype=jnp.float64, return_grad=True
+  )
+  assert float(u_lcp_f64[0]) > 1.0, "LCP penalty must be non-trivial to exercise f64 precision"
+
+  for diff_pen in (True, False):
+    u_g, logp_g = psmp.potts_proposal_gibbs(
+      s_cur,
+      h,
+      j_arr,
+      e_idx,
+      mask_i,
+      mask_ij,
+      safe_mask,
+      temperature=0.25,
+      c_complexity=c_comp,
+      differentiable_penalty=diff_pen,
+    )
+    u_d, logp_d = psmp.potts_proposal_dlmc(
+      s_cur,
+      h,
+      j_arr,
+      e_idx,
+      mask_i,
+      mask_ij,
+      safe_mask,
+      temperature=0.25,
+      c_complexity=c_comp,
+      differentiable_penalty=diff_pen,
+    )
+    assert u_g.dtype == jnp.float64
+    assert logp_g.dtype == jnp.float64
+    assert u_d.dtype == jnp.float64
+    assert logp_d.dtype == jnp.float64
+
+    ref_u = u_base + u_lcp_f64
+    assert float(jnp.max(jnp.abs(u_g - ref_u))) <= 1e-12
+    assert float(jnp.max(jnp.abs(u_d - ref_u))) <= 1e-12
+
+    ref_ui_g = u_i_base + (0.5 * grad_f64 if diff_pen else 0.0)
+    ref_logits_g = jnp.where(safe_mask, -ref_ui_g / 0.25, jnp.asarray(-jnp.inf, dtype=jnp.float64))
+    ref_logp_g = jax.nn.log_softmax(ref_logits_g, axis=-1)
+    assert float(jnp.max(jnp.abs(logp_g[:, :, :20] - ref_logp_g[:, :, :20]))) <= 1e-12

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 
@@ -211,6 +212,17 @@ class CalibyOptions:
   packer_step_scale : float
     Score multiplier for the Euler sidechain diffusion step (upstream
     ``inference.yaml:31`` default ``1.5``).
+  pos_constraint_csv : str | Path | None
+    Optional path to an upstream Caliby 5-column positional constraint CSV
+    (``pdb_key``, ``fixed_pos_seq``, ``fixed_pos_scn``, ``fixed_pos_override_seq``,
+    ``pos_restrict_aatype``, ``symmetry_pos``). ``Path`` inputs are coerced to
+    ``str`` for hashability and JSON serialization.
+  potts_only_cond : bool
+    When ``True``, zeroes model-level sequence conditioning (``seq_cond_mask``)
+    in the MPNN trunk while retaining fixed-sequence conditioning inside Potts
+    sampling (upstream ``inference.yaml:25``, ``atom_mpnn_denoiser.py:168-176``).
+    Distilled checkpoints (``caliby_distill``, ``soluble_caliby_distill``) always
+    behave as ``potts_only_cond=True``.
   """
 
   checkpoint_id: str | None = None
@@ -227,6 +239,8 @@ class CalibyOptions:
   rejection_step: bool = False
   packer_num_steps: int = 50
   packer_step_scale: float = 1.5
+  pos_constraint_csv: str | Path | None = None
+  potts_only_cond: bool = False
 
   def __post_init__(self) -> None:
     """Validate Caliby inference options at construction time."""
@@ -257,6 +271,24 @@ class CalibyOptions:
     if self.packer_num_steps < 1:
       msg = f"packer_num_steps must be >= 1, got {self.packer_num_steps}"
       raise ValueError(msg)
+    if self.pos_constraint_csv is not None:
+      if isinstance(self.pos_constraint_csv, Path):
+        coerced = str(self.pos_constraint_csv).strip()
+      elif isinstance(self.pos_constraint_csv, str):
+        coerced = self.pos_constraint_csv.strip()
+      else:
+        msg = (
+          "pos_constraint_csv must be a str, Path, or None, "
+          f"got {type(self.pos_constraint_csv).__name__}"
+        )
+        raise TypeError(msg)
+      if not coerced:
+        msg = "pos_constraint_csv must be a non-empty path or None"
+        raise ValueError(msg)
+      object.__setattr__(self, "pos_constraint_csv", coerced)
+    if not isinstance(self.potts_only_cond, bool):
+      msg = f"potts_only_cond must be a bool, got {type(self.potts_only_cond).__name__}"
+      raise TypeError(msg)
 
 
 @dataclass(frozen=True)

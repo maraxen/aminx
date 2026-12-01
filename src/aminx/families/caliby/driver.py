@@ -40,13 +40,23 @@ import jax.numpy as jnp
 import numpy as np
 from xtrax.tiling import AxisSpec
 
+from aminx.families.caliby.constraints import (
+  CALIBY_DISTILL_CHECKPOINTS,
+  CalibyPosConstraints,
+  ResolvedPosConstraints,
+  fold_symmetry_pos,
+  parse_pos_constraint_csv,
+  resolve_pos_constraints,
+  unfold_symmetry_pos,
+  validate_constraints_for_checkpoint,
+)
 from aminx.families.caliby.convert import (
   CALIBY_PACKER_CHECKPOINTS,
   convert_caliby_packer_state_dict,
   convert_caliby_potts_state_dict,
 )
 from aminx.families.caliby.features import CalibyPositionalEncodings
-from aminx.families.caliby.model import CalibyModel
+from aminx.families.caliby.model import CalibyModel, CalibyPottsOutput
 from aminx.families.caliby.potts import (
   AMINX21_ALPHABET,
   AMINX21_TO_CALIBY21_IDXS,
@@ -222,6 +232,8 @@ class CalibyPrepared(NamedTuple):
     Full resolved AF2 Atom37 heavy-atom presence mask of shape ``(L, 37)``.
   conformers : tuple[CalibyPrepared, ...] | None
     Optional multi-PDB conformer-file ensemble (with conformer 0 as the primary structure).
+  pdb_key : str | None
+    Optional PDB/CIF stem without extension for matching ``pos_constraint_csv`` rows.
   """
 
   atom23_xyz: np.ndarray
@@ -241,6 +253,7 @@ class CalibyPrepared(NamedTuple):
   atom37_xyz: np.ndarray | None = None
   atom37_mask: np.ndarray | None = None
   conformers: tuple[CalibyPrepared, ...] | None = None
+  pdb_key: str | None = None
 
 
 def _options(spec: Any) -> CalibyOptions:  # noqa: ANN401
@@ -425,23 +438,222 @@ def _apply_omit_mask(logits: jax.Array, omit_mask: jax.Array | None) -> jax.Arra
   return jnp.where(omit_mask, jnp.asarray(-jnp.inf, dtype=logits.dtype), logits)
 
 
+def _is_distill_checkpoint_id(ckpt_id: str) -> bool:
+  """Return whether ``ckpt_id`` identifies a distilled Caliby sequence-design checkpoint."""
+  norm = ckpt_id.strip().lower()
+  return norm in CALIBY_DISTILL_CHECKPOINTS or "distill" in norm or "student-seq_des" in norm
+
+
+def _validate_pos_constraint_csv(
+  spec: Any,  # noqa: ANN401
+  *,
+  is_packer: bool | None = None,
+) -> dict[str, CalibyPosConstraints] | None:
+  """Parse and checkpoint-validate ``CalibyOptions.pos_constraint_csv`` when configured.
+
+  Raises
+  ------
+  ValueError
+    If ``pos_constraint_csv`` is set on a packer checkpoint, fails CSV validation, or sets
+    ``fixed_pos_scn`` on a distilled checkpoint (``caliby_distill`` / ``soluble_caliby_distill``).
+  """
+  csv_path = _options(spec).pos_constraint_csv
+  if csv_path is None:
+    return None
+
+  packer = _is_packer_checkpoint(spec) if is_packer is None else is_packer
+  if packer:
+    msg = (
+      "caliby packer does not apply pos_constraint_csv; sidechain packing keeps the "
+      "input sequence fixed. Unset pos_constraint_csv for caliby packer checkpoints."
+    )
+    raise ValueError(msg)
+
+  constraints_map = parse_pos_constraint_csv(csv_path)
+  validate_constraints_for_checkpoint(constraints_map, _checkpoint_id(spec))
+  return constraints_map
+
+
+def _resolved_atom23_mask(item: CalibyPrepared) -> np.ndarray:
+  """Return full resolved Atom23 mask ``(L, 23)`` including Atom14 sidechains in slots ``4..13``."""
+  mask = np.asarray(item.atom23_mask, dtype=np.float32).copy()
+  if item.atom14_mask is not None:
+    n_cols = min(mask.shape[1], item.atom14_mask.shape[1])
+    mask[:, :n_cols] = np.maximum(
+      mask[:, :n_cols],
+      np.asarray(item.atom14_mask[:, :n_cols], dtype=np.float32),
+    )
+  return mask
+
+
+def _apply_scn_cond_mask(item: CalibyPrepared, scn_cond_mask: np.ndarray) -> np.ndarray:
+  """Build MPNN ``atom23_mask`` revealing sidechain atoms only where ``scn_cond_mask`` is True."""
+  resolved_mask = _resolved_atom23_mask(item)
+  bb_only = np.zeros_like(resolved_mask)
+  bb_only[:, :4] = resolved_mask[:, :4]
+  return np.where(scn_cond_mask[:, None], resolved_mask, bb_only).astype(np.float32)
+
+
+def _resolve_item_constraints(
+  item: CalibyPrepared,
+  constraints_map: Mapping[str, CalibyPosConstraints] | None,
+  ckpt_id: str,
+) -> ResolvedPosConstraints | None:
+  """Resolve the matching ``pos_constraint_csv`` row onto ``item`` and validate for ``ckpt_id``."""
+  if constraints_map is None:
+    return None
+  if item.pdb_key is None:
+    msg = (
+      "pos_constraint_csv requires PDB file inputs or CalibyPrepared.pdb_key "
+      "to match rows by pdb_key."
+    )
+    raise ValueError(msg)
+  row = constraints_map.get(item.pdb_key)
+  if row is None or row.is_empty:
+    return None
+
+  chain_ids = (
+    item.chain_ids
+    if item.chain_ids is not None
+    else tuple(chr(ord("A") + int(c)) for c in item.asym_id)
+  )
+  res_ids = (
+    item.pdb_res_id
+    if item.pdb_res_id is not None
+    else (np.asarray(item.residue_idx, dtype=np.int32) + 1)
+  )
+  resolved = resolve_pos_constraints(
+    row,
+    chain_ids=chain_ids,
+    residue_idx=res_ids,
+    aatype=item.aatype_aminx,
+    token_mask=item.token_mask,
+    atom23_mask=_resolved_atom23_mask(item),
+    alphabet=AMINX21_ALPHABET,
+  )
+  validate_constraints_for_checkpoint(resolved, ckpt_id)
+  return resolved
+
+
+def _apply_constraints_to_prepared(
+  item: CalibyPrepared,
+  resolved: ResolvedPosConstraints | None,
+) -> CalibyPrepared:
+  """Apply resolved ``fixed_pos_scn`` and ``fixed_pos_override_seq`` onto ``CalibyPrepared``."""
+  if resolved is None:
+    return item
+
+  aa_aminx = np.asarray(resolved.aatype, dtype=np.int32)
+  aa_caliby = _AMINX_TO_CALIBY_NP[aa_aminx]
+  scn_cond_np = np.asarray(resolved.scn_cond_mask, dtype=bool)
+  override_np = np.asarray(resolved.override_mask, dtype=bool)
+  atom23_mask = (
+    np.asarray(resolved.atom_cond_mask, dtype=np.float32)
+    if resolved.atom_cond_mask is not None
+    else _apply_scn_cond_mask(item, scn_cond_np)
+  )
+
+  updated_conformers: tuple[CalibyPrepared, ...] | None = None
+  if item.conformers is not None:
+    conf_list: list[CalibyPrepared] = []
+    for conf in item.conformers:
+      conf_mask = _apply_scn_cond_mask(conf, scn_cond_np)
+      conf_aa_aminx = np.where(override_np, aa_aminx, conf.aatype_aminx).astype(np.int32)
+      conf_aa_caliby = _AMINX_TO_CALIBY_NP[conf_aa_aminx]
+      conf_list.append(
+        conf._replace(
+          atom23_mask=conf_mask,
+          aatype_aminx=conf_aa_aminx,
+          aatype_caliby=conf_aa_caliby,
+        ),
+      )
+    updated_conformers = tuple(conf_list)
+
+  return item._replace(
+    atom23_mask=atom23_mask,
+    aatype_aminx=aa_aminx,
+    aatype_caliby=aa_caliby,
+    conformers=updated_conformers,
+  )
+
+
+def _combine_omit_and_restrict_masks(
+  spec_omit: jax.Array | None,
+  resolved: ResolvedPosConstraints | None,
+) -> jax.Array | None:
+  """Union ``omit_aa`` / ``omit_aa_per_position`` with ``pos_restrict_aatype`` into one omit mask."""
+  if resolved is None:
+    return spec_omit
+
+  res_omit_np = np.asarray(resolved.omit_mask, dtype=bool)
+  has_res_omit = bool(np.any(res_omit_np))
+  if spec_omit is None and not has_res_omit:
+    return None
+
+  combined_np = res_omit_np.copy()
+  if spec_omit is not None:
+    combined_np |= np.asarray(spec_omit, dtype=bool)
+
+  for group in resolved.symmetry_groups:
+    grp_idx = list(group)
+    combined_np[grp_idx] = np.any(combined_np[grp_idx], axis=0)
+
+  free_mask = np.asarray(resolved.mask_sample, dtype=bool)
+  all_banned = free_mask & np.all(combined_np[:, :_STANDARD_AA_COUNT], axis=-1)
+  if np.any(all_banned):
+    bad_positions = np.flatnonzero(all_banned).tolist()
+    msg = (
+      f"omit_aa and pos_restrict_aatype ban all 20 standard amino acids at position(s) "
+      f"{bad_positions}; at least one amino acid must remain allowed"
+    )
+    raise ValueError(msg)
+
+  if not np.any(combined_np):
+    return None
+  return jnp.asarray(combined_np, dtype=jnp.bool_)
+
+
+def _mpnn_seq_cond_mask(
+  resolved: ResolvedPosConstraints | None,
+  options: CalibyOptions,
+  ckpt_id: str,
+) -> jax.Array | None:
+  """Return model-level MPNN ``seq_cond_mask`` honoring ``potts_only_cond`` and distill rules.
+
+  Matches upstream ``atom_mpnn_denoiser.py:168-176``: when ``potts_only_cond=True`` or the
+  checkpoint is distilled (``caliby_distill`` / ``soluble_caliby_distill`` / ``student-seq_des``),
+  model-level sequence conditioning is zeroed out (returning ``None``) while Potts-level fixed
+  sequence constraints remain active.
+  """
+  if resolved is None:
+    return None
+  if bool(options.potts_only_cond) or _is_distill_checkpoint_id(ckpt_id):
+    return None
+  if not bool(np.any(np.asarray(resolved.seq_cond_mask))):
+    return None
+  return resolved.seq_cond_mask
+
+
 def _reject_unsupported_constraints(spec: Any) -> None:  # noqa: ANN401
   """Raise ``ValueError`` if ``spec`` sets a constraint field the Caliby driver would drop.
 
   Raises
   ------
   ValueError
-    If any field in ``_UNSUPPORTED_CONSTRAINT_FIELDS`` is set to a non-empty value, or if
-    ``omit_aa`` / ``omit_aa_per_position`` are invalid or set on a packer checkpoint.
+    If any field in ``_UNSUPPORTED_CONSTRAINT_FIELDS`` is set to a non-empty value, if
+    ``omit_aa`` / ``omit_aa_per_position`` are invalid or set on a packer checkpoint, or if
+    ``CalibyOptions.pos_constraint_csv`` is invalid for the selected checkpoint.
   """
   present = [name for name in _UNSUPPORTED_CONSTRAINT_FIELDS if _is_set(getattr(spec, name, None))]
   if present:
     msg = (
       f"caliby does not apply {', '.join(present)}; the run would ignore them and return "
-      "unconstrained sequences. Unset these fields for caliby."
+      "unconstrained sequences. Unset these fields for caliby (use "
+      "CalibyOptions.pos_constraint_csv for Caliby positional constraints)."
     )
     raise ValueError(msg)
   _validate_omit_aa(spec)
+  _validate_pos_constraint_csv(spec)
 
 
 def _inputs(spec: Any) -> list[Any]:  # noqa: ANN401
@@ -678,6 +890,7 @@ def _prepare_single_structure(item: Any, spec: Any) -> CalibyPrepared:  # noqa: 
     atom14_mask=atom14_mask,
     atom37_xyz=atom37_xyz,
     atom37_mask=atom37_mask,
+    pdb_key=Path(item).stem,
   )
 
 
@@ -890,12 +1103,62 @@ def _build_conformer_stacks(
   )
 
 
+def _mpnn_aatype_for(
+  model: CalibyModel,
+  aatype_caliby: np.ndarray | jax.Array,
+  seq_cond_mask: jax.Array | None,
+) -> jax.Array | None:
+  """Build MPNN ``aatype`` tokens masking unfixed sites to AF3 gap token ``31`` (``<G>``)."""
+  if seq_cond_mask is None:
+    return None
+  gap_tok = (model.mpnn.W_s.num_embeddings - 1) if model.mpnn.W_s is not None else 31
+  aa_cal = jnp.asarray(aatype_caliby, dtype=jnp.int32)
+  return jnp.where(seq_cond_mask.astype(jnp.bool_), aa_cal, jnp.asarray(gap_tok, dtype=jnp.int32))
+
+
+def _run_potts_model(
+  model: CalibyModel,
+  xyz: jax.Array,
+  mask23: jax.Array,
+  tok_mask: jax.Array,
+  res_idx: jax.Array,
+  tok_idx: jax.Array,
+  asym_id: jax.Array,
+  ent_id: jax.Array,
+  sym_id: jax.Array,
+  mpnn_aatype: jax.Array | None = None,
+) -> CalibyPottsOutput:
+  """Evaluate ``CalibyModel``, forwarding ``mpnn_aatype`` to ``model.mpnn`` when active."""
+  if mpnn_aatype is None:
+    return model(xyz, mask23, tok_mask, res_idx, tok_idx, asym_id, ent_id, sym_id)
+  h_v, h_e, e_idx, mask_attend = model.mpnn(
+    atom23_xyz=xyz,
+    atom23_mask=mask23,
+    token_mask=tok_mask,
+    residue_idx=res_idx,
+    token_idx=tok_idx,
+    asym_id=asym_id,
+    entity_id=ent_id,
+    sym_id=sym_id,
+    aatype=mpnn_aatype,
+  )
+  h_32, j_32 = model.potts_decoder(
+    h_v=h_v,
+    h_e=h_e,
+    e_idx=e_idx,
+    mask_i=tok_mask.astype(h_v.dtype),
+    mask_ij=mask_attend,
+  )
+  return CalibyPottsOutput(h_32=h_32, j_32=j_32, h_v=h_v, h_e=h_e, e_idx=e_idx)
+
+
 def _potts_21_with_graph(
   model: CalibyModel,
   prep: CalibyPrepared,
   options: CalibyOptions,
   *,
   key: jax.Array,
+  mpnn_seq_cond_mask: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array | None, jax.Array, jax.Array]:
   """Compute 21-state Aminx-order Potts parameters plus ``(edge_idx, mask_i, mask_ij)``.
 
@@ -916,8 +1179,20 @@ def _potts_21_with_graph(
     asym_id = jnp.asarray(prep.asym_id, dtype=jnp.int32)
     ent_id = jnp.asarray(prep.entity_id, dtype=jnp.int32)
     sym_id = jnp.asarray(prep.sym_id, dtype=jnp.int32)
+    mpnn_aa = _mpnn_aatype_for(model, prep.aatype_caliby, mpnn_seq_cond_mask)
 
-    out = model(xyz, mask23, tok_mask, res_idx, tok_idx, asym_id, ent_id, sym_id)
+    out = _run_potts_model(
+      model,
+      xyz,
+      mask23,
+      tok_mask,
+      res_idx,
+      tok_idx,
+      asym_id,
+      ent_id,
+      sym_id,
+      mpnn_aa,
+    )
     h_21, j_21 = slice_potts_params(out.h_32, out.j_32, to_aminx_alphabet=True)
     num_l = int(tok_mask.shape[0])
     k_eff = min(model.potts_decoder.k_neighbors_potts, out.e_idx.shape[1])
@@ -941,24 +1216,65 @@ def _potts_21_with_graph(
   tok_mask_stack = stacks[2]
   k_potts = model.potts_decoder.k_neighbors_potts
 
-  def _eval_conformer(
-    conf_in: tuple[
-      jax.Array,
-      jax.Array,
-      jax.Array,
-      jax.Array,
-      jax.Array,
-      jax.Array,
-      jax.Array,
-      jax.Array,
-    ],
-  ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    c_xyz, c_m23, c_tok, c_res, c_tidx, c_asym, c_ent, c_sym = conf_in
-    out_c = model(c_xyz, c_m23, c_tok, c_res, c_tidx, c_asym, c_ent, c_sym)
-    valid_edge_c = _dense_reciprocal_edge_mask(out_c.e_idx, c_tok, k_potts)
-    return out_c.h_32, out_c.j_32, valid_edge_c
+  if mpnn_seq_cond_mask is None:
 
-  h_stack, j_stack, valid_edge_stack = jax.lax.map(_eval_conformer, stacks)
+    def _eval_conformer(
+      conf_in: tuple[
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+      ],
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+      c_xyz, c_m23, c_tok, c_res, c_tidx, c_asym, c_ent, c_sym = conf_in
+      out_c = model(c_xyz, c_m23, c_tok, c_res, c_tidx, c_asym, c_ent, c_sym)
+      valid_edge_c = _dense_reciprocal_edge_mask(out_c.e_idx, c_tok, k_potts)
+      return out_c.h_32, out_c.j_32, valid_edge_c
+
+    h_stack, j_stack, valid_edge_stack = jax.lax.map(_eval_conformer, stacks)
+  else:
+    aa_list = [
+      cast("jax.Array", _mpnn_aatype_for(model, c.aatype_caliby, mpnn_seq_cond_mask))
+      for c in aligned_confs
+    ]
+    aa_stack = jnp.stack(aa_list)
+    if use_gaussian:
+      aa_stack = jnp.repeat(aa_stack, options.ensemble_conformers, axis=0)
+
+    def _eval_conformer_with_seq(
+      conf_in: tuple[
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+      ],
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+      c_xyz, c_m23, c_tok, c_res, c_tidx, c_asym, c_ent, c_sym, c_aa = conf_in
+      out_c = _run_potts_model(
+        model,
+        c_xyz,
+        c_m23,
+        c_tok,
+        c_res,
+        c_tidx,
+        c_asym,
+        c_ent,
+        c_sym,
+        c_aa,
+      )
+      valid_edge_c = _dense_reciprocal_edge_mask(out_c.e_idx, c_tok, k_potts)
+      return out_c.h_32, out_c.j_32, valid_edge_c
+
+    h_stack, j_stack, valid_edge_stack = jax.lax.map(_eval_conformer_with_seq, (*stacks, aa_stack))
 
   h_32, j_32, mask_i_agg, mask_ij_agg = aggregate_ensemble_potts_params(
     h_stack,
@@ -1009,6 +1325,7 @@ class _CalibyStages:
     self._spec = spec
     self._purpose = purpose
     self._options = _options(spec)
+    self._ckpt_id = _checkpoint_id(spec)
     is_packer: bool | None = (
       True
       if isinstance(model, CalibySidechainMLP)
@@ -1017,6 +1334,17 @@ class _CalibyStages:
       else None
     )
     _validate_omit_aa(spec, is_packer=is_packer)
+    self._constraints_map = _validate_pos_constraint_csv(spec, is_packer=is_packer)
+
+  def _prepare_constrained_item(
+    self,
+    item: CalibyPrepared,
+  ) -> tuple[CalibyPrepared, ResolvedPosConstraints | None, jax.Array | None]:
+    """Resolve and apply per-structure ``pos_constraint_csv`` masks and MPNN seq conditioning."""
+    resolved = _resolve_item_constraints(item, self._constraints_map, self._ckpt_id)
+    eff_item = _apply_constraints_to_prepared(item, resolved)
+    mpnn_seq_cond = _mpnn_seq_cond_mask(resolved, self._options, self._ckpt_id)
+    return eff_item, resolved, mpnn_seq_cond
 
   def _run_packer(
     self,
@@ -1063,7 +1391,9 @@ class _CalibyStages:
 
     Vectorizes ``num_samples`` natively over the explicit ``(B, L)`` batch axis inside
     :func:`aminx.families.caliby.potts_sampler.sample_potts` with exact ``-inf`` masking
-    for ``"X"`` and ``omit_aa`` / ``omit_aa_per_position``, and derives collision-free
+    for ``"X"``, ``omit_aa`` / ``omit_aa_per_position``, and ``pos_constraint_csv``
+    (``fixed_pos_seq``, ``fixed_pos_scn``, ``fixed_pos_override_seq``, ``pos_restrict_aatype``,
+    ``symmetry_pos``), honoring ``potts_only_cond`` and deriving collision-free
     per-``(seed, struct_idx, temp_idx)`` PRNG keys via chained ``jax.random.fold_in``.
     """
     num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
@@ -1073,16 +1403,41 @@ class _CalibyStages:
 
     for idx, item in enumerate(prepared):
       num_l = int(item.atom23_xyz.shape[0])
-      omit_mask = _build_omit_mask(self._spec, num_l)
+      eff_item, resolved, mpnn_seq_cond = self._prepare_constrained_item(item)
+      spec_omit = _build_omit_mask(self._spec, num_l)
+      omit_mask = _combine_omit_and_restrict_masks(spec_omit, resolved)
       ens_key = _derive_struct_key(dropout_key, seed, idx)
       h_21, j_21, edge_idx, mask_i, mask_ij = _potts_21_with_graph(
         potts_model,
-        item,
+        eff_item,
         self._options,
         key=ens_key,
+        mpnn_seq_cond_mask=mpnn_seq_cond,
       )
-      asym_id = jnp.asarray(item.asym_id, dtype=jnp.int32)
+      asym_id = jnp.asarray(eff_item.asym_id, dtype=jnp.int32)
       j_sampler = j_21 if edge_idx is None else dense_to_sparse_potts_couplings(j_21, edge_idx)
+
+      if resolved is not None and resolved.has_symmetry:
+        folded = fold_symmetry_pos(
+          h_21,
+          j_sampler,
+          edge_idx,
+          mask_i,
+          mask_ij,
+          resolved.symmetry_groups,
+        )
+        h_use, j_use, e_use, mi_use, mij_use = (
+          folded.h,
+          folded.J,
+          folded.edge_idx,
+          folded.mask_i,
+          folded.mask_ij,
+        )
+      else:
+        h_use, j_use, e_use, mi_use, mij_use = h_21, j_sampler, edge_idx, mask_i, mask_ij
+
+      s_in = resolved.aatype if resolved is not None else None
+      mask_sample_in = resolved.mask_sample if resolved is not None else None
 
       temp_seqs: list[jax.Array] = []
       temp_energies: list[jax.Array] = []
@@ -1090,11 +1445,13 @@ class _CalibyStages:
         t_eff = max(float(temp), 1e-4)
         sample_key = _derive_sample_key(dropout_key, seed, idx, t_idx)
         sampled_seqs, sampled_energies = sample_potts(
-          h_21,
-          j_sampler,
-          edge_idx=edge_idx,
-          mask_i=mask_i,
-          mask_ij=mask_ij,
+          h_use,
+          j_use,
+          edge_idx=e_use,
+          mask_i=mi_use,
+          mask_ij=mij_use,
+          S=s_in,
+          mask_sample=mask_sample_in,
           num_samples=num_samples,
           num_sweeps=self._options.potts_sweeps,
           temperature=t_eff,
@@ -1109,6 +1466,8 @@ class _CalibyStages:
           ban_unknown=True,
           key=sample_key,
         )
+        if resolved is not None and resolved.has_symmetry:
+          sampled_seqs = unfold_symmetry_pos(sampled_seqs, resolved.symmetry_groups)
         temp_seqs.append(sampled_seqs.astype(jnp.int32))
         temp_energies.append(sampled_energies.astype(jnp.float32))
       seq_batches.append(jnp.stack(temp_seqs, axis=1))
@@ -1164,14 +1523,16 @@ class _CalibyStages:
       cand_ids: list[jax.Array] = []
       for idx, item in enumerate(prepared):
         _ = _build_omit_mask(self._spec, int(item.atom23_xyz.shape[0]))
+        eff_item, _, mpnn_seq_cond = self._prepare_constrained_item(item)
         ens_key = _derive_struct_key(dropout_key, seed, idx)
         h_21, j_21, _, mask_i, _ = _potts_21_with_graph(
           potts_model,
-          item,
+          eff_item,
           self._options,
           key=ens_key,
+          mpnn_seq_cond_mask=mpnn_seq_cond,
         )
-        cands = jnp.asarray(item.candidate_sequences_aminx, dtype=jnp.int32)
+        cands = jnp.asarray(eff_item.candidate_sequences_aminx, dtype=jnp.int32)
         energies = compute_caliby_potts_energy(h_21, j_21, cands, mask_i)
         energy_rows.append(energies.astype(jnp.float32))
         cand_ids.append(jnp.arange(cands.shape[0], dtype=jnp.int32))
@@ -1185,16 +1546,19 @@ class _CalibyStages:
       nll_rows: list[jax.Array] = []
       for idx, item in enumerate(prepared):
         num_l = int(item.atom23_xyz.shape[0])
-        omit_mask = _build_omit_mask(self._spec, num_l)
+        eff_item, resolved, mpnn_seq_cond = self._prepare_constrained_item(item)
+        spec_omit = _build_omit_mask(self._spec, num_l)
+        omit_mask = _combine_omit_and_restrict_masks(spec_omit, resolved)
         ens_key = _derive_struct_key(dropout_key, seed, idx)
         h_21, j_21, _, _, _ = _potts_21_with_graph(
           potts_model,
-          item,
+          eff_item,
           self._options,
           key=ens_key,
+          mpnn_seq_cond_mask=mpnn_seq_cond,
         )
         wt_oh = jax.nn.one_hot(
-          jnp.asarray(item.aatype_aminx, dtype=jnp.int32),
+          jnp.asarray(eff_item.aatype_aminx, dtype=jnp.int32),
           21,
           dtype=jnp.float32,
         )
@@ -1206,7 +1570,7 @@ class _CalibyStages:
         log_probs = jax.nn.log_softmax(pseudo_logits, axis=-1)
         picked = jnp.take_along_axis(
           log_probs,
-          jnp.asarray(item.aatype_aminx, dtype=jnp.int32)[:, None],
+          jnp.asarray(eff_item.aatype_aminx, dtype=jnp.int32)[:, None],
           axis=-1,
         )[:, 0]
         logit_rows.append(pseudo_logits)
