@@ -34,8 +34,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from aminx.scoring.score import _nll_from_logits
-from aminx.utils.autoregression import full_context_ar_mask, generate_ar_mask
+from aminx.scoring.score import (
+  SCORE_BATCH_COMPOSITION_ATOL,
+  _nll_from_logits,
+  decoded_last_ar_mask,
+  make_score_fn,
+  make_score_split_fns,
+)
+from aminx.utils.autoregression import (
+  ar_mask_from_decoding_order,
+  full_context_ar_mask,
+  generate_ar_mask,
+)
 
 VOCAB = 21
 X_TOKEN = 20
@@ -325,3 +335,288 @@ def test_multi_state_logits_keep_one_hot_input_intact() -> None:
   value = _nll_from_logits(logits, one_hot, mask)
   assert np.isfinite(np.asarray(value)).all()
   assert float(np.asarray(value).ravel()[0]) == pytest.approx(float(np.log(VOCAB)), abs=1e-5)
+
+
+# --------------------------------------------------------------------------------------
+# DEBT #3266 -- full_context_ar_mask (1 - I) vs decoded-last conditional_probs
+# --------------------------------------------------------------------------------------
+
+
+def _small_scoring_inputs(length: int = 12) -> tuple[object, dict[str, jax.Array], jax.Array]:
+  from tests.helpers.aminx_small import make_ar_model, structure  # noqa: PLC0415
+
+  model = make_ar_model()
+  geom = structure(length, seed=7)
+  seq = jnp.asarray(np.arange(length) % 20, dtype=jnp.int32)
+  return model, geom, seq
+
+
+def test_default_ar_mask_none_equals_full_context_and_row_i_depends_on_self_via_multilayer_mp() -> None:
+  """``ar_mask=None`` uses ``full_context_ar_mask(L)`` (``1 - I``), which is cyclic (#3266).
+
+  Because ``ar_mask[j, i] == 1`` for every neighbour ``j != i``, layer 0 writes ``s_i`` into
+  neighbour hidden states ``h_j`` and later decoder layers pass ``h_j`` back to ``i``. Row
+  ``i`` therefore STILL depends on ``s_i``: ``ar_mask=None`` is NOT strictly self-independent
+  ``p(s_i | s_{-i}, X)`` (upstream ``ProteinMPNN.conditional_probs``).
+  """
+  length = 12
+  pos = 5
+  model, geom, seq = _small_scoring_inputs(length)
+  mut = seq.at[pos].set((seq[pos] + 7) % 20)
+  key = jax.random.PRNGKey(0)
+
+  score_fn = make_score_fn(model)  # type: ignore[arg-type]
+  nll_default, logits_default, _ = score_fn(
+    key, seq, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  nll_explicit, logits_explicit, _ = score_fn(
+    key,
+    seq,
+    geom["coords"],
+    geom["mask"],
+    geom["residue_index"],
+    geom["chain_index"],
+    ar_mask=full_context_ar_mask(length),
+  )
+  # Backward-compatible contract: ar_mask=None still means full_context_ar_mask(L).
+  np.testing.assert_array_equal(np.asarray(nll_default), np.asarray(nll_explicit))
+  np.testing.assert_array_equal(np.asarray(logits_default), np.asarray(logits_explicit))
+
+  # Mutating ONLY position `pos` moves row `pos` under ar_mask=None (multi-hop i -> j -> i).
+  _, logits_mut, _ = score_fn(
+    key, mut, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  self_delta = float(np.max(np.abs(np.asarray(logits_mut[pos]) - np.asarray(logits_default[pos]))))
+  assert self_delta > 1e-4, (
+    f"Expected row {pos} under cyclic 1 - I mask to depend on s_{pos} via multi-layer "
+    f"message passing, got max |delta logit| = {self_delta:.3e}"
+  )
+
+
+def test_decoded_last_ar_mask_is_strictly_self_independent_and_differs_from_default() -> None:
+  """``decoded_last_ar_mask(L, i)`` gives true ``p(s_i | s_{-i}, X)`` and differs from ``ar_mask=None``."""
+  length = 12
+  pos, other = 5, 4
+  model, geom, seq = _small_scoring_inputs(length)
+  mut_self = seq.at[pos].set((seq[pos] + 7) % 20)
+  mut_other = seq.at[other].set((seq[other] + 7) % 20)
+  key = jax.random.PRNGKey(0)
+
+  mask_last = decoded_last_ar_mask(length, pos)
+  mask_np = np.asarray(mask_last)
+  assert mask_np.shape == (length, length)
+  assert mask_np.dtype == np.int8
+  assert np.all(np.diag(mask_np) == 0), "zero diagonal"
+  assert np.all(mask_np[:, pos] == 0), "no position may see the probed position"
+  expected_row = np.ones(length, dtype=np.int8)
+  expected_row[pos] = 0
+  np.testing.assert_array_equal(mask_np[pos], expected_row)
+  assert not np.any(mask_np & mask_np.T), "decoded-last mask must be strictly acyclic (a DAG)"
+
+  split = make_score_split_fns(model)  # type: ignore[arg-type]
+  enc = split.encode_structure(
+    geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+
+  def _logits(tokens: jax.Array, ar_mask: jax.Array | None) -> np.ndarray:
+    _, logits, _ = split.score_candidate(
+      key,
+      jax.nn.one_hot(tokens, VOCAB),
+      enc,
+      geom["coords"],
+      geom["mask"],
+      geom["residue_index"],
+      geom["chain_index"],
+      ar_mask=ar_mask,
+    )
+    return np.asarray(logits)
+
+  row_default = _logits(seq, None)[pos]
+  row_last = _logits(seq, mask_last)[pos]
+  row_last_mut_self = _logits(mut_self, mask_last)[pos]
+  row_last_mut_other = _logits(mut_other, mask_last)[pos]
+
+  # Strictly independent of s_pos across every decoder layer.
+  np.testing.assert_array_equal(row_last_mut_self, row_last)
+  # Genuinely conditioned on the rest of the sequence s_{-pos}.
+  assert float(np.max(np.abs(row_last_mut_other - row_last))) > 1e-3
+  # Distinct estimand from ar_mask=None (full_context_ar_mask).
+  assert float(np.max(np.abs(row_last - row_default))) > 1e-3
+
+
+def test_decoded_last_ar_mask_validation_and_spec_compatibility() -> None:
+  """``decoded_last_ar_mask`` validates inputs, honours ``context_order``, and passes ``ScoringSpecification``."""
+  from aminx.run.specs import ScoringSpecification  # noqa: PLC0415
+
+  # Single-residue edge case.
+  m1 = np.asarray(decoded_last_ar_mask(1, 0))
+  assert m1.shape == (1, 1)
+  assert int(m1[0, 0]) == 0
+
+  # Custom context order reverses the causal prefix while keeping position 2 last.
+  custom = np.asarray(decoded_last_ar_mask(5, 2, context_order=np.array([4, 3, 1, 0])))
+  assert np.all(custom[:, 2] == 0)
+  assert int(custom[2].sum()) == 4
+  assert custom[0, 4] == 1 and custom[4, 0] == 0
+
+  # Passes ScoringSpecification validation for both single ar_mask and stacked ar_masks.
+  single_spec = ScoringSpecification(
+    inputs=["dummy.pdb"],
+    sequences_to_score=["ACDEF"],
+    ar_mask=np.asarray(decoded_last_ar_mask(5, 2)),
+  )
+  assert single_spec.ar_mask.shape == (5, 5)
+  stacked = np.stack([np.asarray(decoded_last_ar_mask(5, p)) for p in (0, 2, 4)], axis=0)
+  stacked_spec = ScoringSpecification(
+    inputs=["dummy.pdb"],
+    sequences_to_score=["ACDEF"],
+    ar_masks=stacked,
+  )
+  assert stacked_spec.ar_masks.shape == (3, 5, 5)
+
+  with pytest.raises(ValueError, match="seq_len"):
+    decoded_last_ar_mask(0, 0)
+  with pytest.raises(ValueError, match="position"):
+    decoded_last_ar_mask(4, -1)
+  with pytest.raises(ValueError, match="position"):
+    decoded_last_ar_mask(4, 4)
+  with pytest.raises(ValueError, match="context_order"):
+    decoded_last_ar_mask(4, 1, context_order=np.array([0, 1, 2]))  # includes probed position
+  with pytest.raises(ValueError, match="context_order"):
+    decoded_last_ar_mask(4, 1, context_order=np.array([0, 2]))  # wrong length
+  with pytest.raises(ValueError, match="context_order"):
+    decoded_last_ar_mask(4, 1, context_order=np.array([0, 2, 2]))  # duplicate
+
+
+# --------------------------------------------------------------------------------------
+# DEBT #3625 -- split-path scoring never fabricates/returns an unused decoding_order
+# --------------------------------------------------------------------------------------
+
+
+def test_split_path_scoring_returns_none_decoding_order_and_never_draws_one() -> None:
+  """Split-path ``score_candidate`` and ``score_pairs`` return ``None`` in the order slot (#3625).
+
+  Neither ``ar_mask=None`` (``full_context_ar_mask``) nor a caller-supplied ``ar_mask`` /
+  ``ar_masks`` uses a decoding order, so the split kernels must neither invoke
+  ``decoding_order_fn`` nor fabricate an unused permutation.
+  """
+  length = 12
+  model, geom, seq = _small_scoring_inputs(length)
+  seq_oh = jax.nn.one_hot(seq, VOCAB)
+  key = jax.random.PRNGKey(11)
+
+  def _must_not_be_called(*_args: object, **_kwargs: object) -> tuple[jax.Array, jax.Array]:
+    msg = "split-path scoring must not call decoding_order_fn"
+    raise AssertionError(msg)
+
+  split = make_score_split_fns(model, decoding_order_fn=_must_not_be_called)  # type: ignore[arg-type]
+  enc = split.encode_structure(
+    geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+
+  # (1) score_candidate with ar_mask=None matches make_score_fn (nll, logits) and returns None order.
+  ref_nll, ref_logits, _ = make_score_fn(model)(  # type: ignore[arg-type]
+    key, seq_oh, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  nll_default, logits_default, order_default = split.score_candidate(
+    key, seq_oh, enc, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  assert order_default is None
+  np.testing.assert_allclose(
+    np.asarray(nll_default), np.asarray(ref_nll), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+  np.testing.assert_allclose(
+    np.asarray(logits_default), np.asarray(ref_logits), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+
+  # (2) score_candidate with explicit caller-supplied ar_mask also returns None order.
+  custom_mask = decoded_last_ar_mask(length, 3)
+  nll_custom, logits_custom, order_custom = split.score_candidate(
+    key,
+    seq_oh,
+    enc,
+    geom["coords"],
+    geom["mask"],
+    geom["residue_index"],
+    geom["chain_index"],
+    ar_mask=custom_mask,
+  )
+  assert order_custom is None
+  assert np.isfinite(np.asarray(nll_custom))
+  assert logits_custom.shape == (length, VOCAB)
+
+  # (3) score_pairs returns None order for both vmapped (chunk_size=None) and chunked (chunk_size=2).
+  seqs = jnp.stack([seq, (seq + 3) % 20], axis=0)
+  masks = jnp.stack([decoded_last_ar_mask(length, p) for p in (0, 3, 7)], axis=0)
+  keys = jax.random.split(key, seqs.shape[0])
+
+  nll_vmap, logits_vmap, order_vmap = split.score_pairs(
+    keys, seqs, masks, enc, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+    chunk_size=None,
+  )
+  nll_chunk, logits_chunk, order_chunk = split.score_pairs(
+    keys, seqs, masks, enc, geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+    chunk_size=2,
+  )
+  assert order_vmap is None
+  assert order_chunk is None
+  assert nll_vmap.shape == (6,)
+  assert logits_vmap.shape == (6, length, VOCAB)
+  np.testing.assert_allclose(
+    np.asarray(nll_chunk), np.asarray(nll_vmap), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+  np.testing.assert_allclose(
+    np.asarray(logits_chunk), np.asarray(logits_vmap), rtol=0, atol=SCORE_BATCH_COMPOSITION_ATOL,
+  )
+
+
+def test_order_driven_multi_order_scoring_returns_actual_orders_used() -> None:
+  """Contrast with #3625: order-driven ``score_multi_order_average`` returns the real orders used."""
+  from aminx.scoring.multi_order import score_multi_order_average  # noqa: PLC0415
+
+  length = 12
+  num_orders = 3
+  model, geom, seq = _small_scoring_inputs(length)
+  key = jax.random.PRNGKey(19)
+
+  result = score_multi_order_average(
+    model,  # type: ignore[arg-type]
+    key,
+    seq,
+    geom["coords"],
+    geom["mask"],
+    geom["residue_index"],
+    geom["chain_index"],
+    num_orders=num_orders,
+  )
+  orders = np.asarray(result.decoding_orders)
+  assert orders.shape == (num_orders, length)
+  for order in orders:
+    assert sorted(int(v) for v in order.tolist()) == list(range(length))
+
+  # Re-scoring under each reported order reproduces sample_nlls[m], proving the returned order
+  # actually governed scoring (not a fabricated draw).
+  split = make_score_split_fns(model)  # type: ignore[arg-type]
+  enc = split.encode_structure(
+    geom["coords"], geom["mask"], geom["residue_index"], geom["chain_index"],
+  )
+  seq_oh = jax.nn.one_hot(seq, VOCAB)
+  recomputed = []
+  for m in range(num_orders):
+    ar_mask = ar_mask_from_decoding_order(result.decoding_orders[m])
+    nll_m, _, split_order = split.score_candidate(
+      key,
+      seq_oh,
+      enc,
+      geom["coords"],
+      geom["mask"],
+      geom["residue_index"],
+      geom["chain_index"],
+      ar_mask=ar_mask,
+    )
+    assert split_order is None
+    recomputed.append(float(nll_m))
+    assert recomputed[-1] == pytest.approx(float(result.sample_nlls[m]), abs=1e-5)
+
+  # Negative control: different orders actually yield distinct NLLs, so the agreement is non-vacuous.
+  assert max(recomputed) - min(recomputed) > 1e-4

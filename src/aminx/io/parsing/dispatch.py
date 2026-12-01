@@ -11,6 +11,8 @@ What these entry points actually support:
 Legacy biotite/mdtraj-based parsers have been removed; do not add mdtraj back.
 """
 
+import contextlib
+import dataclasses
 import warnings
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -18,6 +20,8 @@ from typing import Any
 
 from proxide import OutputSpec
 from proxide.core.containers import Protein
+
+from aminx.io.charmm import normalized_charmm_path
 
 # How proxide types a modified residue that is chemically a standard one (MSE, selenomethionine).
 # proxide >= 0.2.0 defaults to ``"parent_residue"`` (MSE -> MET). The reference LigandMPNN parser
@@ -78,16 +82,12 @@ def parse_structure(
   # Prefer legacy rust module when present, then proxide's current backend path,
   # then older top-level parsing export.
   _parse_structure = None
-  try:
+  with contextlib.suppress(ModuleNotFoundError, ImportError):
     from proxide.io.parsing.rust import parse_structure as _parse_structure  # noqa: PLC0415
-  except (ModuleNotFoundError, ImportError):
-    pass
 
   if _parse_structure is None:
-    try:
+    with contextlib.suppress(ModuleNotFoundError, ImportError):
       from proxide.io.parsing.backend import parse_structure as _parse_structure  # noqa: PLC0415
-    except (ModuleNotFoundError, ImportError):
-      pass
 
   if _parse_structure is None:
     try:
@@ -100,7 +100,11 @@ def parse_structure(
       )
       raise ModuleNotFoundError(msg) from exc
 
-  return _parse_structure(file_path, spec=spec)
+  with normalized_charmm_path(file_path) as (resolved_path, was_normalized):
+    protein = _parse_structure(resolved_path, spec=spec)
+  if was_normalized and getattr(protein, "source", None) == str(resolved_path):
+    protein = dataclasses.replace(protein, source=str(file_path))
+  return protein
 
 
 def parse_trajectory(

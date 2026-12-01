@@ -1410,9 +1410,6 @@ def score(  # noqa: PLR0915
       n_masks * n_candidates,
       None,
       activation_bytes_per_element=activation_bytes,
-      # Budget-sized tiles only on the new ar_masks path: every pre-existing caller keeps its
-      # 0.5.3 dispatch (and float reduction order) exactly; see plan_axis_strategy.
-      size_unsized_tiles=batch_ar_masks is not None,
     )
     candidate_iterator = make_axis_dispatch(strategy, axis=N_CANDIDATES.name)
 

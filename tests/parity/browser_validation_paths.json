@@ -686,6 +686,7 @@
   "src/aminx/sampling/multistate_poe.py::sample_states_fused": "P10",
   "src/aminx/sampling/sample.py::make_sample_sequences": "P07",
   "src/aminx/scoring/score.py::ScoreSplitFns": "P06",
+  "src/aminx/scoring/score.py::decoded_last_ar_mask": "P06",
   "src/aminx/scoring/score.py::make_score_fn": "P06",
   "src/aminx/scoring/score.py::make_score_split_fns": "P06",
   "src/aminx/scoring/score.py::score": "P06",

@@ -449,20 +449,82 @@ def _token_prob(logits: np.ndarray, laser_index: np.ndarray) -> np.ndarray:
   return np.asarray(picked, dtype=np.float32)
 
 
+def _input_backbone_coords(
+  input_heavy: np.ndarray,
+  dtype: np.dtype[np.floating],
+) -> np.ndarray:
+  """``(L, 5, 3)`` backbone in ``[N, CA, CB, C, O]`` order from raw input coordinates.
+
+  Where input ``CB`` is absent (e.g. an input glycine designed to a non-glycine),
+  imputes the tetrahedral virtual ``CB`` on the input ``(N, CA, C)`` frame so
+  ``build_rotamers`` builds side chains cleanly on the input backbone without NaNs.
+  """
+  raw = np.asarray(input_heavy, dtype=dtype)
+  nitrogen = raw[:, 0]
+  ca = raw[:, 1]
+  carbon = raw[:, 2]
+  oxygen = raw[:, 3]
+  input_cb = raw[:, 4]
+  bond_c = carbon - ca
+  bond_n = ca - nitrogen
+  normal = np.cross(bond_n, bond_c)
+  scalar = np.dtype(dtype).type
+  virtual_cb = (
+    scalar(-0.58273431) * normal + scalar(0.56802827) * bond_n - scalar(0.54067466) * bond_c + ca
+  )
+  has_cb = np.isfinite(input_cb).all(axis=-1, keepdims=True)
+  cb = np.where(has_cb, input_cb, virtual_cb)
+  return np.stack([nitrogen, ca, cb, carbon, oxygen], axis=1)
+
+
 def _coords(
   model: Any,  # noqa: ANN401
-  backbone: np.ndarray,
+  features: LaserFeatures,
   chi: np.ndarray,
   sequence: np.ndarray,
+  *,
+  chain_mask: np.ndarray,
+  options: LaserOptions,
 ) -> np.ndarray:
+  dtype = _working_dtype()
+  add_h = bool(model.build_hydrogens)
+  if not options.keep_fixed_input_coords:
+    built = build_rotamers(
+      features.backbone_coords,
+      np.asarray(chi),
+      np.asarray(sequence),
+      dtype,
+      add_nonrotatable_hydrogens=add_h,
+    )
+    return np.asarray(built, dtype=np.float32)
+
+  if features.input_heavy_coords is None:
+    msg = "keep_fixed_input_coords requires input_heavy_coords on LaserFeatures"
+    raise ValueError(msg)
+  input_backbone = _input_backbone_coords(np.asarray(features.input_heavy_coords), dtype)
+  seq_arr = np.asarray(sequence)
   built = build_rotamers(
-    backbone,
+    input_backbone,
     np.asarray(chi),
-    np.asarray(sequence),
-    _working_dtype(),
-    add_nonrotatable_hydrogens=bool(model.build_hydrogens),
+    seq_arr,
+    dtype,
+    add_nonrotatable_hydrogens=add_h,
   )
-  return np.asarray(built, dtype=np.float32)
+  out = np.array(built, dtype=np.float32, copy=True)
+  effective_repack = bool(options.repack_all or options.repack_only)
+  if effective_repack or bool(options.ignore_chain_mask_zeros):
+    return out
+  preserve_fixed = np.asarray(chain_mask, dtype=bool) & (
+    np.asarray(seq_arr, dtype=np.int64) == np.asarray(features.sequence_indices, dtype=np.int64)
+  )
+  if not np.any(preserve_fixed):
+    return out
+  raw_input = features.input_protonated_coords if add_h else features.input_heavy_coords
+  if raw_input is None:
+    msg = "keep_fixed_input_coords requires input_protonated_coords when build_hydrogens is True"
+    raise ValueError(msg)
+  out[preserve_fixed] = np.asarray(raw_input, dtype=np.float32)[preserve_fixed]
+  return out
 
 
 class SampleStages:
@@ -752,9 +814,11 @@ class SampleStages:
         if coords is not None:
           coords[idx] = _coords(
             model,
-            features.backbone_coords,
+            features,
             b_chi_deg_np[offset],
             laser_index,
+            chain_mask=mask,
+            options=options,
           )
 
     produced: dict[str, np.ndarray] = {
@@ -899,9 +963,11 @@ class SampleStages:
     if _include_coords(options):
       produced["sidechain_coords"] = _coords(
         model,
-        features.backbone_coords,
+        features,
         np.asarray(decoded.chi_degrees),
         laser_index,
+        chain_mask=item.chain_mask,
+        options=options,
       )
     return produced
 
@@ -977,15 +1043,19 @@ class SampleStages:
     if _include_coords(options):
       produced["sidechain_coords"] = _coords(
         model,
-        features.backbone_coords,
+        features,
         np.asarray(decoded.chi_degrees_1),
         laser_index,
+        chain_mask=item.chain_mask,
+        options=options,
       )
       produced["sidechain_coords_2"] = _coords(
         model,
-        partner.backbone_coords,
+        partner,
         np.asarray(decoded.chi_degrees_2),
         laser_index,
+        chain_mask=item.chain_mask,
+        options=options,
       )
     if _include_tied_logits(self._spec, options):
       produced["seq_logits_2"] = np.asarray(decoded.sequence_logits_2, dtype=np.float32)

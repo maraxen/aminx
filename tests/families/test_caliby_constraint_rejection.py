@@ -14,8 +14,6 @@ _SET_VALUES = {
   "fixed_tokens": {1: "A"},
   "fixed_mask": [True, False],
   "bias": {"A": 1.0},
-  "omit_aa": ("C",),
-  "omit_aa_per_position": {1: "C"},
 }
 
 
@@ -36,3 +34,15 @@ def test_empty_constraint_is_not_rejected(field: str) -> None:
 
   _reject_unsupported_constraints(SimpleNamespace(**{field: ()}))
   _reject_unsupported_constraints(SimpleNamespace(**{field: None}))
+
+
+@pytest.mark.parametrize(
+  ("field", "value"),
+  [("omit_aa", ("C",)), ("omit_aa_per_position", {1: "C"})],
+)
+def test_omit_aa_accepted_for_potts_and_rejected_for_packer(field: str, value: object) -> None:
+  from aminx.families.caliby.driver import _reject_unsupported_constraints  # noqa: PLC0415
+
+  _reject_unsupported_constraints(SimpleNamespace(checkpoint_id="caliby", **{field: value}))
+  with pytest.raises(ValueError, match=field):
+    CalibyDriver().load(SimpleNamespace(checkpoint_id="caliby_packer_010", **{field: value}))

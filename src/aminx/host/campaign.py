@@ -66,7 +66,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # S8 length bucketing changes seeded sample outputs, so stamps from epoch 1 are not reused.
 # Epoch 3 (#3510, 0.5.5): LigandMPNN ligand atom-axis padding and score_conditionals N padding change
 # outputs by float reassociation, so a campaign resumed across 0.5.4 -> 0.5.5 recomputes.
-SAMPLING_NUMERICS_EPOCH = 3
+# Epoch 4 (#3501): plan_axis_strategy enables size_unsized_tiles=True on legacy callers, changing
+# float reduction order for over-budget axes, so resumed campaigns recompute rather than mix epochs.
+SAMPLING_NUMERICS_EPOCH = 4
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
@@ -951,14 +953,19 @@ def _checkpoint_id_identity(checkpoint_id: str, weights_dir_env: str | None, rev
     msg = f"cannot resolve checkpoint {checkpoint_id!r} to hash its weights: {exc}"
     raise InputHashUnavailableError(msg) from exc
   else:
-    return {
+    # Debt #3737: identify by weight bytes (sha256) when present rather than folding
+    # wp.hub_revision into the hash, so additive/byte-identical Hub revision bumps do not
+    # rehash existing campaign units. Keep hub_revision only as a fallback when sha256 is absent.
+    identity: dict[str, Any] = {
       "route": "checkpoint_id",
       "checkpoint_id": checkpoint_id,
       "filename": wp.filename,
       "source": wp.source,
       "sha256": wp.sha256,
-      "hub_revision": wp.hub_revision,
     }
+    if not wp.sha256:
+      identity["hub_revision"] = wp.hub_revision
+    return identity
 
 
 def _checkpoint_identity(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -2643,7 +2650,7 @@ def evaluate_scale_ramp_reports(report_paths: Sequence[str | Path]) -> dict[str,
 
 def _row_cell_key(row: dict[str, Any]) -> GateCellKey:
   if _row_task(row) is not None:
-    # A task row's cell is its condition: task, label, checkpoint and ligand on/off.
+    # A task row's cell is its condition: task, label, checkpoint, ligand on/off, sidechain on/off.
     return (
       str(row["task"]),
       str(row.get("label", "")),
@@ -2651,7 +2658,7 @@ def _row_cell_key(row: dict[str, Any]) -> GateCellKey:
       (),
       (),
       bool(row.get("ligand_conditioning")),
-      False,
+      bool(row.get("sidechain_conditioning")),
     )
   return (
     str(row["fixed_policy"]),

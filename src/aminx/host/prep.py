@@ -21,6 +21,7 @@ from proxide.ops.dataset import create_protein_dataset
 from xtrax import jax_cache
 
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, FAMILY_DRIVERS, validate_model_family
+from aminx.io.charmm import normalized_charmm_inputs
 from aminx.io.parsing.dispatch import (
   MODIFIED_RESIDUE_TYPING,
   require_modified_residue_typing_support,
@@ -72,7 +73,10 @@ def _artifact_path_for_registry_entry(registry_path: Path, artifact_path: str) -
   return path if path.is_absolute() else (registry_path.parent / path).resolve()
 
 
-def _resolve_local_checkpoint_from_registry(spec: Specs, checkpoint_id: str | None = None) -> str | None:
+def _resolve_local_checkpoint_from_registry(
+  spec: Specs,
+  checkpoint_id: str | None = None,
+) -> str | None:
   if spec.checkpoint_registry_path is None:
     return None
   checkpoint_id = spec.checkpoint_id if checkpoint_id is None else checkpoint_id
@@ -85,8 +89,7 @@ def _resolve_local_checkpoint_from_registry(spec: Specs, checkpoint_id: str | No
   found = None
   for entry in entries:
     if (
-      entry.get("model_family") == spec.model_family
-      and entry.get("checkpoint_id") == checkpoint_id
+      entry.get("model_family") == spec.model_family and entry.get("checkpoint_id") == checkpoint_id
     ):
       found = entry
       break
@@ -112,7 +115,11 @@ def _resolve_local_checkpoint_from_registry(spec: Specs, checkpoint_id: str | No
   return str(artifact)
 
 
-def _resolve_driver_checkpoint(spec: Specs, family: str, checkpoint_id: str | None = None) -> str | None:
+def _resolve_driver_checkpoint(
+  spec: Specs,
+  family: str,
+  checkpoint_id: str | None = None,
+) -> str | None:
   """Artifact path for a family driver: the registry entry, else the pinned hub table.
 
   Order after ``model_local_path`` (which the driver handles itself): a ``checkpoint_registry_path``
@@ -161,27 +168,33 @@ def prep_protein_stream_and_model(
   """
   parse_kwargs = _proxide_parse_kwargs(spec)
   ram_mb, workers, buf = proxide_dataset_resource_kwargs(spec, context="inference")
-  protein_iterator = create_protein_dataset(
+  with normalized_charmm_inputs(
     _loader_inputs(spec.inputs),
-    batch_size=spec.batch_size,
-    foldcomp_database=spec.foldcomp_database,
-    parse_kwargs=parse_kwargs,
-    pass_mode=spec.pass_mode,
-    use_preprocessed=spec.use_preprocessed,
-    preprocessed_index_path=spec.preprocessed_index_path,
-    split=spec.split,
-    use_electrostatics=spec.use_electrostatics,
-    estat_noise=spec.estat_noise,
-    estat_noise_mode=spec.estat_noise_mode,
-    use_vdw=spec.use_vdw,
-    vdw_noise=spec.vdw_noise,
-    vdw_noise_mode=spec.vdw_noise_mode,
-    max_length=spec.max_length,
-    truncation_strategy=spec.truncation_strategy,
-    ram_budget_mb=ram_mb,
-    max_workers=workers,
-    max_buffer_size=buf,
-  )
+    chain_id=parse_kwargs.get("chain_id"),
+  ) as (loader_inputs, norm_chain_id):
+    if norm_chain_id is not parse_kwargs.get("chain_id"):
+      parse_kwargs = {**parse_kwargs, "chain_id": norm_chain_id}
+    protein_iterator = create_protein_dataset(
+      loader_inputs,
+      batch_size=spec.batch_size,
+      foldcomp_database=spec.foldcomp_database,
+      parse_kwargs=parse_kwargs,
+      pass_mode=spec.pass_mode,
+      use_preprocessed=spec.use_preprocessed,
+      preprocessed_index_path=spec.preprocessed_index_path,
+      split=spec.split,
+      use_electrostatics=spec.use_electrostatics,
+      estat_noise=spec.estat_noise,
+      estat_noise_mode=spec.estat_noise_mode,
+      use_vdw=spec.use_vdw,
+      vdw_noise=spec.vdw_noise,
+      vdw_noise_mode=spec.vdw_noise_mode,
+      max_length=spec.max_length,
+      truncation_strategy=spec.truncation_strategy,
+      ram_budget_mb=ram_mb,
+      max_workers=workers,
+      max_buffer_size=buf,
+    )
   local_ckpt = None
   if spec.model_local_path is not None:
     local_ckpt = str(spec.model_local_path)
