@@ -65,14 +65,19 @@ class AutoregressiveConfig:
       wave and keeps the wave's rows: O(L^2 k) per sequence. The incremental path decodes
       only the wave's positions against a per-layer cache of already-decoded positions
       (the reference's ``h_V_stack``): O(L k) per sequence, with identical tokens and logits
-      whenever its preconditions hold (see ``AutoregressiveDecode``). ``"auto"`` checks
-      those preconditions on device once per sample and falls back to ``"off"`` when they
-      fail; ``"force"`` skips the check (benchmarks/tests; the caller guarantees them).
+      whenever its preconditions hold (see ``AutoregressiveDecode``): schedule/mask
+      consistency, an **identity** ``state_position_map`` (non-identity/gapped multistate
+      alignments fall back to ``"off"`` under ``"auto"``), and a slab large enough for every
+      wave's tie group. ``"auto"`` checks those preconditions on device once per sample and
+      falls back to ``"off"`` when they fail; ``"force"`` skips the check (benchmarks/tests;
+      the caller guarantees all preconditions, including an identity ``state_position_map``).
   max_positions_per_wave : int | None, default None
       Static capacity of the incremental path's per-wave position slab. Default
       ``G * P`` from the wave schedule's shape. A tie group can cover more positions than
-      the schedule lists (``WaveScheduleBundle.empty()`` with ties); raise this to the
-      largest tie-group size there, otherwise ``"auto"`` falls back to ``"off"``.
+      the schedule lists (both ``WaveScheduleBundle.from_decoding_order`` /
+      ``with_decoding_order`` and ``WaveScheduleBundle.empty()`` have ``G * P == 1``);
+      raise this to at least the largest tie-group size there, otherwise ``"auto"`` falls
+      back to ``"off"``.
   intent_loop : bool, default False
       When True, the wave axis is ``xtrax.intent.loop``, which runs one ``while_loop``
       unless JAX differentiates it and then runs ``lax.scan``; ``inference_only`` is

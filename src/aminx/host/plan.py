@@ -401,7 +401,9 @@ def make_sampling_planner(
     # The 1.0 placeholder is dimensionless, so a tile derived from it is meaningless (a 50M-sample row would widen to a tile of
     # ~48M); keep the planner's own decision on that backward-compatibility path.
     return plan
-  return _widen_chunked_axis_tile(plan, N_SAMPLES.name, budget_bytes=budget_bytes, estimate_fn=estimate_fn)
+  return _widen_chunked_axis_tile(
+    plan, N_SAMPLES.name, budget_bytes=budget_bytes, estimate_fn=estimate_fn
+  )
 
 
 def _legacy_batch_size(decision: AxisDecision) -> int | None:
@@ -1167,13 +1169,34 @@ def make_inference_plan(
   # function and sample_multistate_poe_bead decide which DecodeMode to build -- see
   # resolve_decode_mode's docstring for why sampling_strategy alone can't disambiguate
   # "sample" from "score" callers).
+  from aminx.inference.decode.autoregressive import (
+    _log_incremental_fallback_hints,
+    _max_tie_group_size,
+  )
+  from aminx.inference.decode.mode import AutoregressiveConfig, AutoregressiveMode
+
   decode_mode = resolve_decode_mode(spec.run_spec, purpose=purpose)
   decode_strategy = Vmap()
+  autoregressive_config: AutoregressiveConfig | None = None
+  if isinstance(decode_mode, AutoregressiveMode):
+    tie_group_map = getattr(sampling_config, "tie_group_map", None)
+    max_tie_group_size = _max_tie_group_size(tie_group_map)
+    if max_tie_group_size is not None:
+      autoregressive_config = AutoregressiveConfig(
+        max_positions_per_wave=max_tie_group_size,
+      )
+    _log_incremental_fallback_hints(
+      state_position_map=getattr(sampling_config, "state_position_map", None),
+      max_tie_group_size=max_tie_group_size,
+      max_positions_per_wave=max_tie_group_size,
+      caller="make_inference_plan",
+    )
   decode_fn = make_decode_fn(
     model,
     mode=decode_mode,
     strategy=decode_strategy,
     decoding_order_fn=sampling_config.decoding_order_fn,
+    autoregressive_config=autoregressive_config,
   )
 
   # Once per plan, not per batch. InferencePlan carries decode_fn; the sampling
@@ -1201,8 +1224,6 @@ def make_inference_plan(
     concrete_tau_start=float(getattr(spec, "concrete_tau_start", 1.0)),
     concrete_tau_end=float(getattr(spec, "concrete_tau_end", 0.1)),
   )
-
-
 
 
 class TopologyKey(NamedTuple):
@@ -1313,8 +1334,12 @@ def extract_topology_key(
     ),
   )
   w_e = getattr(enc, "w_e", None) if enc is not None else getattr(feats, "w_e_proj", None)
-  hidden_dim = int(w_e.weight.shape[0]) if w_e is not None and hasattr(w_e, "weight") else int(
-    getattr(model, "node_features_dim", 128),
+  hidden_dim = (
+    int(w_e.weight.shape[0])
+    if w_e is not None and hasattr(w_e, "weight")
+    else int(
+      getattr(model, "node_features_dim", 128),
+    )
   )
   node_dim = int(getattr(model, "node_features_dim", getattr(feats, "node_features", hidden_dim)))
   edge_dim = int(getattr(model, "edge_features_dim", getattr(feats, "edge_features", hidden_dim)))
