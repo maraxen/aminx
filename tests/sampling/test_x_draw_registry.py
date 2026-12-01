@@ -268,6 +268,15 @@ REGISTRY: dict[str, tuple[str, str]] = {
     "(debt #3121/#3122). Vectorisation: the item, temperature and sample loops (driver.py "
     "~327-345) are Python loops, which the vectorize rule treats as a defect. Not fixed here.",
   ),
+  "families/caliby/potts_sampler.py::_categorical_from_logits": (
+    "x_excluded",
+    "Caliby Potts sampler inverse-CDF categorical draw; calls exclude_x_logits (exact -inf on X) "
+    "for all vocabularies with C >= 21 and normalises CDF with u < 1 so X has exact 0 probability.",
+  ),
+  "families/caliby/potts_sampler.py::_sample_color_from_logits": (
+    "exempt",
+    "draws a stochastic graph-coloring class index in 0..num_colors-1 for chromatic Gibbs, not a residue",
+  ),
   "families/fampnn/sampler.py::categorical_inverse_cdf": (
     "family_excluded",
     "FAMPNN inverse-CDF categorical draw (the shared primitive of mar_sample_upstream). X (index 20 of "
