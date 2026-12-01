@@ -134,8 +134,8 @@ def test_untouched_unit_is_reused_and_reports_its_hashes(tmp_path):
     [
         pytest.param({"random_seed": 2}, id="seed"),
         pytest.param({"temperature": [0.1]}, id="temperature"),
-        pytest.param({"bias": [[0.0] * 21]}, id="bias"),
-        pytest.param({"fixed_mask": [1, 0, 1]}, id="fixed_mask"),
+        pytest.param({"bias": [[0.0] * 21] * 512}, id="bias"),
+        pytest.param({"fixed_mask": [1, 0, 1] + [0] * 509}, id="fixed_mask"),
         pytest.param({"checkpoint_id": "some_other_checkpoint"}, id="checkpoint_id"),
     ],
 )
