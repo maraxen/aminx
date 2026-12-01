@@ -258,16 +258,6 @@ REGISTRY: dict[str, tuple[str, str]] = {
     "draws a chi rotamer bin, not a residue",
   ),
   # --- Driver-backed families added by the caliby and fampnn stack ------------------------
-  "families/caliby/driver.py::_run_potts_sample": (
-    "known_gap",
-    "Caliby Potts sampler: each sweep is one parallel categorical over all sites (not Gibbs), "
-    "from the field of the previous state. X (index 20 in ACDEFGHIKLMNPQRSTVWYX) is not masked; "
-    "it is only penalised by options.omit_gap_penalty (run/options.py:172, default 1e6, named "
-    "'gap' but applied to index 20). A configured zero re-enables X. Seeds are "
-    "fold_in(seed + idx*100 + t_idx), which collides once there are 100 or more temperatures "
-    "(debt #3121/#3122). Vectorisation: the item, temperature and sample loops (driver.py "
-    "~327-345) are Python loops, which the vectorize rule treats as a defect. Not fixed here.",
-  ),
   "families/caliby/potts_sampler.py::_categorical_from_logits": (
     "x_excluded",
     "Caliby Potts sampler inverse-CDF categorical draw; calls exclude_x_logits (exact -inf on X) "

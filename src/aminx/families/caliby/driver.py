@@ -1,16 +1,36 @@
 """Caliby family driver for ``score:energy``, ``score:nll``, ``score:logits``, and ``sample``.
 
-Supports all 8 upstream Caliby checkpoints:
+Supports all 8 upstream Caliby checkpoints (kept as separate sequence-design and
+sidechain-packing runs, matching upstream ``CalibyModel.sample`` vs ``sidechain_pack``):
 - 5 Potts checkpoints (``caliby``, ``soluble_caliby``, ``soluble_caliby_v1``,
   ``caliby_distill``, ``soluble_caliby_distill``)
 - 3 sidechain diffusion packer checkpoints (``caliby_packer_000``,
   ``caliby_packer_010``, ``caliby_packer_030``)
+
+Seed Contract (``#3243``, ``#3121(2)``)
+---------------------------------------
+Upstream Caliby seeds PyTorch/NumPy/Python globally via ``L.seed_everything(seed)``.
+JAX's functional PRNG cannot reproduce PyTorch random streams bit-for-bit, so
+``CalibyDriver`` enforces a deterministic, collision-free JAX key derivation contract
+using chained ``jax.random.fold_in`` calls (never additive index offsets):
+
+- Conformer ensemble noise key:
+  ``fold_in(fold_in(dropout_key, seed), struct_idx)``
+- Potts MCMC sampling key per ``(struct_idx, temp_idx)``:
+  ``fold_in(fold_in(fold_in(dropout_key, seed), struct_idx), temp_idx)``
+- Sidechain packer ODE prior key per ``struct_idx``:
+  ``fold_in(fold_in(dropout_key, seed), struct_idx)``
+
+Identical ``(dropout_key, random_seed)`` and inputs guarantee bitwise-identical outputs
+within ``aminx``; distinct seeds, structure indices, or temperature indices (including
+``temp_idx >= 100``) yield independent, collision-free PRNG streams.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+import math
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -25,6 +45,7 @@ from aminx.families.caliby.convert import (
   convert_caliby_packer_state_dict,
   convert_caliby_potts_state_dict,
 )
+from aminx.families.caliby.features import CalibyPositionalEncodings
 from aminx.families.caliby.model import CalibyModel
 from aminx.families.caliby.potts import (
   AMINX21_ALPHABET,
@@ -34,13 +55,20 @@ from aminx.families.caliby.potts import (
   generate_gaussian_ensemble,
   slice_potts_params,
 )
-from aminx.families.caliby.sidechain_diffusion import CalibySidechainMLP, edm_sidechain_sample
+from aminx.families.caliby.potts_sampler import dense_to_sparse_potts_couplings, sample_potts
+from aminx.families.caliby.sidechain_diffusion import (
+  EDM_DEFAULT_RHO,
+  EDM_DEFAULT_S_MAX,
+  EDM_DEFAULT_S_MIN,
+  CalibySidechainMLP,
+  sample_sidechains_atom37,
+)
 from aminx.host.bucketing import bucket_ladder
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
 from aminx.host.omit_aa_bias import omit_aa_is_active, omit_letter_indices
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
-from aminx.io.upstream_pdb import PottsInputError, parse_pdb_upstream
+from aminx.io.upstream_pdb import PottsInputError
 from aminx.run.options import CalibyOptions
 
 _HANDLED: frozenset[str] = frozenset(
@@ -53,25 +81,124 @@ _HANDLED: frozenset[str] = frozenset(
 )
 
 _AMINX_TO_CALIBY_NP = np.asarray(AMINX21_TO_CALIBY21_IDXS, dtype=np.int32)
+_DEFAULT_POTTS_TEMPERATURE = CalibyOptions().potts_temperature
+
+# Standard 3-letter to 1-letter amino acid map (upstream AF3 / AlphaFold constants).
+_THREE_TO_ONE: dict[str, str] = {
+  "ALA": "A",
+  "ARG": "R",
+  "ASN": "N",
+  "ASP": "D",
+  "CYS": "C",
+  "GLN": "Q",
+  "GLU": "E",
+  "GLY": "G",
+  "HIS": "H",
+  "ILE": "I",
+  "LEU": "L",
+  "LYS": "K",
+  "MET": "M",
+  "PHE": "F",
+  "PRO": "P",
+  "SER": "S",
+  "THR": "T",
+  "TRP": "W",
+  "TYR": "Y",
+  "VAL": "V",
+}
+
+# Standard AF2 Atom37 atom order (matches sidechain_diffusion.AF2_STANDARD_ATOM37_MASK).
+_ATOM37_NAMES: tuple[str, ...] = (
+  "N",
+  "CA",
+  "C",
+  "CB",
+  "O",
+  "CG",
+  "CG1",
+  "CG2",
+  "OG",
+  "OG1",
+  "SG",
+  "CD",
+  "CD1",
+  "CD2",
+  "ND1",
+  "ND2",
+  "OD1",
+  "OD2",
+  "SD",
+  "CE",
+  "CE1",
+  "CE2",
+  "CE3",
+  "NE",
+  "NE1",
+  "NE2",
+  "OE1",
+  "OE2",
+  "CH2",
+  "NH1",
+  "NH2",
+  "OH",
+  "CZ",
+  "CZ2",
+  "CZ3",
+  "NZ",
+  "OXT",
+)
+_ATOM37_ORDER: dict[str, int] = {name: i for i, name in enumerate(_ATOM37_NAMES)}
+
+# Standard AF2 Atom14 heavy-atom names per residue type (slots 0..3 are always N, CA, C, O).
+_RESTYPE_ATOM14_NAMES: dict[str, tuple[str, ...]] = {
+  "ALA": ("N", "CA", "C", "O", "CB"),
+  "ARG": ("N", "CA", "C", "O", "CB", "CG", "CD", "NE", "CZ", "NH1", "NH2"),
+  "ASN": ("N", "CA", "C", "O", "CB", "CG", "OD1", "ND2"),
+  "ASP": ("N", "CA", "C", "O", "CB", "CG", "OD1", "OD2"),
+  "CYS": ("N", "CA", "C", "O", "CB", "SG"),
+  "GLN": ("N", "CA", "C", "O", "CB", "CG", "CD", "OE1", "NE2"),
+  "GLU": ("N", "CA", "C", "O", "CB", "CG", "CD", "OE1", "OE2"),
+  "GLY": ("N", "CA", "C", "O"),
+  "HIS": ("N", "CA", "C", "O", "CB", "CG", "ND1", "CD2", "CE1", "NE2"),
+  "ILE": ("N", "CA", "C", "O", "CB", "CG1", "CG2", "CD1"),
+  "LEU": ("N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"),
+  "LYS": ("N", "CA", "C", "O", "CB", "CG", "CD", "CE", "NZ"),
+  "MET": ("N", "CA", "C", "O", "CB", "CG", "SD", "CE"),
+  "PHE": ("N", "CA", "C", "O", "CB", "CG", "CD1", "CD2", "CE1", "CE2", "CZ"),
+  "PRO": ("N", "CA", "C", "O", "CB", "CG", "CD"),
+  "SER": ("N", "CA", "C", "O", "CB", "OG"),
+  "THR": ("N", "CA", "C", "O", "CB", "OG1", "CG2"),
+  "TRP": ("N", "CA", "C", "O", "CB", "CG", "CD1", "CD2", "NE1", "CE2", "CE3", "CZ2", "CZ3", "CH2"),
+  "TYR": ("N", "CA", "C", "O", "CB", "CG", "CD1", "CD2", "CE1", "CE2", "CZ", "OH"),
+  "VAL": ("N", "CA", "C", "O", "CB", "CG1", "CG2"),
+  "UNK": ("N", "CA", "C", "O"),
+}
+
+# Upstream MaskResiduesWithSpecificUnresolvedAtoms frame atoms (sd_featurizer.py:68-73).
+_PROTEIN_FRAME_ATOMS: tuple[str, str, str] = ("N", "CA", "C")
 
 
 class CalibyPrepared(NamedTuple):
-  """Prepared single-structure inputs for Caliby scoring or sampling.
+  """Prepared single-structure or conformer-ensemble inputs for Caliby scoring or sampling.
 
   Attributes
   ----------
   atom23_xyz : np.ndarray
-    Atom23 coordinates of shape ``(L, 23, 3)``.
+    Atom23 coordinates of shape ``(L, 23, 3)`` carrying full parsed AF2 Atom14 coordinates
+    in slots ``0..13`` (backbone ``N, CA, C, O`` in ``0..3`` and heavy sidechain atoms in
+    ``4..13``) and zeros in ``14..22``.
   atom23_mask : np.ndarray
-    Atom23 validity mask of shape ``(L, 23)``.
+    MPNN conditioning mask of shape ``(L, 23)`` (backbone ``N, CA, C, O`` validity in
+    ``0..3`` for unconditional design, matching upstream ``atom14_cond_mask``).
   token_mask : np.ndarray
     Token validity mask of shape ``(L,)``.
   residue_idx : np.ndarray
-    Residue sequence numbers of shape ``(L,)``.
+    0-based within-chain residue indices of shape ``(L,)`` for ``CalibyTokenFeatures``
+    (matching upstream ``AddWithinChainInstanceResIdx``).
   token_idx : np.ndarray
     Monotonic token indices of shape ``(L,)``.
   asym_id : np.ndarray
-    Chain IDs of shape ``(L,)``.
+    0-based chain IDs of shape ``(L,)`` in input PDB chain appearance order.
   entity_id : np.ndarray
     Entity IDs of shape ``(L,)``.
   sym_id : np.ndarray
@@ -82,6 +209,19 @@ class CalibyPrepared(NamedTuple):
     Wild-type sequence encoded in Caliby AF3 21-token alphabet ``(L,)``.
   candidate_sequences_aminx : np.ndarray
     Candidate sequences of shape ``(N_cand, L)`` in Aminx alphabet.
+  pdb_res_id : np.ndarray | None
+    Real PDB residue sequence numbers (``resseq``) of shape ``(L,)`` when parsed from PDB.
+  chain_ids : tuple[str, ...] | None
+    Per-token PDB chain identifiers of length ``L`` in input chain appearance order.
+  atom14_mask : np.ndarray | None
+    Full resolved AF2 Atom14 heavy-atom presence mask of shape ``(L, 14)`` (including
+    resolved sidechain atoms in slots ``4..13``).
+  atom37_xyz : np.ndarray | None
+    Full resolved AF2 Atom37 coordinates of shape ``(L, 37, 3)``.
+  atom37_mask : np.ndarray | None
+    Full resolved AF2 Atom37 heavy-atom presence mask of shape ``(L, 37)``.
+  conformers : tuple[CalibyPrepared, ...] | None
+    Optional multi-PDB conformer-file ensemble (with conformer 0 as the primary structure).
   """
 
   atom23_xyz: np.ndarray
@@ -95,6 +235,12 @@ class CalibyPrepared(NamedTuple):
   aatype_aminx: np.ndarray
   aatype_caliby: np.ndarray
   candidate_sequences_aminx: np.ndarray
+  pdb_res_id: np.ndarray | None = None
+  chain_ids: tuple[str, ...] | None = None
+  atom14_mask: np.ndarray | None = None
+  atom37_xyz: np.ndarray | None = None
+  atom37_mask: np.ndarray | None = None
+  conformers: tuple[CalibyPrepared, ...] | None = None
 
 
 def _options(spec: Any) -> CalibyOptions:  # noqa: ANN401
@@ -312,74 +458,517 @@ def _encode_aminx_seq(seq_str: str) -> np.ndarray:
   )
 
 
-def _prepare_structure(item: Any, spec: Any) -> CalibyPrepared:  # noqa: ANN401
+def _parse_pdb_atom_line(
+  line: str,
+) -> tuple[str, int, str, str, str, tuple[float, float, float]] | None:
+  """Parse one PDB ``ATOM`` or ``HETATM MSE`` line into ``(chain, resseq, icode, resname, atom, xyz)``."""
+  rec = line[:6].strip()
+  if rec == "HETATM" and line[17:20].strip() == "MSE":
+    resname = "MET"
+  elif rec == "ATOM":
+    resname = line[17:20].strip()
+  else:
+    return None
+  if len(line) < 54:
+    return None
+
+  occ_field = line[54:60].strip() if len(line) >= 60 else ""
+  if occ_field:
+    try:
+      if float(occ_field) <= 0.0:
+        return None
+    except ValueError:
+      pass
+
+  try:
+    x = float(line[30:38])
+    y = float(line[38:46])
+    z = float(line[46:54])
+    resseq = int(line[22:26])
+  except ValueError:
+    return None
+  if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+    return None
+
+  return line[21:22], resseq, line[26:27], resname, line[12:16].strip(), (x, y, z)
+
+
+def _parse_caliby_pdb_residues(path: Path) -> tuple[list[str], dict[str, list[dict[str, Any]]]]:
+  """Parse a PDB file's first model preserving input chain order and all heavy atoms.
+
+  Implements upstream ``sd_featurizer.py:68-82`` semantics:
+  - First model only (stops at ``ENDMDL``).
+  - ``ATOM`` records plus ``HETATM`` ``MSE`` mapped to ``MET``.
+  - Preserves exact chain appearance order (no alphabetical re-sorting).
+  - Skips unresolved atoms (non-finite coords or explicit occupancy ``<= 0``).
+  - Drops residues missing any protein frame atom (``N``, ``CA``, ``C``) instead of
+    emitting synthetic NaN/gap rows (``RemoveUnresolvedTokens`` semantics).
+  """
+  if path.suffix.lower() != ".pdb":
+    raise PottsInputError("caliby_requires_pdb_or_prepared")
+
+  chain_order: list[str] = []
+  chain_residues: dict[str, list[dict[str, Any]]] = {}
+  chain_res_lookup: dict[str, dict[tuple[int, str], dict[str, Any]]] = {}
+
+  with path.open("rb") as handle:
+    for raw in handle:
+      line = raw.decode("utf-8", "ignore").rstrip("\r\n")
+      if line[:6].strip() == "ENDMDL":
+        break
+      parsed = _parse_pdb_atom_line(line)
+      if parsed is None:
+        continue
+      chain, resseq, icode, resname, atom_name, xyz = parsed
+
+      if chain not in chain_residues:
+        chain_order.append(chain)
+        chain_residues[chain] = []
+        chain_res_lookup[chain] = {}
+
+      res_key = (resseq, icode)
+      res_map = chain_res_lookup[chain]
+      entry = res_map.get(res_key)
+      if entry is None:
+        entry = {
+          "chain": chain,
+          "resseq": resseq,
+          "icode": icode,
+          "resname": resname,
+          "atoms": {},
+        }
+        res_map[res_key] = entry
+        chain_residues[chain].append(entry)
+
+      # Keep first conformer/altloc seen per atom name (matches upstream/Biopython first altloc).
+      if atom_name not in entry["atoms"]:
+        entry["atoms"][atom_name] = xyz
+
+  return chain_order, chain_residues
+
+
+def _populate_atom_arrays(
+  kept_rows: list[tuple[dict[str, Any], int, int]],
+) -> tuple[
+  np.ndarray,
+  np.ndarray,
+  np.ndarray,
+  np.ndarray,
+  np.ndarray,
+  np.ndarray,
+  np.ndarray,
+  np.ndarray,
+  tuple[str, ...],
+  str,
+]:
+  """Populate Atom23/Atom14/Atom37 coordinate and mask arrays from kept PDB residues."""
+  num_l = len(kept_rows)
+  atom23_xyz = np.zeros((num_l, 23, 3), dtype=np.float32)
+  atom23_mask = np.zeros((num_l, 23), dtype=np.float32)
+  atom14_mask = np.zeros((num_l, 14), dtype=np.float32)
+  atom37_xyz = np.zeros((num_l, 37, 3), dtype=np.float32)
+  atom37_mask = np.zeros((num_l, 37), dtype=np.float32)
+  residue_idx = np.zeros((num_l,), dtype=np.int32)
+  pdb_res_id = np.zeros((num_l,), dtype=np.int32)
+  asym_id = np.zeros((num_l,), dtype=np.int32)
+  chain_ids_list: list[str] = []
+  seq_chars: list[str] = []
+
+  for tok_i, (res, c_idx, within_idx) in enumerate(kept_rows):
+    resname = str(res["resname"])
+    atoms = cast("dict[str, tuple[float, float, float]]", res["atoms"])
+    seq_chars.append(_THREE_TO_ONE.get(resname, "X"))
+    residue_idx[tok_i] = within_idx
+    pdb_res_id[tok_i] = int(res["resseq"])
+    asym_id[tok_i] = c_idx
+    chain_ids_list.append(str(res["chain"]))
+
+    atom14_names = _RESTYPE_ATOM14_NAMES.get(resname, _RESTYPE_ATOM14_NAMES["UNK"])
+    for a14_idx, atom_name in enumerate(atom14_names):
+      coord = atoms.get(atom_name)
+      if coord is not None:
+        atom23_xyz[tok_i, a14_idx] = coord
+        atom14_mask[tok_i, a14_idx] = 1.0
+        if a14_idx < 4:
+          # Unconditional MPNN conditioning mask uses backbone N, CA, C, O (slots 0..3),
+          # matching upstream initialize_sampling_masks (seq_des_utils.py:540).
+          atom23_mask[tok_i, a14_idx] = 1.0
+
+    for atom_name, coord in atoms.items():
+      a37_idx = _ATOM37_ORDER.get(atom_name)
+      if a37_idx is not None:
+        atom37_xyz[tok_i, a37_idx] = coord
+        atom37_mask[tok_i, a37_idx] = 1.0
+
+  return (
+    atom23_xyz,
+    atom23_mask,
+    atom14_mask,
+    atom37_xyz,
+    atom37_mask,
+    residue_idx,
+    pdb_res_id,
+    asym_id,
+    tuple(chain_ids_list),
+    "".join(seq_chars),
+  )
+
+
+def _prepare_single_structure(item: Any, spec: Any) -> CalibyPrepared:  # noqa: ANN401
+  """Prepare a single PDB path or pre-built :class:`CalibyPrepared` structure."""
   if isinstance(item, CalibyPrepared):
     return item
   if not isinstance(item, (str, Path)):
     raise PottsInputError("caliby_requires_pdb_or_prepared")
-  path = Path(item)
-  parsed_list = parse_pdb_upstream(path, skip_gaps=False)
-  parsed = parsed_list[0]
 
-  chain_letters = sorted(
-    key.removeprefix("seq_chain_") for key in parsed if key.startswith("seq_chain_")
-  )
-  coords_list: list[np.ndarray] = []
-  seq_chars: list[str] = []
-  res_idx_list: list[int] = []
-  asym_list: list[int] = []
+  chain_order, chain_residues = _parse_caliby_pdb_residues(Path(item))
 
-  for c_idx, letter in enumerate(chain_letters):
-    seq_c = str(parsed[f"seq_chain_{letter}"])
-    coords_c = parsed[f"coords_chain_{letter}"]
-    n_c = len(seq_c)
-    bb4 = np.stack(
-      [
-        np.asarray(coords_c[f"N_chain_{letter}"], dtype=np.float32),
-        np.asarray(coords_c[f"CA_chain_{letter}"], dtype=np.float32),
-        np.asarray(coords_c[f"C_chain_{letter}"], dtype=np.float32),
-        np.asarray(coords_c[f"O_chain_{letter}"], dtype=np.float32),
-      ],
-      axis=1,
-    )
-    coords_list.append(bb4)
-    seq_chars.extend(list(seq_c))
-    res_idx_list.extend(range(1, n_c + 1))
-    asym_list.extend([c_idx] * n_c)
+  kept_rows: list[tuple[dict[str, Any], int, int]] = []
+  for c_idx, chain in enumerate(chain_order):
+    within_idx = 0
+    for res in chain_residues[chain]:
+      atoms = res["atoms"]
+      # MaskResiduesWithSpecificUnresolvedAtoms + RemoveUnresolvedTokens: drop residues
+      # lacking any protein backbone frame atom (N, CA, C).
+      if not all(frame_atom in atoms for frame_atom in _PROTEIN_FRAME_ATOMS):
+        continue
+      kept_rows.append((res, c_idx, within_idx))
+      within_idx += 1
 
-  bb4_all = np.concatenate(coords_list, axis=0)
-  num_l = bb4_all.shape[0]
-  atom23_xyz = np.zeros((num_l, 23, 3), dtype=np.float32)
-  atom23_xyz[:, :4, :] = np.nan_to_num(bb4_all, nan=0.0)
-  atom23_mask = np.zeros((num_l, 23), dtype=np.float32)
-  bb_valid = np.all(np.isfinite(bb4_all), axis=-1).astype(np.float32)
-  atom23_mask[:, :4] = bb_valid
-  token_mask = np.all(bb_valid > 0, axis=-1).astype(np.float32)
+  if not kept_rows:
+    raise PottsInputError("caliby_no_resolved_residues")
 
-  wt_seq_str = "".join(seq_chars)
+  (
+    atom23_xyz,
+    atom23_mask,
+    atom14_mask,
+    atom37_xyz,
+    atom37_mask,
+    residue_idx,
+    pdb_res_id,
+    asym_id,
+    chain_ids,
+    wt_seq_str,
+  ) = _populate_atom_arrays(kept_rows)
+
+  num_l = len(kept_rows)
   aatype_aminx = _encode_aminx_seq(wt_seq_str)
   aatype_caliby = _AMINX_TO_CALIBY_NP[aatype_aminx]
 
   raw_cands = getattr(spec, "sequences_to_score", None)
   if raw_cands:
-    cand_rows = [_encode_aminx_seq(str(s)) for s in raw_cands]
-    candidates = np.stack(cand_rows, axis=0)
+    candidates = np.stack([_encode_aminx_seq(str(s)) for s in raw_cands], axis=0)
   else:
     candidates = aatype_aminx[None, :]
 
   return CalibyPrepared(
     atom23_xyz=atom23_xyz,
     atom23_mask=atom23_mask,
-    token_mask=token_mask,
-    residue_idx=np.asarray(res_idx_list, dtype=np.int32),
+    token_mask=np.ones((num_l,), dtype=np.float32),
+    residue_idx=residue_idx,
     token_idx=np.arange(num_l, dtype=np.int32),
-    asym_id=np.asarray(asym_list, dtype=np.int32),
-    entity_id=np.asarray(asym_list, dtype=np.int32),
+    asym_id=asym_id,
+    entity_id=asym_id.copy(),
     sym_id=np.zeros((num_l,), dtype=np.int32),
     aatype_aminx=aatype_aminx,
     aatype_caliby=aatype_caliby,
     candidate_sequences_aminx=candidates,
+    pdb_res_id=pdb_res_id,
+    chain_ids=chain_ids,
+    atom14_mask=atom14_mask,
+    atom37_xyz=atom37_xyz,
+    atom37_mask=atom37_mask,
   )
+
+
+def _align_conformer_ensemble(
+  conformers: Sequence[CalibyPrepared],
+  options: CalibyOptions,
+) -> tuple[CalibyPrepared, ...]:
+  """Validate alignment and apply ``use_primary_res_type`` across conformer-file ensembles.
+
+  Matches upstream ``_validate_ensemble_alignment`` (``seq_des_utils.py:1025-1040``) and
+  ``use_primary_res_type`` (``seq_des_utils.py:236-248``).
+  """
+  if not conformers:
+    raise PottsInputError("caliby_empty_conformer_ensemble")
+
+  primary = conformers[0]
+  num_l = int(primary.atom23_xyz.shape[0])
+  ignore_mismatch = bool(options.ensemble_ignore_res_idx_mismatch)
+  use_primary_res = bool(options.use_primary_res_type)
+
+  aligned: list[CalibyPrepared] = [primary]
+  for conf_idx, conf in enumerate(conformers[1:], start=1):
+    conf_l = int(conf.atom23_xyz.shape[0])
+    if conf_l != num_l:
+      msg = (
+        f"Conformer {conf_idx} length {conf_l} does not match primary conformer length {num_l}; "
+        "all ensemble conformers must have the same number of resolved residues."
+      )
+      raise ValueError(msg)
+
+    if not ignore_mismatch:
+      if not np.array_equal(conf.asym_id, primary.asym_id):
+        msg = (
+          f"Chain ID mismatch between conformer 0 and conformer {conf_idx}. "
+          "If positions are not aligned, aggregation of Potts parameters will be incorrect. "
+          "If this was intentional, set ensemble_ignore_res_idx_mismatch=True."
+        )
+        raise ValueError(msg)
+      res_idx_mismatch = not np.array_equal(conf.residue_idx, primary.residue_idx)
+      pdb_res_mismatch = (
+        conf.pdb_res_id is not None
+        and primary.pdb_res_id is not None
+        and not np.array_equal(conf.pdb_res_id, primary.pdb_res_id)
+      )
+      if res_idx_mismatch or pdb_res_mismatch:
+        msg = (
+          f"Residue index mismatch between conformer 0 and conformer {conf_idx}. "
+          "If positions are not aligned, aggregation of Potts parameters will be incorrect. "
+          "If this was intentional, set ensemble_ignore_res_idx_mismatch=True."
+        )
+        raise ValueError(msg)
+
+    aligned_conf = (
+      conf._replace(
+        aatype_aminx=primary.aatype_aminx.copy(),
+        aatype_caliby=primary.aatype_caliby.copy(),
+      )
+      if use_primary_res
+      else conf
+    )
+    aligned.append(aligned_conf)
+
+  return tuple(aligned)
+
+
+def _prepare_structure(item: Any, spec: Any) -> CalibyPrepared:  # noqa: ANN401
+  """Prepare a single structure or multi-PDB conformer-file ensemble for Caliby."""
+  if isinstance(item, CalibyPrepared):
+    return item
+  if isinstance(item, Sequence) and not isinstance(item, (str, bytes, Path)):
+    if len(item) == 0:
+      raise PottsInputError("caliby_empty_conformer_ensemble")
+    raw_confs = [_prepare_single_structure(sub, spec) for sub in item]
+    if len(raw_confs) == 1:
+      return raw_confs[0]
+    aligned = _align_conformer_ensemble(raw_confs, _options(spec))
+    return aligned[0]._replace(conformers=aligned)
+  return _prepare_single_structure(item, spec)
+
+
+def _derive_struct_key(dropout_key: jax.Array, seed: int, idx: int) -> jax.Array:
+  """Derive a per-structure PRNG key via chained ``fold_in``."""
+  return jax.random.fold_in(jax.random.fold_in(dropout_key, int(seed)), int(idx))
+
+
+def _derive_sample_key(dropout_key: jax.Array, seed: int, idx: int, t_idx: int) -> jax.Array:
+  """Derive a per-(structure, temperature) PRNG key via chained ``fold_in``."""
+  return jax.random.fold_in(
+    jax.random.fold_in(jax.random.fold_in(dropout_key, int(seed)), int(idx)),
+    int(t_idx),
+  )
+
+
+def _resolve_sampling_temperatures(spec: Any, options: CalibyOptions) -> list[float]:  # noqa: ANN401
+  """Resolve Potts sampling temperatures from ``spec.temperature`` and ``options.potts_temperature``.
+
+  When ``spec.temperature`` is omitted/``None``, uses ``options.potts_temperature``.
+  When a single-temperature ``spec`` (e.g. ``SamplingSpecification`` whose unset
+  default resolved to ``(0.1,)``) explicitly overrides ``options.potts_temperature``
+  away from its default ``0.01``, ``options.potts_temperature`` takes precedence.
+  Multi-temperature sweeps on ``spec.temperature`` are always preserved.
+  """
+  opt_temp = float(options.potts_temperature)
+  temps_raw = getattr(spec, "temperature", None)
+  if temps_raw is None:
+    return [opt_temp]
+  if isinstance(temps_raw, (int, float)) and not isinstance(temps_raw, bool):
+    if opt_temp != _DEFAULT_POTTS_TEMPERATURE:
+      return [opt_temp]
+    return [float(temps_raw)]
+  temps = [float(t) for t in temps_raw]
+  if not temps:
+    return [opt_temp]
+  if len(temps) == 1 and opt_temp != _DEFAULT_POTTS_TEMPERATURE:
+    return [opt_temp]
+  return temps
+
+
+def _dense_reciprocal_edge_mask(
+  e_idx: jax.Array,
+  tok_mask: jax.Array,
+  k_neighbors_potts: int,
+) -> jax.Array:
+  """Build dense ``(L, L)`` reciprocal kNN edge presence mask for ensemble aggregation."""
+  num_l = tok_mask.shape[0]
+  k_eff = min(k_neighbors_potts, e_idx.shape[1])
+  e_trunc = e_idx[:, :k_eff]
+  row_idx = jnp.arange(num_l, dtype=jnp.int32)[:, None]
+  non_self = (e_trunc != row_idx).astype(jnp.float32)
+  pair_valid = tok_mask[:, None] * tok_mask[None, :]
+  valid_trunc = jnp.take_along_axis(pair_valid, e_trunc, axis=1) * non_self
+  rows_2d = jnp.broadcast_to(row_idx, (num_l, k_eff))
+  adj = jnp.zeros((num_l, num_l), dtype=jnp.float32).at[rows_2d, e_trunc].add(valid_trunc)
+  return ((adj > 0) & (jnp.swapaxes(adj, 0, 1) > 0)).astype(jnp.float32)
+
+
+def _build_conformer_stacks(
+  aligned_confs: Sequence[CalibyPrepared],
+  options: CalibyOptions,
+  *,
+  use_gaussian: bool,
+  key: jax.Array,
+) -> tuple[
+  jax.Array,
+  jax.Array,
+  jax.Array,
+  jax.Array,
+  jax.Array,
+  jax.Array,
+  jax.Array,
+  jax.Array,
+]:
+  """Stack conformer arrays and optionally expand with Gaussian coordinate perturbations."""
+  xyz_stack = jnp.stack([jnp.asarray(c.atom23_xyz, dtype=jnp.float32) for c in aligned_confs])
+  mask23_stack = jnp.stack([jnp.asarray(c.atom23_mask, dtype=jnp.float32) for c in aligned_confs])
+  tok_mask_stack = jnp.stack([jnp.asarray(c.token_mask, dtype=jnp.float32) for c in aligned_confs])
+  res_idx_stack = jnp.stack([jnp.asarray(c.residue_idx, dtype=jnp.int32) for c in aligned_confs])
+  tok_idx_stack = jnp.stack([jnp.asarray(c.token_idx, dtype=jnp.int32) for c in aligned_confs])
+  asym_stack = jnp.stack([jnp.asarray(c.asym_id, dtype=jnp.int32) for c in aligned_confs])
+  ent_stack = jnp.stack([jnp.asarray(c.entity_id, dtype=jnp.int32) for c in aligned_confs])
+  sym_stack = jnp.stack([jnp.asarray(c.sym_id, dtype=jnp.int32) for c in aligned_confs])
+
+  if not use_gaussian:
+    return (
+      xyz_stack,
+      mask23_stack,
+      tok_mask_stack,
+      res_idx_stack,
+      tok_idx_stack,
+      asym_stack,
+      ent_stack,
+      sym_stack,
+    )
+
+  n_base = xyz_stack.shape[0]
+  n_gauss = options.ensemble_conformers
+  if n_base == 1:
+    xyz_stack = generate_gaussian_ensemble(
+      xyz_stack[0],
+      mask23_stack[0],
+      num_conformers=n_gauss,
+      noise_std=options.ensemble_noise_std,
+      key=key,
+    )
+  else:
+    conf_keys = jax.random.split(key, n_base)
+
+    def _noise_one(args: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+      c_xyz, c_m23, c_key = args
+      return generate_gaussian_ensemble(
+        c_xyz,
+        c_m23,
+        num_conformers=n_gauss,
+        noise_std=options.ensemble_noise_std,
+        key=c_key,
+      )
+
+    noised = jax.lax.map(_noise_one, (xyz_stack, mask23_stack, conf_keys))
+    xyz_stack = noised.reshape(n_base * n_gauss, *xyz_stack.shape[1:])
+
+  return (
+    xyz_stack,
+    jnp.repeat(mask23_stack, n_gauss, axis=0),
+    jnp.repeat(tok_mask_stack, n_gauss, axis=0),
+    jnp.repeat(res_idx_stack, n_gauss, axis=0),
+    jnp.repeat(tok_idx_stack, n_gauss, axis=0),
+    jnp.repeat(asym_stack, n_gauss, axis=0),
+    jnp.repeat(ent_stack, n_gauss, axis=0),
+    jnp.repeat(sym_stack, n_gauss, axis=0),
+  )
+
+
+def _potts_21_with_graph(
+  model: CalibyModel,
+  prep: CalibyPrepared,
+  options: CalibyOptions,
+  *,
+  key: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array | None, jax.Array, jax.Array]:
+  """Compute 21-state Aminx-order Potts parameters plus ``(edge_idx, mask_i, mask_ij)``.
+
+  Supports both single-structure inference, synthetic Gaussian conformer ensembles
+  (``ensemble_conformers > 1`` and ``ensemble_noise_std > 0``), and multi-PDB
+  conformer-file ensembles (``prep.conformers``). Conformer evaluations run via
+  ``jax.lax.map`` with zero Python loops and zero ``jax.vmap`` (L-DRV R1 compliant).
+  """
+  has_file_ensemble = prep.conformers is not None and len(prep.conformers) > 1
+  use_gaussian = options.ensemble_conformers > 1 and options.ensemble_noise_std > 0.0
+
+  if not has_file_ensemble and not use_gaussian:
+    xyz = jnp.asarray(prep.atom23_xyz, dtype=jnp.float32)
+    mask23 = jnp.asarray(prep.atom23_mask, dtype=jnp.float32)
+    tok_mask = jnp.asarray(prep.token_mask, dtype=jnp.float32)
+    res_idx = jnp.asarray(prep.residue_idx, dtype=jnp.int32)
+    tok_idx = jnp.asarray(prep.token_idx, dtype=jnp.int32)
+    asym_id = jnp.asarray(prep.asym_id, dtype=jnp.int32)
+    ent_id = jnp.asarray(prep.entity_id, dtype=jnp.int32)
+    sym_id = jnp.asarray(prep.sym_id, dtype=jnp.int32)
+
+    out = model(xyz, mask23, tok_mask, res_idx, tok_idx, asym_id, ent_id, sym_id)
+    h_21, j_21 = slice_potts_params(out.h_32, out.j_32, to_aminx_alphabet=True)
+    num_l = int(tok_mask.shape[0])
+    k_eff = min(model.potts_decoder.k_neighbors_potts, out.e_idx.shape[1])
+    if k_eff < num_l:
+      e_trunc = out.e_idx[:, :k_eff]
+      row_idx = jnp.arange(num_l, dtype=jnp.int32)[:, None]
+      non_self = (e_trunc != row_idx).astype(jnp.float32)
+      mask_ij = non_self * tok_mask[:, None] * tok_mask[e_trunc]
+      return h_21, j_21, e_trunc, tok_mask, mask_ij
+    non_self_dense = 1.0 - jnp.eye(num_l, dtype=jnp.float32)
+    mask_ij_dense = non_self_dense * tok_mask[:, None] * tok_mask[None, :]
+    return h_21, j_21, None, tok_mask, mask_ij_dense
+
+  if has_file_ensemble:
+    assert prep.conformers is not None  # noqa: S101
+    aligned_confs = _align_conformer_ensemble(prep.conformers, options)
+  else:
+    aligned_confs = (prep,)
+
+  stacks = _build_conformer_stacks(aligned_confs, options, use_gaussian=use_gaussian, key=key)
+  tok_mask_stack = stacks[2]
+  k_potts = model.potts_decoder.k_neighbors_potts
+
+  def _eval_conformer(
+    conf_in: tuple[
+      jax.Array,
+      jax.Array,
+      jax.Array,
+      jax.Array,
+      jax.Array,
+      jax.Array,
+      jax.Array,
+      jax.Array,
+    ],
+  ) -> tuple[jax.Array, jax.Array, jax.Array]:
+    c_xyz, c_m23, c_tok, c_res, c_tidx, c_asym, c_ent, c_sym = conf_in
+    out_c = model(c_xyz, c_m23, c_tok, c_res, c_tidx, c_asym, c_ent, c_sym)
+    valid_edge_c = _dense_reciprocal_edge_mask(out_c.e_idx, c_tok, k_potts)
+    return out_c.h_32, out_c.j_32, valid_edge_c
+
+  h_stack, j_stack, valid_edge_stack = jax.lax.map(_eval_conformer, stacks)
+
+  h_32, j_32, mask_i_agg, mask_ij_agg = aggregate_ensemble_potts_params(
+    h_stack,
+    j_stack,
+    mask_i=tok_mask_stack,
+    valid_edge=valid_edge_stack,
+    return_masks=True,
+  )
+  h_21, j_21 = slice_potts_params(h_32, j_32, to_aminx_alphabet=True)
+  return h_21, j_21, None, mask_i_agg, mask_ij_agg
 
 
 def _potts_21_in_aminx_order(
@@ -387,49 +976,13 @@ def _potts_21_in_aminx_order(
   prep: CalibyPrepared,
   options: CalibyOptions,
   seed: int,
+  *,
+  key: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
   """Compute 21-state Potts parameters ``(h_21, J_21)`` in Aminx canonical alphabet order."""
-  xyz = jnp.asarray(prep.atom23_xyz, dtype=jnp.float32)
-  mask23 = jnp.asarray(prep.atom23_mask, dtype=jnp.float32)
-  tok_mask = jnp.asarray(prep.token_mask, dtype=jnp.float32)
-  res_idx = jnp.asarray(prep.residue_idx, dtype=jnp.int32)
-  tok_idx = jnp.asarray(prep.token_idx, dtype=jnp.int32)
-  asym_id = jnp.asarray(prep.asym_id, dtype=jnp.int32)
-  ent_id = jnp.asarray(prep.entity_id, dtype=jnp.int32)
-  sym_id = jnp.asarray(prep.sym_id, dtype=jnp.int32)
-
-  if options.ensemble_conformers > 1 and options.ensemble_noise_std > 0.0:
-    ens_xyz = generate_gaussian_ensemble(
-      xyz,
-      mask23,
-      num_conformers=options.ensemble_conformers,
-      noise_std=options.ensemble_noise_std,
-      key=jax.random.PRNGKey(seed),
-    )
-    h_list: list[jax.Array] = []
-    j_list: list[jax.Array] = []
-    for c_idx in range(ens_xyz.shape[0]):
-      out_c = model(
-        ens_xyz[c_idx],
-        mask23,
-        tok_mask,
-        res_idx,
-        tok_idx,
-        asym_id,
-        ent_id,
-        sym_id,
-      )
-      h_list.append(out_c.h_32)
-      j_list.append(out_c.j_32)
-    h_32, j_32 = aggregate_ensemble_potts_params(
-      jnp.stack(h_list, axis=0),
-      jnp.stack(j_list, axis=0),
-    )
-  else:
-    out = model(xyz, mask23, tok_mask, res_idx, tok_idx, asym_id, ent_id, sym_id)
-    h_32, j_32 = out.h_32, out.j_32
-
-  return slice_potts_params(h_32, j_32, to_aminx_alphabet=True)
+  eff_key = jax.random.PRNGKey(int(seed)) if key is None else key
+  h_21, j_21, _, _, _ = _potts_21_with_graph(model, prep, options, key=eff_key)
+  return h_21, j_21
 
 
 class _CalibyStages:
@@ -471,12 +1024,13 @@ class _CalibyStages:
     dropout_key: jax.Array,
     seed: int,
   ) -> Mapping[str, jax.Array]:
+    """Run deterministic Euler EDM sidechain packing returning Atom37 ``(B, L, 37, 3)``."""
     packer = cast("CalibySidechainMLP", self._model)
     packed_rows: list[jax.Array] = []
     seq_rows: list[jax.Array] = []
     for idx, item in enumerate(prepared):
-      step_key = jax.random.fold_in(dropout_key, seed + idx)
-      packed = edm_sidechain_sample(
+      step_key = _derive_struct_key(dropout_key, seed, idx)
+      packed = sample_sidechains_atom37(
         packer,
         jnp.asarray(item.atom23_xyz, dtype=jnp.float32),
         jnp.asarray(item.atom23_mask, dtype=jnp.float32),
@@ -488,10 +1042,6 @@ class _CalibyStages:
         jnp.asarray(item.sym_id, dtype=jnp.int32),
         jnp.asarray(item.aatype_caliby, dtype=jnp.int32),
         num_steps=self._options.packer_num_steps,
-        sigma_min=self._options.packer_sigma_min,
-        sigma_max=self._options.packer_sigma_max,
-        rho=self._options.packer_rho,
-        s_churn=self._options.packer_s_churn,
         step_scale=self._options.packer_step_scale,
         key=step_key,
       )
@@ -499,7 +1049,7 @@ class _CalibyStages:
       seq_rows.append(jnp.asarray(item.aatype_aminx, dtype=jnp.int32)[None, None, :])
     return {
       "sequences": jnp.stack(seq_rows, axis=0),
-      "packed_atom23_xyz": jnp.stack(packed_rows, axis=0),
+      "packed_atom37_xyz": jnp.stack(packed_rows, axis=0),
     }
 
   def _run_potts_sample(
@@ -509,57 +1059,61 @@ class _CalibyStages:
     dropout_key: jax.Array,
     seed: int,
   ) -> Mapping[str, jax.Array]:
-    """Draw sequences from the Potts parameters (NOT a Gibbs sampler).
+    """Sample sequences from the Caliby Potts model via ``sample_potts`` (DLMC / Chromatic Gibbs).
 
-    Each sample is one random initial sequence drawn from the single-site fields alone, followed by
-    ONE parallel categorical draw at every position conditioned on that initial sequence. That is
-    not a Gibbs sweep (no sequential site updates, no convergence), so the draws are not distributed
-    as the Potts model ``exp(-E)/Z``. A real sampler is tracked as separate debt.
+    Vectorizes ``num_samples`` natively over the explicit ``(B, L)`` batch axis inside
+    :func:`aminx.families.caliby.potts_sampler.sample_potts` with exact ``-inf`` masking
+    for ``"X"`` and ``omit_aa`` / ``omit_aa_per_position``, and derives collision-free
+    per-``(seed, struct_idx, temp_idx)`` PRNG keys via chained ``jax.random.fold_in``.
     """
     num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
-    temps_raw = getattr(self._spec, "temperature", 0.01)
-    temps = (
-      [float(temps_raw)] if isinstance(temps_raw, (int, float)) else [float(t) for t in temps_raw]
-    )
+    temps = _resolve_sampling_temperatures(self._spec, self._options)
     seq_batches: list[jax.Array] = []
     energy_batches: list[jax.Array] = []
+
     for idx, item in enumerate(prepared):
       num_l = int(item.atom23_xyz.shape[0])
       omit_mask = _build_omit_mask(self._spec, num_l)
-      h_21, j_21 = _potts_21_in_aminx_order(potts_model, item, self._options, seed + idx)
-      tok_mask = jnp.asarray(item.token_mask, dtype=jnp.float32)
-      j_off = j_21 * (1.0 - jnp.eye(num_l, dtype=jnp.float32))[:, :, None, None]
-      gap_pen = (
-        jax.nn.one_hot(jnp.full((num_l,), 20, dtype=jnp.int32), 21, dtype=jnp.float32)
-        * self._options.omit_gap_penalty
+      ens_key = _derive_struct_key(dropout_key, seed, idx)
+      h_21, j_21, edge_idx, mask_i, mask_ij = _potts_21_with_graph(
+        potts_model,
+        item,
+        self._options,
+        key=ens_key,
       )
-      h_design = h_21 + gap_pen
+      asym_id = jnp.asarray(item.asym_id, dtype=jnp.int32)
+      j_sampler = j_21 if edge_idx is None else dense_to_sparse_potts_couplings(j_21, edge_idx)
 
       temp_seqs: list[jax.Array] = []
       temp_energies: list[jax.Array] = []
       for t_idx, temp in enumerate(temps):
-        t_eff = max(temp, 1e-4)
-        sample_keys = jax.random.split(
-          jax.random.fold_in(dropout_key, seed + idx * 100 + t_idx),
-          num_samples,
+        t_eff = max(float(temp), 1e-4)
+        sample_key = _derive_sample_key(dropout_key, seed, idx, t_idx)
+        sampled_seqs, sampled_energies = sample_potts(
+          h_21,
+          j_sampler,
+          edge_idx=edge_idx,
+          mask_i=mask_i,
+          mask_ij=mask_ij,
+          num_samples=num_samples,
+          num_sweeps=self._options.potts_sweeps,
+          temperature=t_eff,
+          temperature_init=self._options.temperature_init,
+          annealing_fraction=self._options.annealing_fraction,
+          proposal=self._options.potts_proposal,
+          rejection_step=self._options.rejection_step,
+          regularization=self._options.regularization,
+          asym_id=asym_id,
+          omit_mask=omit_mask,
+          alphabet=AMINX21_ALPHABET,
+          ban_unknown=True,
+          key=sample_key,
         )
-        s_list: list[jax.Array] = []
-        e_list: list[jax.Array] = []
-        for s_key in sample_keys:
-          k_init, k_sweep = jax.random.split(s_key, 2)
-          init_logits = _apply_omit_mask(-h_design / t_eff, omit_mask)
-          cur_seq = jax.random.categorical(k_init, init_logits, axis=-1)
-          cur_oh = jax.nn.one_hot(cur_seq, 21, dtype=jnp.float32) * tok_mask[:, None]
-          local_field = h_design + jnp.einsum("ijab,jb->ia", j_off, cur_oh)
-          sweep_logits = _apply_omit_mask(-local_field / t_eff, omit_mask)
-          sampled_seq = jax.random.categorical(k_sweep, sweep_logits, axis=-1).astype(jnp.int32)
-          e_val = compute_caliby_potts_energy(h_21, j_21, sampled_seq, tok_mask)
-          s_list.append(sampled_seq)
-          e_list.append(e_val)
-        temp_seqs.append(jnp.stack(s_list, axis=0))
-        temp_energies.append(jnp.stack(e_list, axis=0))
+        temp_seqs.append(sampled_seqs.astype(jnp.int32))
+        temp_energies.append(sampled_energies.astype(jnp.float32))
       seq_batches.append(jnp.stack(temp_seqs, axis=1))
       energy_batches.append(jnp.stack(temp_energies, axis=1))
+
     return {
       "sequences": jnp.stack(seq_batches, axis=0),
       "energy": jnp.stack(energy_batches, axis=0),
@@ -608,12 +1162,17 @@ class _CalibyStages:
     if self._purpose == "score:energy":
       energy_rows: list[jax.Array] = []
       cand_ids: list[jax.Array] = []
-      for item in prepared:
+      for idx, item in enumerate(prepared):
         _ = _build_omit_mask(self._spec, int(item.atom23_xyz.shape[0]))
-        h_21, j_21 = _potts_21_in_aminx_order(potts_model, item, self._options, seed)
+        ens_key = _derive_struct_key(dropout_key, seed, idx)
+        h_21, j_21, _, mask_i, _ = _potts_21_with_graph(
+          potts_model,
+          item,
+          self._options,
+          key=ens_key,
+        )
         cands = jnp.asarray(item.candidate_sequences_aminx, dtype=jnp.int32)
-        tok_mask = jnp.asarray(item.token_mask, dtype=jnp.float32)
-        energies = compute_caliby_potts_energy(h_21, j_21, cands, tok_mask)
+        energies = compute_caliby_potts_energy(h_21, j_21, cands, mask_i)
         energy_rows.append(energies.astype(jnp.float32))
         cand_ids.append(jnp.arange(cands.shape[0], dtype=jnp.int32))
       return {
@@ -624,10 +1183,16 @@ class _CalibyStages:
     if self._purpose in ("score:logits", "score:nll"):
       logit_rows: list[jax.Array] = []
       nll_rows: list[jax.Array] = []
-      for item in prepared:
+      for idx, item in enumerate(prepared):
         num_l = int(item.atom23_xyz.shape[0])
         omit_mask = _build_omit_mask(self._spec, num_l)
-        h_21, j_21 = _potts_21_in_aminx_order(potts_model, item, self._options, seed)
+        ens_key = _derive_struct_key(dropout_key, seed, idx)
+        h_21, j_21, _, _, _ = _potts_21_with_graph(
+          potts_model,
+          item,
+          self._options,
+          key=ens_key,
+        )
         wt_oh = jax.nn.one_hot(
           jnp.asarray(item.aatype_aminx, dtype=jnp.int32),
           21,
@@ -653,6 +1218,24 @@ class _CalibyStages:
     return self._run_potts_sample(potts_model, prepared, dropout_key, seed)
 
 
+def _apply_multichain_encoding(
+  skeleton: eqx.Module,
+  *,
+  use_multichain_encoding: bool,
+) -> eqx.Module:
+  """Set ``use_multichain_encoding`` on a ``CalibyModel`` or ``CalibySidechainMLP`` skeleton."""
+  old_emb = cast("CalibyPositionalEncodings", skeleton.mpnn.features.embeddings)  # type: ignore[attr-defined]
+  if old_emb.use_multichain_encoding == use_multichain_encoding:
+    return skeleton
+  new_emb = CalibyPositionalEncodings(
+    num_embeddings=int(old_emb.linear.weight.shape[0]),
+    max_relative_feature=old_emb.max_relative_feature,
+    use_multichain_encoding=use_multichain_encoding,
+    key=jax.random.PRNGKey(0),
+  )
+  return eqx.tree_at(lambda m: m.mpnn.features.embeddings, skeleton, new_emb)
+
+
 def _load_caliby_eqx(path: Path, checkpoint_id: str) -> eqx.Module:
   base_path = Path(str(path).removesuffix(".zst"))
   manifest_path = base_path.with_suffix(".manifest.json")
@@ -667,6 +1250,10 @@ def _load_caliby_eqx(path: Path, checkpoint_id: str) -> eqx.Module:
     meta = json.loads(manifest_path.read_text(encoding="utf-8"))
     kind = str(meta.get("kind", kind))
     model_version = int(meta.get("model_version", model_version))
+
+  default_use_mc = (kind == "packer") or (checkpoint_id == "soluble_caliby_v1")
+  use_multichain_encoding = bool(meta.get("use_multichain_encoding", default_use_mc))
+
   if kind == "packer":
     skeleton: eqx.Module = CalibySidechainMLP(
       in_channels=int(meta.get("in_channels", 230)),
@@ -678,6 +1265,9 @@ def _load_caliby_eqx(path: Path, checkpoint_id: str) -> eqx.Module:
       update_decoder_edges=bool(meta.get("update_decoder_edges", True)),
       has_w_out=bool(meta.get("has_w_out", True)),
       sigma_data=float(meta.get("sigma_data", 1.0)),
+      s_min=float(meta.get("s_min", EDM_DEFAULT_S_MIN)),
+      s_max=float(meta.get("s_max", EDM_DEFAULT_S_MAX)),
+      rho=float(meta.get("rho", EDM_DEFAULT_RHO)),
       key=jax.random.PRNGKey(0),
     )
   else:
@@ -693,6 +1283,9 @@ def _load_caliby_eqx(path: Path, checkpoint_id: str) -> eqx.Module:
       bg_dim=int(meta.get("bg_dim", 1)),
       key=jax.random.PRNGKey(0),
     )
+
+  skeleton = _apply_multichain_encoding(skeleton, use_multichain_encoding=use_multichain_encoding)
+
   if path.suffix == ".zst":
     import io  # noqa: PLC0415
 
@@ -741,6 +1334,9 @@ class CalibyDriver:
 
   def load(self, spec: Any) -> eqx.Module:  # noqa: ANN401
     """Load a converted ``CalibyModel`` or ``CalibySidechainMLP`` checkpoint.
+
+    Sequence design (Potts) and sidechain packing (EDM diffusion) remain separate
+    single-checkpoint runs, matching upstream ``CalibyModel.sample`` vs ``sidechain_pack``.
 
     Parameters
     ----------
@@ -792,7 +1388,7 @@ class CalibyDriver:
     raise ValueError(msg)
 
   def batches(self, spec: Any) -> Iterator[FamilyBatch]:  # noqa: ANN401
-    """Yield one ``FamilyBatch`` per input structure.
+    """Yield one ``FamilyBatch`` per input structure or conformer-file ensemble.
 
     Parameters
     ----------
@@ -907,7 +1503,7 @@ class CalibyDriver:
         raise ValueError(msg)
       return {
         "sequences": SinkArraySpec(dims=("N_samples", "D_temp", "L"), dtype="int32", attrs={}),
-        "packed_atom23_xyz": SinkArraySpec(dims=("L", "A", "3"), dtype="float32", attrs={}),
+        "packed_atom37_xyz": SinkArraySpec(dims=("L", "A", "3"), dtype="float32", attrs={}),
       }
     if purpose == "score:energy":
       return {
