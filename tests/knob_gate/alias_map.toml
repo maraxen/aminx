@@ -3954,11 +3954,10 @@ note = "Upstream rejection_step (inference.yaml:24, default false) toggles Metro
 
 [[row]]
 ref = "caliby_inference__potts_only_cond"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3241"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx driver; belongs to positional sequence conditioning (#3241). Upstream zeroes the model-level seq_cond_mask but keeps it in the Potts model (atom_mpnn_denoiser.py:168-176)."
+targets = ["potts_only_cond"]
+equivalence = "semantic"
+parity_test_ids = ["tests/families/caliby/test_driver_constraints.py::test_knob_semantics_potts_only_cond"]
+note = "Upstream potts_only_cond (inference.yaml:25, atom_mpnn_denoiser.py:168-176) zeroes model-level seq_cond_mask while retaining Potts-level sequence conditioning (always active for distill/student-seq_des checkpoints). aminx CalibyOptions.potts_only_cond implements the same behavior in CalibyDriver (#3241)."
 
 [[row]]
 ref = "caliby_inference__scn_packing_num_steps"
@@ -3990,11 +3989,10 @@ note = "Upstream ckpt_name_or_path (eval/sampling/seq_des.yaml:6, weights.py:11-
 
 [[row]]
 ref = "caliby_run__pos_constraint_csv"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3241"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx. Upstream fixed_pos_seq / fixed_pos_scn / fixed_pos_override_seq / pos_restrict_aatype / symmetry columns (seq_des_utils.py:553-996) have no aminx equivalent in CalibyDriver."
+targets = ["pos_constraint_csv"]
+equivalence = "semantic"
+parity_test_ids = ["tests/families/caliby/test_driver_constraints.py::test_knob_semantics_pos_constraint_csv"]
+note = "Upstream pos_constraint_csv (eval/sampling/seq_des.yaml:18, seq_des_utils.py:553-996) parses 5-column per-PDB constraints (fixed_pos_seq, fixed_pos_scn, fixed_pos_override_seq, pos_restrict_aatype, symmetry_pos). aminx CalibyOptions.pos_constraint_csv wires parse_pos_constraint_csv, resolve_pos_constraints, validate_constraints_for_checkpoint, fold_symmetry_pos, and unfold_symmetry_pos into CalibyDriver (#3241)."
 
 [[row]]
 ref = "caliby_run__run_self_consistency_eval"

@@ -602,6 +602,15 @@ def init_sampling_masks(
     msg = f"Expected 2D or 3D mask_sample, got ndim={mask_sample.ndim}"
     raise ValueError(msg)
 
+  if pos_restrict_aatype is not None:
+    restrict_pos, allowed_aa = pos_restrict_aatype
+    rp = jnp.broadcast_to(
+      restrict_pos.astype(jnp.bool_)[..., None],
+      (batch_size, seq_len, num_states),
+    )
+    aa = jnp.broadcast_to(allowed_aa.astype(jnp.bool_), (batch_size, seq_len, num_states))
+    mask_s = jnp.where(rp, aa, mask_s)
+
   if ban_unknown and num_states >= _STANDARD_AA_COUNT + 1:
     mask_s = mask_s.at[:, :, _STANDARD_AA_COUNT:].set(False)
 
@@ -615,17 +624,6 @@ def init_sampling_masks(
     if om.ndim == 2:
       om = jnp.broadcast_to(om[None, :, :], (batch_size, seq_len, num_states))
     mask_s = mask_s & (~om)
-
-  if pos_restrict_aatype is not None:
-    restrict_pos, allowed_aa = pos_restrict_aatype
-    rp = jnp.broadcast_to(
-      restrict_pos.astype(jnp.bool_)[..., None],
-      (batch_size, seq_len, num_states),
-    )
-    aa = jnp.broadcast_to(allowed_aa.astype(jnp.bool_), (batch_size, seq_len, num_states))
-    if ban_unknown and num_states >= _STANDARD_AA_COUNT + 1:
-      aa = aa.at[:, :, _STANDARD_AA_COUNT:].set(False)
-    mask_s = jnp.where(rp, aa, mask_s)
 
   allowed_count = jnp.sum(mask_s.astype(jnp.int32), axis=-1)  # (B, L)
   mask_mutatable = allowed_count > 1
@@ -679,6 +677,7 @@ def potts_proposal_gibbs(
         method=lcp_method,
         min_coverage=lcp_min_coverage,
         num_states=num_states,
+        dtype=u_i.dtype,
         return_grad=True,
       )
       u_i = u_i + 0.5 * grad_lcp
@@ -691,6 +690,7 @@ def potts_proposal_gibbs(
         method=lcp_method,
         min_coverage=lcp_min_coverage,
         num_states=num_states,
+        dtype=u_i.dtype,
         return_grad=False,
       )
     u_tot = u_tot + u_pen
@@ -741,6 +741,7 @@ def potts_proposal_dlmc(
         method=lcp_method,
         min_coverage=lcp_min_coverage,
         num_states=num_states,
+        dtype=dtype,
         return_grad=True,
       )
       grad_cur = jnp.take_along_axis(grad_lcp, S[..., None], axis=-1)
@@ -754,6 +755,7 @@ def potts_proposal_dlmc(
         method=lcp_method,
         min_coverage=lcp_min_coverage,
         num_states=num_states,
+        dtype=dtype,
         return_grad=False,
       )
     u_tot = u_tot + u_pen
