@@ -161,36 +161,102 @@ class LaserOptions:
 
 @dataclass(frozen=True)
 class CalibyOptions:
-  """Options for Caliby Potts and sidechain diffusion family execution.
+  """Options for Caliby Potts sequence design and EDM sidechain diffusion packing.
 
   Attributes
   ----------
   checkpoint_id : str | None
     Caliby checkpoint identifier (e.g. ``"caliby"``, ``"soluble_caliby"``,
-    ``"caliby_distill"``, ``"caliby_packer_010"``). ``None`` defers to
-    ``RunSpecification.checkpoint_id``, then to ``caliby``; when both are set they must agree.
-    A packer identifier (``caliby_packer_000`` / ``010`` / ``030``) selects the sidechain packer.
+    ``"soluble_caliby_v1"``, ``"caliby_distill"``, ``"caliby_packer_010"``).
+    ``None`` defers to ``RunSpecification.checkpoint_id``, then to ``"caliby"``;
+    when both are set they must agree. A packer identifier
+    (``caliby_packer_000`` / ``010`` / ``030``) selects the sidechain packer
+    (kept as a separate run from sequence design, matching upstream).
   ensemble_conformers : int
-    Number of Gaussian noise conformers whose Potts parameters are averaged
-    (read by the driver; ``1`` disables the ensemble).
+    Number of Gaussian-perturbed conformers whose Potts parameters are averaged
+    (``1`` disables synthetic Gaussian conformers; when ``> 1`` and
+    ``ensemble_noise_std > 0``, all conformers including conformer 0 are noised,
+    matching upstream ``_generate_gaussian_conformers``).
   ensemble_noise_std : float
-    Standard deviation in angstroms of the coordinate perturbation used to generate
-    each ensemble conformer (read by the driver; ``0.0`` disables the ensemble).
+    Standard deviation in Angstroms of the Gaussian coordinate perturbation used
+    to generate each ensemble conformer (``0.0`` disables Gaussian conformers).
+  use_primary_res_type : bool
+    For multi-PDB conformer-file ensembles, whether to use the residue types of
+    the primary (first) conformer across all conformers (upstream ``api.py:151``).
+  ensemble_ignore_res_idx_mismatch : bool
+    For multi-PDB conformer-file ensembles, whether to ignore residue-index and
+    chain-ID alignment mismatches across conformers (upstream ``inference.yaml:11``).
+  potts_proposal : Literal["dlmc", "chromatic"]
+    Potts MCMC proposal kernel: ``"dlmc"`` (Discrete Langevin Monte Carlo,
+    upstream default) or ``"chromatic"`` (Chromatic Gibbs).
+  potts_sweeps : int
+    Number of Potts MCMC sweeps (upstream ``inference.yaml:21`` default ``500``).
+  potts_temperature : float
+    Terminal sampling temperature for Potts annealing (upstream
+    ``inference.yaml:23`` default ``0.01``).
+  temperature_init : float
+    Initial temperature for linear Potts annealing schedule (upstream default ``1.0``).
+  annealing_fraction : float
+    Fraction of Potts MCMC iterations spent annealing from ``temperature_init``
+    to ``potts_temperature`` (upstream default ``0.8``).
+  regularization : Literal["LCP"] | None
+    Optional sequence complexity penalty: ``"LCP"`` (Chroma Local Composition
+    Perplexity, upstream ``inference.yaml:20`` default) or ``None``.
+  rejection_step : bool
+    Whether to apply Metropolis-Hastings accept/reject steps during Potts MCMC
+    (upstream ``inference.yaml:24`` default ``False``).
+  packer_num_steps : int
+    Number of deterministic Euler EDM integration steps for sidechain packing
+    (upstream ``inference.yaml:30`` default ``50``).
   packer_step_scale : float
-    Heun step scale of the sidechain packer sampler, matching upstream
-    ``edm_sidechain_sample`` (``1.5``).
+    Score multiplier for the Euler sidechain diffusion step (upstream
+    ``inference.yaml:31`` default ``1.5``).
   """
 
   checkpoint_id: str | None = None
   ensemble_conformers: int = 1
   ensemble_noise_std: float = 0.0
-  omit_gap_penalty: float = 1e6
-  packer_num_steps: int = 25
-  packer_sigma_min: float = 0.002
-  packer_sigma_max: float = 80.0
-  packer_rho: float = 7.0
-  packer_s_churn: float = 0.0
+  use_primary_res_type: bool = True
+  ensemble_ignore_res_idx_mismatch: bool = False
+  potts_proposal: Literal["dlmc", "chromatic"] = "dlmc"
+  potts_sweeps: int = 500
+  potts_temperature: float = 0.01
+  temperature_init: float = 1.0
+  annealing_fraction: float = 0.8
+  regularization: Literal["LCP"] | None = "LCP"
+  rejection_step: bool = False
+  packer_num_steps: int = 50
   packer_step_scale: float = 1.5
+
+  def __post_init__(self) -> None:
+    """Validate Caliby inference options at construction time."""
+    if self.ensemble_conformers < 1:
+      msg = f"ensemble_conformers must be >= 1, got {self.ensemble_conformers}"
+      raise ValueError(msg)
+    if self.ensemble_noise_std < 0.0:
+      msg = f"ensemble_noise_std must be >= 0.0, got {self.ensemble_noise_std}"
+      raise ValueError(msg)
+    if self.potts_proposal not in ("dlmc", "chromatic"):
+      msg = f"Unknown potts_proposal {self.potts_proposal!r}; expected 'dlmc' or 'chromatic'"
+      raise ValueError(msg)
+    if self.potts_sweeps < 0:
+      msg = f"potts_sweeps must be >= 0, got {self.potts_sweeps}"
+      raise ValueError(msg)
+    if self.potts_temperature <= 0.0:
+      msg = f"potts_temperature must be > 0.0, got {self.potts_temperature}"
+      raise ValueError(msg)
+    if self.temperature_init <= 0.0:
+      msg = f"temperature_init must be > 0.0, got {self.temperature_init}"
+      raise ValueError(msg)
+    if not (0.0 <= self.annealing_fraction <= 1.0):
+      msg = f"annealing_fraction must be in [0.0, 1.0], got {self.annealing_fraction}"
+      raise ValueError(msg)
+    if self.regularization not in (None, "LCP"):
+      msg = f"Unknown regularization {self.regularization!r}; expected None or 'LCP'"
+      raise ValueError(msg)
+    if self.packer_num_steps < 1:
+      msg = f"packer_num_steps must be >= 1, got {self.packer_num_steps}"
+      raise ValueError(msg)
 
 
 @dataclass(frozen=True)
