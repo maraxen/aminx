@@ -23,11 +23,16 @@ from aminx.types.protocols import ModelProtocol
 def make_reverse_jacobian_score_fn(model: ModelProtocol) -> tuple[Callable, Callable]:
   """Create a function to compute reverse-mode gradients of the score.
 
-  The returned function `grad_fn` takes the pre-computed `encoding` and
-  a one-hot `sequence` array, and returns a gradient of identical shape
-  (L, 21), representing `∂score / ∂one_hot[i, a]`.
+  The returned ``encode_fn`` accepts the optional ligand and side-chain context
+  keyword arguments supported by :func:`make_encoding_conditional_logits_split_fn`
+  (``ligand_coords``, ``ligand_atom_types``, ``ligand_mask``, ``atom_37``,
+  ``atom_37_mask``, ``fixed_mask``).
 
-  For a given mutation from WT amino acid `w` to mutant `m` at position `i`,
+  The returned function ``grad_fn`` takes the pre-computed ``encoding`` and
+  a one-hot ``sequence`` array, and returns a gradient of identical shape
+  (L, 21), representing ``∂score / ∂one_hot[i, a]``.
+
+  For a given mutation from WT amino acid ``w`` to mutant ``m`` at position ``i``,
   the first-order approximation of the change in score is given by:
       Δscore ≈ grad[i, m] - grad[i, w]
   """
