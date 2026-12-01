@@ -1,11 +1,37 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-11-30)
+
+### Added
+
+- **LASErMPNN PDB output sink and upstream hydrogen parity** (#304, #307, #313, #314, #3565, #3681): `LaserOptions.pdb_output_dir` writes sampled structures as PDB files via `proxide.write_pdb` (with optional `pdb_provenance="sidecar"`). Output follows upstream `run_inference.py` for titratable hydrogens and the backbone amide: histidine loses `HD1` at both heavy and protonated widths (residue name stays `HIS`); disulfide-bonded cysteine loses `HG`; protonated output gains a backbone `H` on non-proline residues with finite `phi` while heavy-width output is cleaned without it; unknown residues (`UNK`, LASEr letter `X`) name their two alpha hydrogens `HA2` and `HA3`. The `laser_h_out` parity vehicle records per-tier resolution.
+- **LASErMPNN fixed-coordinate preservation** (#3504, #317): `LaserOptions.keep_fixed_input_coords` (default `False`) preserves raw un-idealized input atom coordinates bitwise for non-repacked fixed residues (heavy and protonated layouts) and builds designed side chains directly on the raw input backbone (imputing virtual `CB` when absent, e.g. `GLY`).
+- **Caliby amino-acid omission constraints** (#3238, #317): `omit_aa` and `omit_aa_per_position` are wired into `-inf` logit masking in `CalibyDriver` for Potts checkpoints (initial/conditional sweep sampling and `score:logits` / `score:nll`), validating alphabet letters, bounds, and rejecting full-20-AA omission at any site while keeping unconstrained runs bitwise identical and sidechain packer checkpoints / other unsupported constraints explicitly refused.
+- **LigandMPNN side-chain conditioning in `score_conditionals` campaigns** (#3534, #317): `ScoreConditionalsUnit.fixed_mask` accepts an optional `(L,)` 0/1 mask revealing input-structure heavy side-chain atoms (`atom_37`) to the LigandMPNN encoder (`chain_mask = 1 - fixed_mask`), orthogonal to `ar_masks` sequence visibility. Included in row/input hashes and store attrs only when set.
+- **Decoded-last conditional probability mask helper** (#3266, #317): added `decoded_last_ar_mask(seq_len, position, ...)` to build strictly acyclic decoded-last masks matching upstream ProteinMPNN `--conditional_probs_only` (column `i` zero, row `i` ones off-diagonal), and documented `ScoringSpecification.ar_mask=None` (`full_context_ar_mask(L) = 1 - I`, cyclic multi-layer self-dependence) vs causal and backbone-only masks.
+- **FrustraMPNN pinned registry weights and API-layer parity** (#306, #315, #3679, #6841): added `megascale_default_la-true_esm-False_split1` to `family_weights.json` with sha256 verification and per-row Hub revision (`3070f2dd`), Ring 0 sealed-dump grading, and `s8_entry` API-layer parity. `FamilyCheckpoint` now supports an optional per-row `revision` field so individual family checkpoints can pin a newer Hub commit without bumping global `HF_REVISION`.
+- **Persistent JAX compilation cache at entry points** (#303, #3527): wired xtrax's JAX compilation cache configuration into aminx CLI, campaign runner, and MCP entry points, and updated compile telemetry reporting.
+
+### Fixed
+
+- **CHARMM residue and terminal-oxygen normalization before parsing** (#3505, #317): added `aminx.io.charmm` to normalize `HSD`/`HSE`/`HSP` -> `HIS` and protein `OT1` -> `O`, `OT2` -> `OXT` for PDB and mmCIF inputs across both proxide parse paths (`aminx.io.parsing.dispatch`, `aminx.host.prep`) and the ProDy LASEr featurizer (adding mmCIF support), preventing `HSP` from tokenizing as `X`, preventing loss of terminal `O`, and stopping C-terminal residues from routing into LASEr's ligand sink. Standard inputs and `HETATM` ligands are left untouched.
+- **Over-budget unsized axes are now tiled by default** (#3501, #317): `plan_axis_strategy` now defaults to `size_unsized_tiles=True` (explicit `False` remains supported), so every caller using a `default_batch_size=0` axis receives a positive budget-bounded `ChunkedMap(batch_size>=1)` instead of xtrax's `ChunkedMap(batch_size=0)` fallback.
+- **Split-path scoring no longer fabricates unused `decoding_order`** (#3625, #317): `_score_candidate_kernel` and `_score_pairs_kernel` no longer invoke `decoding_order_fn` when scoring under `full_context_ar_mask` or explicit `ar_mask`/`ar_masks`, and now return `(nll, logits, None)` matching `runner.score`'s `decoding_orders=None` contract. `decoding_order_fn` stays as an optional ignored parameter on `make_score_split_fns` for signature compatibility.
+- **Sha256-only checkpoint identity in campaign input hashes** (#3737, #317): `_checkpoint_id_identity` now identifies pinned checkpoints by weight bytes (`sha256`) and omits `hub_revision` (kept only as a fallback when `sha256` is absent), so future additive or byte-identical Hub revision bumps will not rehash existing campaign units.
 
 ### Changed
 
-- **FrustraMPNN** loads pinned, sha-checked weights from the registry. The registry row pins its own Hub revision (3070f2dd) and campaign unit hashes are unchanged. The implicit ~/repos / outputs / tests/data/fixtures search is removed; model_local_path is the override.
-- **LASEr PDB output** now follows upstream ``run_inference.py`` for titratable hydrogens and the backbone amide. Histidine loses HD1 at both the heavy and protonated widths, and the residue name stays HIS. A disulfide-bonded cysteine loses HG. Protonated output gains a backbone H on non-proline residues whose phi is finite. Heavy-width output is cleaned and does not gain that backbone H. Unknown residues (UNK, LASEr letter X) name their two alpha hydrogens HA2 and HA3; upstream labels those glycine-geometry slots CB and HA.
+- **One-time campaign unit hash & numerics epoch transition (resume recomputes once):**
+  - `SAMPLING_NUMERICS_EPOCH` moves from `3` to `4` (#3501) because `size_unsized_tiles=True` changes float reduction order for over-budget axes on legacy callers.
+  - `_checkpoint_id_identity` drops `hub_revision` when `sha256` is pinned (#3737).
+  - Together, these cause an intentional one-time campaign unit hash transition when upgrading from 0.5.5 (or earlier) to 0.6.0: resumed campaigns recompute units once on 0.6.0 rather than mixing epochs, and future additive Hub revision bumps will no longer invalidate unit hashes.
+- **FrustraMPNN weight discovery** (#315, #3679): removed the implicit `~/repos`, `outputs`, and `tests/data/fixtures` local search; weights resolve from the pinned registry (`AMINX_WEIGHTS_DIR`, packaged resources, or Hub at per-row revision `3070f2dd`) with `model_local_path` as the explicit local override.
+- **Dependencies** (#303, #307, #310): updated floor pins to `xtrax[io,export,pack]>=0.4.1b11` (and `eda`/`onnx` extras), `proxide>=0.3.0`, `zstandard>=0.23`, and declared `orbax-checkpoint>=0.11` directly.
+
+### Tests
+
+- **Loop-complexity regression guards** (#308, #1981): added scaling guards covering tiling, STE, scoring, dispatch, and encode paths.
+- **Analysis & parity infrastructure** (#302, #305, #309, #311, #312, #316): revived and added v2 LASEr batching-equivalence and prereg-order-audit scripts (#3573), stored `frustrampnn_1ubq_oracle.npz` as a Git LFS pointer, stabilized Potts probe xdist isolation, and committed the LASEr/PottsMPNN torch oracle environment spec.
 
 ## 0.5.5 (2026-11-20)
 
