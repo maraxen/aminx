@@ -324,7 +324,10 @@ def _prepare_ligand_context(
     and not any(_is_tracer(a) for a in (Y, Y_t, Y_m))
   ):
     Y, Y_t, Y_m = pad_ligand_atom_axis(
-      np.asarray(Y), np.asarray(Y_t), np.asarray(Y_m), ligand_atom_rung(int(np.shape(Y_m)[-1])),
+      np.asarray(Y),
+      np.asarray(Y_t),
+      np.asarray(Y_m),
+      ligand_atom_rung(int(np.shape(Y_m)[-1])),
     )
   if Y is None or Y_t is None or Y_m is None:
     if spec.ligand_conditioning:
@@ -394,26 +397,12 @@ def _prepare_ligand_context(
     msg = "atom mask must have shape (batch, residues, atoms) for sidechain conditioning."
     raise ValueError(msg)
 
-  # Compute chain_mask: 1=designable, 0=fixed.
-  # Default is all-ones (all residues designable) unless overridden by fixed_mask.
-  # Convention: fixed_mask 1=fixed, chain_mask 1=designable → complement.
-  declared_fixed_mask = _resolve_mapped_by_field(
-    spec.run_spec.sampling.fixed_mask,
+  chain_mask = _resolve_chain_mask(
+    spec,
+    batch_size=batch_size,
+    seq_len=seq_len,
     batch_structure_ids=batch_structure_ids,
-    field_name="fixed_mask",
   )
-  if declared_fixed_mask is not None:
-    fixed_mask_np = _broadcast_per_structure(
-      declared_fixed_mask,
-      batch_size=batch_size,
-      expected_len=seq_len,
-      dtype=jnp.float32,
-      name="fixed_mask",
-    )
-    chain_mask = 1.0 - fixed_mask_np
-    assert chain_mask.dtype == jnp.float32
-  else:
-    chain_mask = jnp.ones((batch_size, seq_len), dtype=jnp.float32)
 
   return {
     "Y": Y,
@@ -423,6 +412,51 @@ def _prepare_ligand_context(
     "atom_37_mask": atom_37_mask,
     "chain_mask": chain_mask,
   }
+
+
+def _resolve_chain_mask(
+  spec: SamplingSpecification,
+  *,
+  batch_size: int,
+  seq_len: int,
+  batch_structure_ids: Sequence[str] | None,
+) -> jax.Array:
+  """Compute chain_mask (1=designable, 0=fixed) as complement of fixed_mask | fixed_positions."""
+  declared_fixed_mask = _resolve_mapped_by_field(
+    spec.run_spec.sampling.fixed_mask,
+    batch_structure_ids=batch_structure_ids,
+    field_name="fixed_mask",
+  )
+  declared_fixed_positions = spec.run_spec.sampling.fixed_positions
+  combined_fixed_mask: jax.Array | None = None
+  if declared_fixed_mask is not None:
+    combined_fixed_mask = _broadcast_per_structure(
+      declared_fixed_mask,
+      batch_size=batch_size,
+      expected_len=seq_len,
+      dtype=jnp.float32,
+      name="fixed_mask",
+    )
+  if declared_fixed_positions is not None:
+    fixed_pos_mask = _broadcast_per_structure(
+      declared_fixed_positions,
+      batch_size=batch_size,
+      expected_len=seq_len,
+      dtype=jnp.float32,
+      name="fixed_positions",
+    )
+    combined_fixed_mask = (
+      fixed_pos_mask
+      if combined_fixed_mask is None
+      else jnp.maximum(combined_fixed_mask, fixed_pos_mask)
+    )
+  if combined_fixed_mask is not None:
+    chain_mask = 1.0 - combined_fixed_mask
+    if chain_mask.dtype != jnp.float32:
+      msg = f"Expected float32 chain_mask, got {chain_mask.dtype}"
+      raise TypeError(msg)
+    return chain_mask
+  return jnp.ones((batch_size, seq_len), dtype=jnp.float32)
 
 
 def _noop_sampling_structure_batch_io(batch_idx: object, batch_count: object) -> None:

@@ -230,3 +230,60 @@ class TestChainMaskFromFixedMask:
 
     chain_mask = ligand_ctx["chain_mask"]
     assert chain_mask is None
+
+  def test_chain_mask_complement_of_fixed_positions(self):
+    """chain_mask should honor fixed_positions when fixed_mask is None."""
+    batch_size = 1
+    seq_len = 10
+    protein = _make_fake_protein_ligandmpnn(batch_size=batch_size, seq_len=seq_len)
+
+    fixed_positions = np.array([1., 0., 0., 1., 0., 0., 0., 0., 1., 0.], dtype=np.float32)
+
+    spec = SamplingSpecification(
+        inputs=[],
+        model_family="ligandmpnn",
+        sidechain_conditioning=True,
+        fixed_positions=fixed_positions,
+    )
+
+    ligand_ctx = _prepare_ligand_context(
+        spec,
+        batched_ensemble=protein,
+        batch_size=batch_size,
+        seq_len=seq_len,
+    )
+
+    chain_mask = ligand_ctx["chain_mask"]
+    expected = np.array([[0., 1., 1., 0., 1., 1., 1., 1., 0., 1.]], dtype=np.float32)
+    assert chain_mask.dtype == jnp.float32
+    np.testing.assert_array_equal(np.asarray(chain_mask), expected)
+
+  def test_chain_mask_unions_fixed_mask_and_fixed_positions(self):
+    """chain_mask should union fixed_mask and fixed_positions (matching _prepare_fixed_controls)."""
+    batch_size = 2
+    seq_len = 10
+    protein = _make_fake_protein_ligandmpnn(batch_size=batch_size, seq_len=seq_len)
+
+    fixed_mask = np.array([0., 1., 0., 0., 0., 0., 0., 0., 0., 0.], dtype=np.float32)
+    fixed_positions = np.array([0., 0., 0., 0., 1., 0., 0., 1., 0., 0.], dtype=np.float32)
+
+    spec = SamplingSpecification(
+        inputs=[],
+        model_family="ligandmpnn",
+        sidechain_conditioning=True,
+        fixed_mask=fixed_mask,
+        fixed_positions=fixed_positions,
+    )
+
+    ligand_ctx = _prepare_ligand_context(
+        spec,
+        batched_ensemble=protein,
+        batch_size=batch_size,
+        seq_len=seq_len,
+    )
+
+    chain_mask = ligand_ctx["chain_mask"]
+    row = np.array([1., 0., 1., 1., 0., 1., 1., 0., 1., 1.], dtype=np.float32)
+    expected = np.stack([row, row], axis=0)
+    assert chain_mask.dtype == jnp.float32
+    np.testing.assert_array_equal(np.asarray(chain_mask), expected)
