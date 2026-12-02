@@ -17,7 +17,7 @@ Conventions
 from __future__ import annotations
 
 import math
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import equinox as eqx
 import jax
@@ -25,6 +25,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, Float, Int
 
 from aminx.families.fampnn.constants import (
+  FAMPNN_ALPHABET,
   NON_BB_IDXS_ARR,
   RESTYPE_ATOM37_MASK,
   RESTYPE_REF_POS_ATOM37,
@@ -35,8 +36,15 @@ from aminx.families.fampnn.features import (
   atom37_to_atom14,
   backbone_coords_to_frames,
 )
-from aminx.families.fampnn.model import FAMPNNModel
-from aminx.families.fampnn.sidechain_diffusion import SidechainConfidenceModule, SidechainDiffusionModule
+
+if TYPE_CHECKING:
+  from collections.abc import Mapping, Sequence
+
+  from aminx.families.fampnn.model import FAMPNNModel
+  from aminx.families.fampnn.sidechain_diffusion import (
+    SidechainConfidenceModule,
+    SidechainDiffusionModule,
+  )
 
 X_TOKEN = 20
 NUM_SCN_ATOMS = 33
@@ -66,6 +74,42 @@ class SamplerNoise(NamedTuple):
   categorical_u: Float[Array, "S L"]
   prior_z: Float[Array, "C L 33 3"]
   churn_z: Float[Array, "C T L 33 3"] | None
+
+
+class PackNoise(NamedTuple):
+  """Random draws for one :func:`sidechain_pack_upstream` call.
+
+  Attributes
+  ----------
+  prior_z : Float[Array, "L 33 3"]
+    Unit normal behind the EDM sidechain prior.
+  churn_z : Float[Array, "T L 33 3"] | None
+    Unit normals for Karras churn at each EDM step; ``None`` when ``s_churn == 0``.
+  """
+
+  prior_z: Float[Array, "L 33 3"]
+  churn_z: Float[Array, "T L 33 3"] | None
+
+
+def draw_pack_noise(
+  key: jax.Array,
+  num_res: int,
+  num_scn_steps: int,
+  *,
+  s_churn: float,
+  dtype: jnp.dtype = jnp.float32,
+) -> PackNoise:
+  """Draw :class:`PackNoise` for a single sidechain packing call."""
+  k_pri, k_chu = jax.random.split(key, 2)
+  churn = (
+    jax.random.normal(k_chu, (num_scn_steps, num_res, NUM_SCN_ATOMS, 3), dtype=dtype)
+    if s_churn != 0.0
+    else None
+  )
+  return PackNoise(
+    prior_z=jax.random.normal(k_pri, (num_res, NUM_SCN_ATOMS, 3), dtype=dtype),
+    churn_z=churn,
+  )
 
 
 def draw_sampler_noise(
@@ -221,16 +265,147 @@ def unmask(
   return jnp.where(newly, pred, curr)
 
 
+def apply_restrict_pos_aatype(
+  logits: Float[Array, "L 21"],
+  restrict_pos_aatype: tuple[Float[Array, " L"], Float[Array, "L 21"]] | None,
+) -> Float[Array, "L 21"]:
+  """Mask disallowed amino-acid logits to ``-1e9`` (upstream ``fampnn_denoiser.py:113-119``).
+
+  Parameters
+  ----------
+  logits : Float[Array, "L 21"]
+    Sequence logits in FAMPNN 21-token order.
+  restrict_pos_aatype : tuple[Float[Array, " L"], Float[Array, "L 21"]] | None
+    Optional ``(restrict_pos_mask, allowed_aatype_mask)`` pair in FAMPNN token order.
+    Positions with ``restrict_pos_mask == 1.0`` and ``allowed_aatype_mask == 0.0`` are set to
+    ``-1e9``.
+
+  Returns
+  -------
+  Float[Array, "L 21"]
+    Masked logits.
+  """
+  if restrict_pos_aatype is None:
+    return logits
+  restrict_pos_mask, allowed_aatype_mask = restrict_pos_aatype
+  disallowed = (restrict_pos_mask[:, None] == 1.0) & (allowed_aatype_mask == 0.0)
+  return jnp.where(disallowed, jnp.asarray(_X_LOGIT, dtype=logits.dtype), logits)
+
+
+def restrict_pos_aatype_from_allowed(
+  num_res: int,
+  allowed_by_pos: Mapping[int, str | Sequence[str]],
+) -> tuple[Float[Array, " L"], Float[Array, "L 21"]]:
+  """Build a FAMPNN ``restrict_pos_aatype`` tuple from per-position allowed amino-acid letters.
+
+  Parameters
+  ----------
+  num_res : int
+    Structure residue count ``L``.
+  allowed_by_pos : Mapping[int, str | Sequence[str]]
+    Mapping from 0-based residue index to allowed 1-letter amino acids (from the 20 standard
+    amino acids).
+
+  Returns
+  -------
+  tuple[Float[Array, " L"], Float[Array, "L 21"]]
+    ``(restrict_pos_mask, allowed_aatype_mask)`` in FAMPNN 21-token order.
+  """
+  import numpy as np  # noqa: PLC0415
+
+  pos_mask = np.zeros((num_res,), dtype=np.float32)
+  allowed_mask = np.ones((num_res, 21), dtype=np.float32)
+  standard_fampnn = FAMPNN_ALPHABET[:20]
+  for raw_pos, letters in allowed_by_pos.items():
+    pos = int(raw_pos)
+    if pos < 0 or pos >= num_res:
+      msg = f"restrict_pos_aatype position {pos} is outside 0..{num_res - 1}"
+      raise ValueError(msg)
+    tokens = [ch for item in letters for ch in str(item)]
+    if not tokens:
+      msg = f"restrict_pos_aatype at position {pos} must allow at least one standard amino acid"
+      raise ValueError(msg)
+    pos_mask[pos] = 1.0
+    allowed_mask[pos, :] = 0.0
+    for letter in tokens:
+      if letter not in standard_fampnn:
+        msg = f"restrict_pos_aatype letter {letter!r} is not a standard amino acid in {standard_fampnn!r}"
+        raise ValueError(msg)
+      allowed_mask[pos, FAMPNN_ALPHABET.index(letter)] = 1.0
+  return jnp.asarray(pos_mask, dtype=jnp.float32), jnp.asarray(allowed_mask, dtype=jnp.float32)
+
+
+def restrict_pos_aatype_from_omit(
+  num_res: int,
+  *,
+  omit_aa: Sequence[str] = (),
+  omit_aa_per_position: Mapping[int, str] | None = None,
+) -> tuple[Float[Array, " L"], Float[Array, "L 21"]] | None:
+  """Build a FAMPNN ``restrict_pos_aatype`` tuple from ``omit_aa`` / ``omit_aa_per_position``.
+
+  Returns ``None`` when neither channel omits any amino acid.
+  """
+  import numpy as np  # noqa: PLC0415
+
+  global_letters = [ch for token in omit_aa for ch in str(token)]
+  has_per_pos = bool(omit_aa_per_position)
+  if not global_letters and not has_per_pos:
+    return None
+
+  allowed_mask = np.ones((num_res, 21), dtype=np.float32)
+  allowed_mask[:, X_TOKEN] = 0.0
+  pos_mask = np.zeros((num_res,), dtype=np.float32)
+  standard_fampnn = FAMPNN_ALPHABET[:20]
+
+  if global_letters:
+    pos_mask[:] = 1.0
+    for letter in global_letters:
+      if letter not in FAMPNN_ALPHABET:
+        msg = f"omit amino acid {letter!r} is not in FAMPNN_ALPHABET {FAMPNN_ALPHABET!r}"
+        raise ValueError(msg)
+      allowed_mask[:, FAMPNN_ALPHABET.index(letter)] = 0.0
+
+  if omit_aa_per_position is not None:
+    for raw_pos, token in omit_aa_per_position.items():
+      pos = int(raw_pos)
+      if pos < 0 or pos >= num_res:
+        msg = f"omit_aa_per_position key {pos} is outside 0..{num_res - 1}"
+        raise ValueError(msg)
+      if not token:
+        continue
+      pos_mask[pos] = 1.0
+      for letter in str(token):
+        if letter not in FAMPNN_ALPHABET:
+          msg = f"omit amino acid {letter!r} is not in FAMPNN_ALPHABET {FAMPNN_ALPHABET!r}"
+          raise ValueError(msg)
+        allowed_mask[pos, FAMPNN_ALPHABET.index(letter)] = 0.0
+
+  if not np.any(pos_mask > 0.0):
+    return None
+
+  bad = np.flatnonzero(np.sum(allowed_mask[:, :20], axis=-1) <= 0.0)
+  if bad.size > 0:
+    msg = (
+      f"omit_aa omits all 20 standard amino acids ({standard_fampnn}) at position(s) "
+      f"{bad.tolist()}; at least one amino acid must remain allowed"
+    )
+    raise ValueError(msg)
+  return jnp.asarray(pos_mask, dtype=jnp.float32), jnp.asarray(allowed_mask, dtype=jnp.float32)
+
+
 def mask_logits_and_scale(
   logits: Float[Array, "L 21"],
   temperature: float,
+  restrict_pos_aatype: tuple[Float[Array, " L"], Float[Array, "L 21"]] | None = None,
 ) -> tuple[Float[Array, "L 21"], Float[Array, "L 21"]]:
   """``FAMPNNDenoiser.sample_aatype`` (``fampnn_denoiser.py:~80-100``) minus the draw.
 
-  Returns ``(logits_with_X_masked, scaled_probs)``. X is set to ``-1e9`` *before* the temperature
-  division; ``temperature == 0`` takes the argmax branch (probabilities are not scaled).
+  Returns ``(logits_with_X_masked, scaled_probs)``. X and disallowed ``restrict_pos_aatype``
+  entries are set to ``-1e9`` *before* the temperature division; ``temperature == 0`` takes the
+  argmax branch (probabilities are not scaled).
   """
   logits = logits.at[..., X_TOKEN].set(_X_LOGIT)
+  logits = apply_restrict_pos_aatype(logits, restrict_pos_aatype)
   if temperature == 0.0:
     return logits, jax.nn.softmax(logits, axis=-1)
   return logits, jax.nn.softmax(logits / temperature, axis=-1)
@@ -448,7 +623,7 @@ def _atom_mask_noised(
   return m.at[:, NON_BB_IDXS_ARR].multiply(scn_mlm.astype(dtype)[:, None])
 
 
-def denoiser_call(  # noqa: PLR0913
+def denoiser_call(
   model: FAMPNNModel,
   x_noised: Float[Array, "L 37 3"],
   aatype_noised: Int[Array, " L"],
@@ -472,6 +647,7 @@ def denoiser_call(  # noqa: PLR0913
   s_t_max: float,
   conf_min_bin: float,
   conf_max_bin: float,
+  restrict_pos_aatype: tuple[Float[Array, " L"], Float[Array, "L 21"]] | None = None,
 ) -> DenoiseCall:
   """Sequence head, aatype draw, EDM sidechain loop, local-to-global transform, psce."""
   dtype = x_noised.dtype
@@ -480,6 +656,13 @@ def denoiser_call(  # noqa: PLR0913
   # because masked positions already carry the X token and masked sidechains are off in ``amask``.
   fwd = model(x_noised, amask, aatype_noised, jnp.ones_like(valid), valid, residue_idx, chain_idx)
   logits_x, scaled_probs = mask_logits_and_scale(fwd.logits_fampnn.astype(dtype), temperature)
+  if restrict_pos_aatype is not None:
+    logits_x = apply_restrict_pos_aatype(logits_x, restrict_pos_aatype)
+    scaled_probs = (
+      jax.nn.softmax(logits_x, axis=-1)
+      if temperature == 0.0
+      else jax.nn.softmax(logits_x / temperature, axis=-1)
+    )
   if temperature == 0.0:
     aatype_pred = jnp.argmax(logits_x, axis=-1).astype(jnp.int32)
   else:
@@ -540,6 +723,80 @@ def encoder_backbone(
 # ---------------------------------------------------------------------------------------------
 # The MAR sampler (SeqDenoiser.sample / sidechain_pack, sd_model.py)
 # ---------------------------------------------------------------------------------------------
+class SidechainPackResult(NamedTuple):
+  """Outputs of :func:`sidechain_pack_upstream`."""
+
+  x_final: Float[Array, "L 37 3"]
+  aatype_final: Int[Array, " L"]
+  psce: Float[Array, "L 33"]
+
+
+def sidechain_pack_upstream(
+  model: FAMPNNModel,
+  x: Float[Array, "L 37 3"],
+  aatype: Int[Array, " L"],
+  valid: Float[Array, " L"],
+  missing: Float[Array, "L 37"],
+  residue_idx: Int[Array, " L"],
+  chain_idx: Int[Array, " L"],
+  noise: PackNoise,
+  *,
+  aatype_override_mask: Float[Array, " L"] | None = None,
+  scn_override_mask: Float[Array, " L"] | None = None,
+  timesteps_scn: Float[Array, " T1"],
+  step_scale: float,
+  s_churn: float,
+  s_noise: float = 1.0,
+  s_t_min: float = 0.01,
+  s_t_max: float = 50.0,
+  conf_min_bin: float = 0.0,
+  conf_max_bin: float = 4.0,
+) -> SidechainPackResult:
+  """``SeqDenoiser.sidechain_pack`` (``sd_model.py:70-146``): single-pass sidechain EDM packing.
+
+  Packs sidechain atoms conditioned on backbone and known/partial sequence
+  (``aatype_override_mask``, defaulting to all valid residues) while keeping any
+  user-provided sidechains (``scn_override_mask``, defaulting to none).
+  """
+  dtype = x.dtype
+  num_l = x.shape[0]
+  validf = valid.astype(dtype)
+  aov = validf if aatype_override_mask is None else aatype_override_mask.astype(dtype)
+  sov = jnp.zeros((num_l,), dtype) if scn_override_mask is None else scn_override_mask.astype(dtype)
+
+  x0 = x.at[:, NON_BB_IDXS_ARR].multiply(sov[:, None, None])
+  aatype_prior = jnp.full((num_l,), X_TOKEN, dtype=jnp.int32) * (validf > 0).astype(jnp.int32)
+  aatype_noised = jnp.where(aov == 1, aatype.astype(jnp.int32), aatype_prior)
+
+  call = denoiser_call(
+    model,
+    x0,
+    aatype_noised,
+    sov,
+    valid=validf,
+    missing=missing,
+    residue_idx=residue_idx,
+    chain_idx=chain_idx,
+    aatype_override=aatype_noised,
+    aatype_override_mask=aov,
+    temperature=0.0,
+    categorical_u=None,
+    prior_z=noise.prior_z,
+    churn_z=noise.churn_z,
+    timesteps_scn=timesteps_scn,
+    step_scale=step_scale,
+    s_churn=s_churn,
+    s_noise=s_noise,
+    s_t_min=s_t_min,
+    s_t_max=s_t_max,
+    conf_min_bin=conf_min_bin,
+    conf_max_bin=conf_max_bin,
+  )
+  xt = unmask(x0, call.x1_pred, sov, aov)
+  psce = unmask(jnp.zeros((num_l, NUM_SCN_ATOMS), dtype), call.psce, sov, aov)
+  return SidechainPackResult(x_final=xt, aatype_final=aatype_noised, psce=psce)
+
+
 class MarResult(NamedTuple):
   """Outputs of :func:`mar_sample_upstream`."""
 
@@ -554,7 +811,7 @@ class MarResult(NamedTuple):
   seq_logits_traj: Float[Array, "S L 21"]
 
 
-def mar_sample_upstream(  # noqa: PLR0913, PLR0915
+def mar_sample_upstream(
   model: FAMPNNModel,
   x: Float[Array, "L 37 3"],
   aatype: Int[Array, " L"],
@@ -571,6 +828,7 @@ def mar_sample_upstream(  # noqa: PLR0913, PLR0915
   psce_threshold: float | None,
   aatype_override_mask: Float[Array, " L"] | None = None,
   scn_override_mask: Float[Array, " L"] | None = None,
+  restrict_pos_aatype: tuple[Float[Array, " L"], Float[Array, "L 21"]] | None = None,
   timesteps_scn: Float[Array, " T1"],
   step_scale: float,
   s_churn: float,
@@ -594,8 +852,8 @@ def mar_sample_upstream(  # noqa: PLR0913, PLR0915
   sov = jnp.zeros((num_l,), dtype) if scn_override_mask is None else scn_override_mask.astype(dtype)
 
   x0 = x.at[:, NON_BB_IDXS_ARR].multiply(sov[:, None, None])
-  aatype_noised = jnp.where(aov > 0, aatype, X_TOKEN) * (validf > 0).astype(jnp.int32)
-  aatype_noised = aatype_noised.astype(jnp.int32)
+  aatype_prior = jnp.full((num_l,), X_TOKEN, dtype=jnp.int32) * (validf > 0).astype(jnp.int32)
+  aatype_noised = jnp.where(aov == 1, aatype.astype(jnp.int32), aatype_prior)
   perm = decoding_order(noise.decoding_u, validf)
   length = jnp.sum(validf)
   k_all = unmask_targets(timesteps.astype(dtype), length, jnp.sum(aov).astype(jnp.int32))
@@ -637,6 +895,7 @@ def mar_sample_upstream(  # noqa: PLR0913, PLR0915
       categorical_u=None if temperature == 0.0 else cat_u,
       prior_z=prior_z,
       churn_z=None if noise.churn_z is None else churn_z,
+      restrict_pos_aatype=restrict_pos_aatype,
       **common,
     )
     seq_prev, scn_prev = seq_mlm, scn_mlm
@@ -659,27 +918,38 @@ def mar_sample_upstream(  # noqa: PLR0913, PLR0915
 
   carry0 = (x0, aatype_noised, seq_probs0, psce0, aov, sov)
   xs = (k_all[1:], cat_xs, noise.prior_z[:num_steps].astype(dtype), churn_xs, is_last)
-  (xt, aatype_t, seq_probs_t, psce_t, seq_mlm, scn_mlm), traj = jax.lax.scan(mar_step, carry0, xs)
+  (xt, aatype_t, seq_probs_t, psce_t, seq_mlm, _scn_mlm), traj = jax.lax.scan(mar_step, carry0, xs)
 
   if repack_last:
     # sidechain_pack(xt, aatype_t, ..., scn_override_mask, aatype_override_mask=seq_mlm): one denoiser call
-    pack_aa = jnp.where(seq_mlm > 0, aatype_t, X_TOKEN) * (validf > 0).astype(jnp.int32)
-    pack_aa = pack_aa.astype(jnp.int32)
-    x_pack0 = xt.at[:, NON_BB_IDXS_ARR].multiply(sov[:, None, None])
-    pack_common = {**common, "aatype_override": pack_aa, "aatype_override_mask": seq_mlm}
-    call = denoiser_call(
-      model,
-      x_pack0,
-      pack_aa,
-      sov,
-      temperature=0.0,  # pack's draw is discarded (every valid position is overridden); no uniform consumed
-      categorical_u=None,
+    pack_prior = jnp.full((num_l,), X_TOKEN, dtype=jnp.int32) * (validf > 0).astype(jnp.int32)
+    pack_aa = jnp.where(seq_mlm == 1, aatype_t.astype(jnp.int32), pack_prior)
+    pack_noise = PackNoise(
       prior_z=noise.prior_z[num_steps],
       churn_z=None if noise.churn_z is None else noise.churn_z[num_steps],
-      **pack_common,
     )
-    xt = unmask(x_pack0, call.x1_pred, sov, seq_mlm)
-    psce_t = unmask(jnp.zeros((num_l, NUM_SCN_ATOMS), dtype), call.psce, sov, seq_mlm)
+    pack_res = sidechain_pack_upstream(
+      model,
+      xt,
+      pack_aa,
+      validf,
+      missing,
+      residue_idx,
+      chain_idx,
+      pack_noise,
+      aatype_override_mask=seq_mlm,
+      scn_override_mask=sov,
+      timesteps_scn=timesteps_scn,
+      step_scale=step_scale,
+      s_churn=s_churn,
+      s_noise=s_noise,
+      s_t_min=s_t_min,
+      s_t_max=s_t_max,
+      conf_min_bin=conf_min_bin,
+      conf_max_bin=conf_max_bin,
+    )
+    xt = pack_res.x_final
+    psce_t = pack_res.psce
 
   return MarResult(
     x_final=xt,
@@ -725,7 +995,7 @@ def parse_fixed_positions(
     if not match:
       msg = f"Invalid position format: {item}"
       raise ValueError(msg)
-    chain = match.group(1) if match.group(1) else " "
+    chain = match.group(1) or " "
     start = int(match.group(2))
     end = int(match.group(3)) if match.group(3) else start
     if chain not in chain_id_mapping:
@@ -768,10 +1038,14 @@ __all__ = [
   "DenoiseCall",
   "EdmTrace",
   "MarResult",
+  "PackNoise",
   "SamplerNoise",
+  "SidechainPackResult",
+  "apply_restrict_pos_aatype",
   "categorical_inverse_cdf",
   "decoding_order",
   "denoiser_call",
+  "draw_pack_noise",
   "draw_sampler_noise",
   "edm_sigma",
   "edm_sigma_inv",
@@ -782,8 +1056,11 @@ __all__ = [
   "override_masks",
   "parse_fixed_positions",
   "psce_from_local",
+  "restrict_pos_aatype_from_allowed",
+  "restrict_pos_aatype_from_omit",
   "scn_denoise_local",
   "scn_edm_loop",
+  "sidechain_pack_upstream",
   "timestep_schedule",
   "unmask",
   "unmask_targets",

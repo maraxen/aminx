@@ -49,6 +49,26 @@ from aminx.families.fampnn.model import (
   FAMPNNModel,
   FAMPNNPositionWiseFFN,
 )
+from aminx.families.fampnn.pdb import FampnnStructure, read_fampnn_pdb
+from aminx.families.fampnn.sampler import (
+  PackNoise,
+  SamplerNoise,
+  SidechainPackResult,
+  apply_restrict_pos_aatype,
+  draw_pack_noise,
+  draw_sampler_noise,
+  mar_sample_upstream,
+  restrict_pos_aatype_from_allowed,
+  restrict_pos_aatype_from_omit,
+  sidechain_pack_upstream,
+)
+from aminx.families.fampnn.scoring import (
+  parse_mutation_spec,
+  read_mutations_csv,
+  score_all_muts,
+  score_multi,
+  score_seq_log_probs,
+)
 from aminx.families.fampnn.sidechain_diffusion import (
   FAMPNNDenoisingMLPBlock,
   FAMPNNFinalLayer,
@@ -56,8 +76,6 @@ from aminx.families.fampnn.sidechain_diffusion import (
   SidechainConfidenceModule,
   SidechainDiffusionModule,
 )
-from aminx.families.fampnn.pdb import FampnnStructure, read_fampnn_pdb
-from aminx.families.fampnn.sampler import SamplerNoise, draw_sampler_noise, mar_sample_upstream
 
 __all__ = [
   "AMINX_ALPHABET",
@@ -86,26 +104,38 @@ __all__ = [
   "FAMPNNPrepared",
   "FAMPNNProteinFeatures",
   "FAMPNNTimestepEmbedder",
+  "FampnnStructure",
   "GVPConvLayer",
   "GVPEncoder",
   "GVPGraphEmbedding",
   "GVPLayerNorm",
+  "PackNoise",
+  "SamplerNoise",
   "SidechainConfidenceModule",
   "SidechainDiffusionModule",
+  "SidechainPackResult",
   "SidechainProteinFeatures",
+  "apply_restrict_pos_aatype",
   "atom14_to_atom37",
   "atom37_to_atom14",
   "backbone_coords_to_frames",
   "convert_fampnn_state_dict",
+  "draw_pack_noise",
+  "draw_sampler_noise",
   "get_rotation_frames",
   "global_to_local_atom37",
   "has_fampnn_confidence_head",
   "local_to_global_atom37",
   "make_virtual_cb_fampnn",
   "mar_sample_upstream",
-  "read_fampnn_pdb",
-  "FampnnStructure",
-  "SamplerNoise",
-  "draw_sampler_noise",
   "normalize_fampnn_state_dict",
+  "parse_mutation_spec",
+  "read_fampnn_pdb",
+  "read_mutations_csv",
+  "restrict_pos_aatype_from_allowed",
+  "restrict_pos_aatype_from_omit",
+  "score_all_muts",
+  "score_multi",
+  "score_seq_log_probs",
+  "sidechain_pack_upstream",
 ]
