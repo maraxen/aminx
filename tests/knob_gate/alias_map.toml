@@ -3898,18 +3898,17 @@ note = "Upstream omit_aas (inference.yaml:10, atom_mpnn_denoiser.py:194-199) ban
 
 [[row]]
 ref = "caliby_inference__ensemble_ignore_res_idx_mismatch"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3239"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx. Conformer-file ensembles (api.ensemble_sample / score_ensemble, seq_des_utils.py:1025 _validate_ensemble_alignment) have no aminx input path."
+targets = ["ensemble_ignore_res_idx_mismatch"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_ensemble_ignore_res_idx_mismatch"]
+note = "Upstream ensemble_ignore_res_idx_mismatch (inference.yaml:11, seq_des_utils.py:1025 _validate_ensemble_alignment) validates identical residue_index and asym_id across conformer-file ensembles unless True. aminx CalibyOptions.ensemble_ignore_res_idx_mismatch enforces the same alignment check in driver.py::_align_conformer_ensemble (#3239)."
 
 [[row]]
 ref = "caliby_inference__gaussian_conformers_n_conformers"
 targets = ["ensemble_conformers"]
-equivalence = "divergence"
+equivalence = "semantic"
 parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_ensemble_conformers"]
-note = "Upstream n_conformers (inference.yaml:15, default 0) repeats the batch n times and adds noise to EVERY conformer (atom_mpnn_denoiser.py:556-575), raising if n <= 0 when noise_std > 0. aminx ensemble_conformers (default 1) keeps conformer 0 unperturbed and noises C-1 (potts.py generate_gaussian_ensemble). Per-conformer Potts parameters are averaged identically (sealed-oracle stage s6 in caliby_parity). Tracked as 3242."
+note = "Upstream n_conformers (inference.yaml:15) repeats the batch n times and adds Gaussian coordinate noise to EVERY conformer including conformer 0 (atom_mpnn_denoiser.py:556-575). aminx ensemble_conformers (default 1 = disabled) noises all C conformers including conformer 0 when > 1 and ensemble_noise_std > 0 (#3242), evaluates via jax.lax.map, and averages per-conformer Potts parameters via aggregate_ensemble_potts_params (use_mean=True)."
 
 [[row]]
 ref = "caliby_inference__gaussian_conformers_noise_std"
@@ -3920,73 +3919,66 @@ note = "Upstream noise_std (inference.yaml:16, default 0.0, 0 disables, atom_mpn
 
 [[row]]
 ref = "caliby_inference__potts_regularization"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3121"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; debt #3121 (Caliby driver Gibbs sampler). Upstream knob (214-222 LCP complexity penalty) feeds GraphPotts.sample (potts.py:351, sample_potts :579); aminx _run_potts_sample draws one categorical from a local field, not the upstream sweep sampler."
+targets = ["regularization"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_regularization"]
+note = "Upstream regularization (inference.yaml:20, default 'LCP'; atom_mpnn_denoiser.py:214-222) applies Chroma Local Composition Perplexity (LCP) penalty during Potts MCMC. aminx CalibyOptions.regularization (default 'LCP', or None) forwards to potts_sampler.sample_potts (#3288, #3121)."
 
 [[row]]
 ref = "caliby_inference__potts_sweeps"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3121"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; debt #3121 (Caliby driver Gibbs sampler). Upstream knob (inference.yaml:21) feeds GraphPotts.sample (potts.py:351, sample_potts :579); aminx _run_potts_sample draws one categorical from a local field, not the upstream sweep sampler."
+targets = ["potts_sweeps"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_potts_sweeps"]
+note = "Upstream potts_sweeps (inference.yaml:21, default 500) sets MCMC sweeps in sample_potts (potts.py:579). aminx CalibyOptions.potts_sweeps (default 500) forwards to potts_sampler.sample_potts (#3288, #3121)."
 
 [[row]]
 ref = "caliby_inference__potts_proposal"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3121"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; debt #3121 (Caliby driver Gibbs sampler). Upstream knob (inference.yaml:22 dlmc/gibbs/chromatic) feeds GraphPotts.sample (potts.py:351, sample_potts :579); aminx _run_potts_sample draws one categorical from a local field, not the upstream sweep sampler."
+targets = ["potts_proposal"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_potts_proposal"]
+note = "Upstream potts_proposal (inference.yaml:22, default 'dlmc', also 'chromatic') selects the Potts MCMC kernel. aminx CalibyOptions.potts_proposal (default 'dlmc', or 'chromatic') forwards to potts_sampler.sample_potts (#3288, #3121)."
 
 [[row]]
 ref = "caliby_inference__potts_temperature"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3121"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; debt #3121 (Caliby driver Gibbs sampler). Upstream knob (inference.yaml:23) feeds GraphPotts.sample (potts.py:351, sample_potts :579); aminx _run_potts_sample draws one categorical from a local field, not the upstream sweep sampler."
+targets = ["potts_temperature"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_potts_temperature"]
+note = "Upstream potts_temperature (inference.yaml:23, default 0.01) sets the terminal Potts annealing temperature. aminx CalibyOptions.potts_temperature (default 0.01) forwards to potts_sampler.sample_potts (#3288, #3121)."
 
 [[row]]
 ref = "caliby_inference__potts_rejection_step"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3121"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; debt #3121 (Caliby driver Gibbs sampler). Upstream knob (inference.yaml:24) feeds GraphPotts.sample (potts.py:351, sample_potts :579); aminx _run_potts_sample draws one categorical from a local field, not the upstream sweep sampler."
+targets = ["rejection_step"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_rejection_step"]
+note = "Upstream rejection_step (inference.yaml:24, default false) toggles Metropolis-Hastings acceptance in sample_potts. aminx CalibyOptions.rejection_step (default False) forwards to potts_sampler.sample_potts (#3288, #3121)."
 
 [[row]]
 ref = "caliby_inference__potts_only_cond"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3121"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; debt #3121. Upstream zeroes the model-level seq_cond_mask but keeps it in the Potts model (atom_mpnn_denoiser.py:168-176); aminx has no sequence conditioning in the sampler."
+targets = ["potts_only_cond"]
+equivalence = "semantic"
+parity_test_ids = ["tests/families/caliby/test_driver_constraints.py::test_knob_semantics_potts_only_cond"]
+note = "Upstream potts_only_cond (inference.yaml:25, atom_mpnn_denoiser.py:168-176) zeroes model-level seq_cond_mask while retaining Potts-level sequence conditioning (always active for distill/student-seq_des checkpoints). aminx CalibyOptions.potts_only_cond implements the same behavior in CalibyDriver (#3241)."
 
 [[row]]
 ref = "caliby_inference__scn_packing_num_steps"
 targets = ["packer_num_steps"]
-equivalence = "divergence"
+equivalence = "semantic"
 parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_packer_num_steps"]
-note = "Upstream num_steps default 50 (inference.yaml:30) counts Euler steps over t=linspace(0,1,S+1) with self-conditioning (scn_diffusion_mlp.py:115-128). aminx packer_num_steps default 25 counts Karras Heun steps (sidechain_diffusion.py edm_sidechain_sample). The single denoiser call is oracle-matched (pk_call1/2 stages); the sampler loop is not. 3240."
+note = "Upstream num_steps default 50 (inference.yaml:30) counts deterministic Euler EDM ODE steps over t=linspace(0,1,S+1) with self-conditioning (scn_diffusion_mlp.py:115-128). aminx CalibyOptions.packer_num_steps default 50 runs sample_sidechains_atom37 with the same Euler ODE schedule and self-conditioning, returning packed_atom37_xyz (#3240)."
 
 [[row]]
 ref = "caliby_inference__scn_packing_step_scale"
 targets = ["packer_step_scale"]
-equivalence = "divergence"
+equivalence = "semantic"
 parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_packer_step_scale"]
-note = "Upstream step_scale 1.5 multiplies the Euler score (edm_interpolant.py:150). aminx packer_step_scale 1.5 multiplies both Heun slopes. Same default, different integrator. 3240."
+note = "Upstream step_scale 1.5 multiplies the Euler score (edm_interpolant.py:150). aminx CalibyOptions.packer_step_scale default 1.5 multiplies the Euler score identically in sample_sidechains_atom37 (#3240)."
 
 [[row]]
 ref = "caliby_run__seed"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3243"
-parity_test_ids = []
-note = "Upstream seed (eval/sampling/seq_des.yaml:2) calls L.seed_everything (seq_des.py:22), seeding torch/numpy/python globally. aminx random_seed seeds a JAX key; streams cannot match, and no test pins the seeding contract yet."
+targets = ["random_seed"]
+equivalence = "semantic"
+parity_test_ids = ["tests/families/caliby/test_driver_wave2.py::test_knob_semantics_caliby_seed_contract"]
+note = "Upstream seed (eval/sampling/seq_des.yaml:2) calls L.seed_everything (seq_des.py:22), seeding torch/numpy/python globally. aminx random_seed seeds a deterministic JAX fold_in key chain (fold_in(fold_in(fold_in(dropout_key, seed), idx), t_idx)); same seed yields bitwise-identical outputs within aminx, while torch vs JAX streams differ (#3243, #3121(2))."
 
 [[row]]
 ref = "caliby_run__ckpt_name_or_path"
@@ -3997,11 +3989,10 @@ note = "Upstream ckpt_name_or_path (eval/sampling/seq_des.yaml:6, weights.py:11-
 
 [[row]]
 ref = "caliby_run__pos_constraint_csv"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3241"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx. Upstream fixed_pos_seq / fixed_pos_scn / fixed_pos_override_seq / pos_restrict_aatype / symmetry columns (seq_des_utils.py:553-996) have no aminx equivalent in CalibyDriver."
+targets = ["pos_constraint_csv"]
+equivalence = "semantic"
+parity_test_ids = ["tests/families/caliby/test_driver_constraints.py::test_knob_semantics_pos_constraint_csv"]
+note = "Upstream pos_constraint_csv (eval/sampling/seq_des.yaml:18, seq_des_utils.py:553-996) parses 5-column per-PDB constraints (fixed_pos_seq, fixed_pos_scn, fixed_pos_override_seq, pos_restrict_aatype, symmetry_pos). aminx CalibyOptions.pos_constraint_csv wires parse_pos_constraint_csv, resolve_pos_constraints, validate_constraints_for_checkpoint, fold_symmetry_pos, and unfold_symmetry_pos into CalibyDriver (#3241)."
 
 [[row]]
 ref = "caliby_run__run_self_consistency_eval"
@@ -4013,11 +4004,10 @@ note = "Upstream runs AF2 folding self-consistency after design (seq_des.py:66);
 
 [[row]]
 ref = "caliby_api__use_primary_res_type"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3239"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; belongs to the conformer-file ensemble API (api.py:151)."
+targets = ["use_primary_res_type"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_use_primary_res_type"]
+note = "Upstream use_primary_res_type (api.py:151, seq_des_utils.py:236-248, default True) copies residue types from conformer 0 onto all conformers in a conformer-file ensemble. aminx CalibyOptions.use_primary_res_type applies the same rule in driver.py::_align_conformer_ensemble (#3239)."
 
 [[row]]
 ref = "caliby_api__out_dir"
@@ -4036,44 +4026,20 @@ parity_test_ids = []
 note = "Checkpoint cfg model.denoiser.augment_eps (0.3) adds coordinate noise only when self.training (atom_mpnn_denoiser.py:134-139); inference sets noise to zeros."
 
 [[row]]
-ref = "__aminx_only__caliby_omit_gap_penalty"
+ref = "__aminx_only__caliby_temperature_init"
 upstream = false
-targets = ["omit_gap_penalty"]
+targets = ["temperature_init"]
 equivalence = "aminx_extension"
-parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_omit_gap_penalty"]
-note = "aminx-only. Upstream excludes the gap and non-protein tokens by banning them in the sampler (atom_mpnn_denoiser.py:194-199); aminx adds a large energy to the GAP state instead."
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_temperature_init"]
+note = "aminx-exposed Potts annealing initial temperature (matches upstream potts.py::sample_potts default 1.0, which is not exposed in inference.yaml)."
 
 [[row]]
-ref = "__aminx_only__caliby_packer_sigma_min"
+ref = "__aminx_only__caliby_annealing_fraction"
 upstream = false
-targets = ["packer_sigma_min"]
+targets = ["annealing_fraction"]
 equivalence = "aminx_extension"
-parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_packer_sigma_min"]
-note = "aminx-only. Upstream has no run knob for this: its EDM schedule is fixed by the checkpoint cfg (interpolant s_min 0.01, s_max 80, rho 7; edm_interpolant.py:19-23) and its sampler has no stochastic churn. aminx default 0.002 is not upstream's. 3240."
-
-[[row]]
-ref = "__aminx_only__caliby_packer_sigma_max"
-upstream = false
-targets = ["packer_sigma_max"]
-equivalence = "aminx_extension"
-parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_packer_sigma_max"]
-note = "aminx-only. Upstream has no run knob for this: its EDM schedule is fixed by the checkpoint cfg (interpolant s_min 0.01, s_max 80, rho 7; edm_interpolant.py:19-23) and its sampler has no stochastic churn. aminx default  is not upstream's. 3240."
-
-[[row]]
-ref = "__aminx_only__caliby_packer_rho"
-upstream = false
-targets = ["packer_rho"]
-equivalence = "aminx_extension"
-parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_packer_rho"]
-note = "aminx-only. Upstream has no run knob for this: its EDM schedule is fixed by the checkpoint cfg (interpolant s_min 0.01, s_max 80, rho 7; edm_interpolant.py:19-23) and its sampler has no stochastic churn. aminx default  is not upstream's. 3240."
-
-[[row]]
-ref = "__aminx_only__caliby_packer_s_churn"
-upstream = false
-targets = ["packer_s_churn"]
-equivalence = "aminx_extension"
-parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_packer_s_churn"]
-note = "aminx-only. Upstream has no run knob for this: its EDM schedule is fixed by the checkpoint cfg (interpolant s_min 0.01, s_max 80, rho 7; edm_interpolant.py:19-23) and its sampler has no stochastic churn. aminx default  is not upstream's. 3240."
+parity_test_ids = ["tests/knob_semantics/test_caliby_knobs.py::test_knob_semantics_annealing_fraction"]
+note = "aminx-exposed Potts linear annealing fraction (matches upstream potts.py::sample_potts default 0.8, which is not exposed in inference.yaml)."
 
 # ==============================================================================
 # Phase 4 (P4 redo 261104): AntiBMPNN. Re-derived from Running_AntiBMPNN_run.py and
