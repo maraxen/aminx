@@ -29,6 +29,10 @@ Evaluates:
    - Mutant tripped iff deviation is strictly finite and > 1e-2.
    - Any exception, NaN, Inf, or shape mismatch is marked crashed.
    - n_crashed == 0 required for promotion.
+
+Evidence emission (--parity-store / --parity-record) writes one cell_evidence.v1 manifest per
+cell from the clean arms. Each clean arm's forward_stages call is recorded as a compared call on
+side "ours", using the declared [environment].frameworks.ours of --parity-record.
 """
 
 from __future__ import annotations
@@ -88,9 +92,10 @@ MUTANT_MIN_POWER = 1e-2
 CANONICAL_CKPT = "megascale_default_la-true_esm-False_split1"
 FRUSTRAMPNN_HF_REVISION = "3070f2dd4ec9e495ec225f09930996b7fef2f714"
 # bathos.parity is in no PyPI release (0.18.0 predates it) and bathos is not an aminx
-# dependency, so evidence emission runs against this pinned rev (the bathos#167 merge):
+# dependency, so evidence emission runs against this pinned rev (bathos main with compared-call
+# records and code keys, 2026-12-01):
 #   uv run --no-sync --with "<BATHOS_PARITY_PIN>" python scripts/parity/frustrampnn_parity_v2.py ...
-BATHOS_PARITY_PIN = "bathos @ git+https://github.com/maraxen/bathos@7ccd450532d5a5f60fab3c17f15d8a3d6c7cfc69"
+BATHOS_PARITY_PIN = "bathos @ git+https://github.com/maraxen/bathos@2e23bf3153bbad49d06f0d906c09a8a85a2dbffc"
 ORACLE_STEM = "frustrampnn_1ubq_oracle"
 
 
@@ -294,6 +299,7 @@ def evaluate_stages(
   is_clean: bool = True,
   run_runner_entry: bool = True,
   captured_outputs: dict[str, np.ndarray] | None = None,
+  compared_session: Any | None = None,
 ) -> dict[str, float]:
   """Evaluate intermediate stages s0-s8 against sealed oracle dump."""
   target_dtype = jnp.float64 if dtype == "float64" else jnp.float32
@@ -304,13 +310,24 @@ def evaluate_stages(
   seq = jnp.asarray(struct["sequence"])
 
   # Execute forward pass
-  stages: FrustraStageOutputs = model.forward_stages(
-    coords,
-    mask,
-    res_idx,
-    chain_idx,
-    seq,
-  )
+  stages: FrustraStageOutputs
+  if compared_session is not None:
+    stages = compared_session.call(
+      model.forward_stages,
+      coords,
+      mask,
+      res_idx,
+      chain_idx,
+      seq,
+    )
+  else:
+    stages = model.forward_stages(
+      coords,
+      mask,
+      res_idx,
+      chain_idx,
+      seq,
+    )
 
   if dtype == "float64" and stages.frustration_scores.dtype != jnp.float64:
     msg = f"float64 arm produced unexpected dtype {stages.frustration_scores.dtype}"
@@ -588,6 +605,32 @@ def _load_eqx_weights(eqx_path: Path, pinned_ckpt_sha: str, dtype: str) -> tuple
   return frustra_model.cast_floating(loaded, target_dt), art_sha
 
 
+def _require_bathos_compared_call() -> Any:  # noqa: ANN401
+  """Import bathos' compared_call, failing with the pinned install hint when bathos is absent."""
+  try:
+    import bathos.parity.compared_call  # noqa: F401
+  except ImportError as exc:
+    msg = f'bathos.parity is not importable; run with: uv run --no-sync --with "{BATHOS_PARITY_PIN}" python {__file__} ...'
+    raise RuntimeError(msg) from exc
+  from bathos.parity.compared_call import compared_call
+
+  return compared_call
+
+
+def _ours_frameworks(parity_record: Path) -> list[str]:
+  """Read the declared [environment].frameworks.ours list from the parity declaration."""
+  import tomllib
+
+  decl = tomllib.loads(parity_record.read_text(encoding="utf-8"))
+  env = decl.get("environment")
+  frameworks = env.get("frameworks") if isinstance(env, dict) else None
+  ours = frameworks.get("ours") if isinstance(frameworks, dict) else None
+  if not isinstance(ours, list) or not all(isinstance(f, str) for f in ours):
+    msg = f"{parity_record}: missing [environment].frameworks.ours (list of strings)"
+    raise RuntimeError(msg)
+  return list(ours)
+
+
 def _emit_ring0_cell_evidence(
   *,
   parity_store: Path | None,
@@ -597,6 +640,7 @@ def _emit_ring0_cell_evidence(
   pinned_dumps_path: Path,
   pdb_path: Path,
   clean_outputs: dict[str, dict[str, np.ndarray]],
+  clean_compared_calls: dict[str, list[dict[str, Any]]],
 ) -> None:
   """Emit WP49 `cell_evidence.v1` manifests and ingest sealed dump into `parity_store`."""
   import tomllib
@@ -655,7 +699,8 @@ def _emit_ring0_cell_evidence(
       reference_dump_sha256=dump_rec.dump_sha256,
       reference_dump_keys=reference_dump_keys,
       input_sha256={"ours": [pdb_sha], "reference": [pdb_sha]},
-      adapter={"name": "aminx.frustrampnn_parity_v2", "version": "2.0.0"},
+      adapter={"name": "aminx.frustrampnn_parity_v2", "version": "2.1.0"},
+      compared_calls=clean_compared_calls[arm_dtype],
     )
     log.info(
       "Emitted cell_evidence.v1 for cell=%s (%s %s) manifest_sha=%s",
@@ -727,21 +772,39 @@ def main() -> int:  # noqa: PLR0915
   clean_stages: dict[str, dict[str, float]] = {}
   clean_summary: dict[str, dict[str, Any]] = {}
   clean_outputs: dict[str, dict[str, np.ndarray]] = {}
+  clean_compared_calls: dict[str, list[dict[str, Any]]] = {}
+
+  # Compared calls are recorded only when evidence will be emitted (see the emit block below).
+  compared_call_cls: Any | None = None
+  ours_frameworks: list[str] | None = None
+  if args.parity_store is not None or args.parity_record is not None:
+    if args.parity_record is not None:
+      compared_call_cls = _require_bathos_compared_call()
+      ours_frameworks = _ours_frameworks(args.parity_record)
 
   for arm in wanted_arms:
     dtype = arm
     model = _load_arm(dtype)
     arm_out: dict[str, np.ndarray] = {}
-    stages = evaluate_stages(
-      model,
-      struct,
-      oracle,
-      pdb_path,
-      dtype,
-      is_clean=True,
-      run_runner_entry=(effective_eqx_weights is None),
-      captured_outputs=arm_out,
+    session_cm: Any = (
+      compared_call_cls(side="ours", frameworks=ours_frameworks)
+      if compared_call_cls is not None
+      else contextlib.nullcontext(None)
     )
+    with session_cm as session:
+      stages = evaluate_stages(
+        model,
+        struct,
+        oracle,
+        pdb_path,
+        dtype,
+        is_clean=True,
+        run_runner_entry=(effective_eqx_weights is None),
+        captured_outputs=arm_out,
+        compared_session=session,
+      )
+    if session is not None:
+      clean_compared_calls[dtype] = session.records
     clean_outputs[dtype] = arm_out
     clean_stages[arm] = stages
     clean_summary[arm] = summarize_arm(stages, dtype)
@@ -893,6 +956,7 @@ def main() -> int:  # noqa: PLR0915
       pinned_dumps_path=args.pinned_dumps,
       pdb_path=pdb_path,
       clean_outputs=clean_outputs,
+      clean_compared_calls=clean_compared_calls,
     )
 
   log.info(

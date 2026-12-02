@@ -95,3 +95,53 @@ printf '%s\n' ${CELLS} | xargs -P "${JOBS}" -I{} bash -c 'run_one {}'
 
 "${PY}" scripts/parity/e2e_run_api_parity.py --aggregate "${OUT_DIR}" > "${OUT_DIR}/aggregate.json"
 echo "[e2e] aggregate written to ${OUT_DIR}/aggregate.json"
+
+# GPU 512 regression gate (#2391 N=512 sampler + #3091 L=512 scorer, Owner Decision A4).
+# Verified green on TITAN RTX with jax 0.11.2 (bathos run 0412b7b0-f906-4cd4-9ccf-7a00f7638916);
+# guards against future XLA/JAX regressions on pad512, test_g_invariance_score_noise0, and N=512.
+if [[ "${PLATFORM}" == "gpu" && -z "${SMOKE}" && "${E2E_SKIP_GPU_512_GATE:-0}" != "1" ]]; then
+  echo "[e2e] $(date -Is) starting GPU 512 regression gate (test_g_invariance_score_noise0 + pad512 + N=512)"
+  rm -f "${OUT_DIR}/gpu_512_gate.json"
+  "${PY}" -m pytest -o addopts="" -m slow tests/host/test_length_bucketing_runner.py -k test_g_invariance_score_noise0 -v --tb=short || exit $?
+  XLA_PYTHON_CLIENT_ALLOCATOR=platform "${PY}" scripts/experiments/gpu_numerics_bisect_2391_3091.py \
+    --out "${OUT_DIR}/gpu_512_gate.json" || exit $?
+  if [[ ! -f "${OUT_DIR}/gpu_512_gate.json" ]]; then
+    echo "[e2e] GPU 512 gate FAILED: ${OUT_DIR}/gpu_512_gate.json not created" >&2
+    exit 1
+  fi
+  "${PY}" -c "
+import json, sys
+d = json.load(open('${OUT_DIR}/gpu_512_gate.json'))
+checks = {
+  'gpu_platform_cuda': d['gpu_platform_cuda'] is True,
+  'planted_detected': d['planted_detected'] is True,
+  'capture_nonperturbing': d['capture_nonperturbing'] is True,
+  'kernel_matches_runner': d['kernel_matches_runner'] is True,
+  'f64_truth_checked_all': d['f64_truth_checked_all'] is True,
+  'mlp_nested_max_err_f64<=1e-4': d['mlp_nested_max_err_f64'] <= 1e-4,
+  'mlp_transposed_max_err_f64<=1e-4': d['mlp_transposed_max_err_f64'] <= 1e-4,
+  'g_invariance_max_rel_err<=1e-6': d['g_invariance_max_rel_err'] <= 1e-6,
+  'g_invariance_max_err_f64<=1e-4': d['g_invariance_max_err_f64'] <= 1e-4,
+  'pad512_spread_nats<=1e-5': d['pad512_spread_nats'] <= 1e-5,
+  'pad512_max_err_f64<=1e-4': d['pad512_max_err_f64'] <= 1e-4,
+  'ligand512_bucket_diff<=1e-5': d['ligand512_bucket_diff'] <= 1e-5,
+  'ligand512_max_err_f64<=1e-4': d['ligand512_max_err_f64'] <= 1e-4,
+  'stripped_decode_wave0<=1e-3': d['stripped_decode_wave0_max_err_f64'] <= 1e-3,
+  'stripped_decode_matched<=1e-3': d['stripped_decode_matched_max_err_f64'] <= 1e-3,
+  'stripped_decode_seq_match>=0.99': d['stripped_decode_seq_match_frac'] >= 0.99,
+  'vmap512_strategy==Vmap': d['vmap512_planner_strategy'] == 'Vmap',
+  'default_strategy!=Vmap': d['default_planner_strategy'] != 'Vmap',
+  'vmap512_wave0<=1e-3': d['runner_sample_vmap512_wave0_max_err_f64'] <= 1e-3,
+  'vmap512_matched<=1e-3': d['runner_sample_vmap512_matched_max_err_f64'] <= 1e-3,
+  'vmap512_seq_match>=0.99': d['runner_sample_vmap512_seq_match_frac'] >= 0.99,
+  'default_wave0<=1e-3': d['runner_sample_default_wave0_max_err_f64'] <= 1e-3,
+  'default_matched<=1e-3': d['runner_sample_default_matched_max_err_f64'] <= 1e-3,
+  'default_seq_match>=0.99': d['runner_sample_default_seq_match_frac'] >= 0.99,
+}
+failed = [k for k, ok in checks.items() if not ok]
+if failed:
+  print(f'[e2e] GPU 512 gate FAILED: {failed}', file=sys.stderr)
+  sys.exit(1)
+print('[e2e] GPU 512 gate PASSED all checks')
+" || exit $?
+fi

@@ -161,4 +161,4 @@ pool_critical = [
   "cudnn_version",
   "driver_version",
 ]
-frameworks = { ours = ["jax", "equinox"], reference = ["torch"] }
+frameworks = { ours = ["jax"], reference = ["torch"] }
