@@ -1,3 +1,4 @@
+# ruff: noqa: S101
 """Parity asset manifest checks."""
 
 from __future__ import annotations
@@ -47,3 +48,20 @@ def test_asset_manifest_has_project_and_reference_bases() -> None:
 def test_asset_manifest_includes_expected_ids(asset_id: str) -> None:
   """Ensure the manifest tracks the assets required by the parity plan."""
   assert any(asset.id == asset_id for asset in load_parity_assets())
+
+
+def test_ligand_converted_assets_pin_registry_zst_and_sha256() -> None:
+  """Ensure ligand converted assets point to tracked .eqx.zst archives with pinned sha256 (#3506)."""
+  ligand_converted = [
+    asset
+    for asset in load_parity_assets()
+    if asset.id.startswith("converted-ligandmpnn-0")
+  ]
+  assert len(ligand_converted) == 4
+  for asset in ligand_converted:
+    assert asset.path.startswith("model_params/ligandmpnn_v_32_")
+    assert asset.path.endswith(".eqx.zst")
+    assert not asset.path.endswith("_converted.eqx")
+    assert asset.sha256 is not None
+    assert len(asset.sha256) == 64
+  assert verify_parity_assets(manifest=tuple(ligand_converted)) == []
