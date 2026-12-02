@@ -117,3 +117,26 @@ def test_frustrampnn_hf_pin_downloads_exact_artifact_sha256(
   resolved = mod._verify_weights_provenance(fallback_decl, None)
   assert resolved.is_file()
   assert hashlib.sha256(resolved.read_bytes()).hexdigest() == weights_cfg["artifact_sha256"]
+
+
+def test_frustrampnn_weight_source_reflects_actual_weights_origin() -> None:
+  """Vehicle reports converted_archive_attested for .eqx.zst and upstream_checkpoint for .ckpt."""
+  mod = _load_vehicle_module()
+  assert mod._resolve_weight_source(None) == "upstream_checkpoint"
+  assert (
+    mod._resolve_weight_source(Path("megascale_default_la-true_esm-False_split1.eqx.zst"))
+    == "converted_archive_attested"
+  )
+  source = SCRIPT_PATH.read_text(encoding="utf-8")
+  assert '"weight_source": "upstream_checkpoint"' not in source
+
+
+def test_frustrampnn_sidecar_accepts_both_weight_sources() -> None:
+  """Sidecar [outcomes] explicitly allow upstream_checkpoint and converted_archive_attested."""
+  sidecar_path = REPO_ROOT / "scripts" / "parity" / "frustrampnn_parity_v2.bth.toml"
+  data = tomllib.loads(sidecar_path.read_text(encoding="utf-8"))
+  expected = "weight_source IN ('upstream_checkpoint', 'converted_archive_attested')"
+  for outcome_name in ("pass", "marginal", "fail"):
+    cond = data["outcomes"][outcome_name]["condition"]
+    assert expected in cond, f"outcomes.{outcome_name} must require {expected}"
+    assert "weight_source == 'upstream_checkpoint'" not in cond

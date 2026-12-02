@@ -6,6 +6,8 @@ Ports ``GraphPotts`` and vocabulary projection utilities from
 
 from __future__ import annotations
 
+from typing import Literal, overload
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -94,16 +96,21 @@ def _symmetrize_J(  # noqa: N802
   row_idx = jnp.arange(num_tokens, dtype=jnp.int32)[:, None]
   rows_2d = jnp.broadcast_to(row_idx, (num_tokens, num_k))
 
-  j_dense = jnp.zeros(
-    (num_tokens, num_tokens, num_states, num_states),
-    dtype=dtype,
-  ).at[rows_2d, e_idx].add(j_knn)
+  j_dense = (
+    jnp.zeros(
+      (num_tokens, num_tokens, num_states, num_states),
+      dtype=dtype,
+    )
+    .at[rows_2d, e_idx]
+    .add(j_knn)
+  )
 
   if not symmetric:
     return j_dense
 
   adj_dense = jnp.zeros((num_tokens, num_tokens), dtype=dtype).at[rows_2d, e_idx].add(valid_edge)
-  reciprocal_mask = (adj_dense > 0).astype(dtype) * (jnp.swapaxes(adj_dense, 0, 1) > 0).astype(dtype)
+  adj_t = jnp.swapaxes(adj_dense, 0, 1)
+  reciprocal_mask = (adj_dense > 0).astype(dtype) * (adj_t > 0).astype(dtype)
   return 0.5 * (j_dense + jnp.transpose(j_dense, (1, 0, 3, 2))) * reciprocal_mask[:, :, None, None]
 
 
@@ -411,12 +418,15 @@ def generate_gaussian_ensemble(
   num_conformers: int = 30,
   noise_std: float = 0.25,
   key: jax.Array | None = None,
+  noise: Float[Array, "C L 23 3"] | None = None,
 ) -> Float[Array, "C L 23 3"]:
   """Generate a synthetic conformational ensemble around a static input structure.
 
-  In upstream Caliby, inference defaults to ``caliby_distill`` (single-structure) or
-  accepts an ensemble of conformers (e.g., from Protpardelle-1c or Gaussian coordinate
-  perturbation). The first conformer (index 0) is always the unperturbed structure.
+  Matches upstream Caliby ``_generate_gaussian_conformers``
+  (``atom_mpnn_denoiser.py:554-575``): when ``noise_std > 0``, independent
+  Gaussian coordinate noise is applied to EVERY conformer (including conformer
+  0), masked by ``atom23_mask``. When ``noise_std <= 0``, all conformers match
+  ``atom23_xyz`` bit-for-bit.
 
   Parameters
   ----------
@@ -427,22 +437,67 @@ def generate_gaussian_ensemble(
   num_conformers : int, default=30
     Number of ensemble conformers ``C`` to generate (``C >= 1``).
   noise_std : float, default=0.25
-    Standard deviation of Gaussian coordinate noise (in Angstroms) for conformers ``1..C-1``.
-  key : jax.Array
-    PRNG key for noise sampling.
+    Standard deviation of Gaussian coordinate noise (in Angstroms) applied to
+    all conformers ``0..C-1``.
+  key : jax.Array | None, optional
+    PRNG key for noise sampling (ignored when ``noise`` is explicitly supplied).
+  noise : Float[Array, "C L 23 3"] | None, optional
+    Optional explicit standard-normal noise tensor of shape ``(C, L, 23, 3)``
+    to inject instead of sampling from ``key``.
 
   Returns
   -------
   Float[Array, "C L 23 3"]
     Conformational ensemble coordinates of shape ``(C, L, 23, 3)``.
   """
-  if num_conformers <= 1 or noise_std <= 0.0:
-    return jnp.broadcast_to(atom23_xyz[None, ...], (max(1, num_conformers), *atom23_xyz.shape))
-  if key is None:
-    key = jax.random.PRNGKey(0)
-  noise = jax.random.normal(key, (num_conformers - 1, *atom23_xyz.shape), dtype=atom23_xyz.dtype)
-  perturbed = atom23_xyz[None, ...] + noise * noise_std * atom23_mask[None, ..., None]
-  return jnp.concatenate([atom23_xyz[None, ...], perturbed], axis=0)
+  n_conf = max(1, num_conformers)
+  if noise_std <= 0.0:
+    return jnp.broadcast_to(atom23_xyz[None, ...], (n_conf, *atom23_xyz.shape))
+  expected_shape = (n_conf, *atom23_xyz.shape)
+  if noise is None:
+    if key is None:
+      key = jax.random.PRNGKey(0)
+    noise_arr = jax.random.normal(key, expected_shape, dtype=atom23_xyz.dtype)
+  else:
+    noise_arr = jnp.asarray(noise, dtype=atom23_xyz.dtype)
+    if noise_arr.shape != expected_shape:
+      msg = f"Expected noise shape {expected_shape}, got {noise_arr.shape}"
+      raise ValueError(msg)
+  mask_f = atom23_mask.astype(atom23_xyz.dtype)
+  return atom23_xyz[None, ...] + noise_arr * noise_std * mask_f[None, ..., None]
+
+
+@overload
+def aggregate_ensemble_potts_params(
+  h_stack: Float[Array, "C L S"],
+  j_stack: Float[Array, "C L K S S"],
+  *,
+  e_idx: Int[Array, "C L K"] | Int[Array, "L K"] | None = None,
+  mask_i: Float[Array, "C L"] | Float[Array, " L"] | None = None,
+  valid_edge: Float[Array, "C L K"] | Float[Array, "L K"] | None = None,
+  symmetric: bool = True,
+  use_mean: bool = True,
+  return_masks: Literal[False] = False,
+) -> tuple[Float[Array, "L S"], Float[Array, "L L S S"]]: ...
+
+
+@overload
+def aggregate_ensemble_potts_params(
+  h_stack: Float[Array, "C L S"],
+  j_stack: Float[Array, "C L K S S"],
+  *,
+  e_idx: Int[Array, "C L K"] | Int[Array, "L K"] | None = None,
+  mask_i: Float[Array, "C L"] | Float[Array, " L"] | None = None,
+  valid_edge: Float[Array, "C L K"] | Float[Array, "L K"] | None = None,
+  symmetric: bool = True,
+  use_mean: bool = True,
+  return_masks: Literal[True],
+) -> tuple[
+  Float[Array, "L S"],
+  Float[Array, "L L S S"],
+  Float[Array, " L"],
+  Float[Array, "L L"],
+]: ...
 
 
 def aggregate_ensemble_potts_params(
@@ -450,10 +505,34 @@ def aggregate_ensemble_potts_params(
   j_stack: Float[Array, "C L K S S"],
   *,
   e_idx: Int[Array, "C L K"] | Int[Array, "L K"] | None = None,
+  mask_i: Float[Array, "C L"] | Float[Array, " L"] | None = None,
   valid_edge: Float[Array, "C L K"] | Float[Array, "L K"] | None = None,
   symmetric: bool = True,
-) -> tuple[Float[Array, "L S"], Float[Array, "L L S S"]]:
-  """Aggregate per-conformer Potts parameters across a conformational ensemble by mean.
+  use_mean: bool = True,
+  return_masks: bool = False,
+) -> (
+  tuple[Float[Array, "L S"], Float[Array, "L L S S"]]
+  | tuple[
+    Float[Array, "L S"],
+    Float[Array, "L L S S"],
+    Float[Array, " L"],
+    Float[Array, "L L"],
+  ]
+):
+  """Aggregate per-conformer Potts parameters across a conformational ensemble.
+
+  Matches upstream Caliby ``_aggregate_potts_params``
+  (``atom_mpnn_denoiser.py:451-516``):
+
+  - **Intersection node mask**: ``mask_i_new = (node_counts == C)``, so only
+    residues resolved in ALL conformers remain active (zeroing ``h`` on
+    partially-missing residues).
+  - **Union edge mask**: ``mask_ij_new = (edge_counts > 0) * mask_i_new[:, None] * mask_i_new[None, :]``,
+    retaining any edge present in at least one conformer whose endpoints are
+    both active across the full ensemble.
+  - **Ensemble scaling**: when ``use_mean=True``, both ``h`` and ``J`` are
+    divided by the conformer count ``C`` (not per-edge counts), matching the
+    geometric mean in probability space / arithmetic mean in energy space.
 
   Supports both already-densified ``(C, L, L, S, S)`` coupling stacks and sparse
   per-conformer kNN coupling stacks ``(C, L, K, S, S)`` with distinct neighbor
@@ -470,48 +549,97 @@ def aggregate_ensemble_potts_params(
   e_idx : Int[Array, "C L K"] | Int[Array, "L K"] | None, optional
     Optional per-conformer or shared kNN neighbor index array when ``j_stack``
     is in sparse kNN layout ``(C, L, K, S, S)``.
+  mask_i : Float[Array, "C L"] | Float[Array, " L"] | None, optional
+    Optional per-conformer or shared node validity mask. When omitted, all
+    residues are treated as valid in every conformer.
   valid_edge : Float[Array, "C L K"] | Float[Array, "L K"] | None, optional
-    Optional edge validity mask when ``e_idx`` is provided.
+    Optional per-conformer or shared edge validity mask (shape ``(C, L, K)`` or
+    ``(L, K)`` when ``e_idx`` is provided; ``(C, L, L)`` or ``(L, L)`` for
+    dense ``j_stack``).
   symmetric : bool, default=True
-    Whether to symmetrize each conformer when scattering from ``e_idx``.
+    Whether to symmetrize sparse kNN couplings and edge presence across
+    ``(i, j)`` / ``(j, i)`` when scattering from ``e_idx``.
+  use_mean : bool, default=True
+    When ``True``, divide summed ``h`` and ``J`` by ``C`` (upstream default).
+    When ``False``, return unnormalized sums across conformers.
+  return_masks : bool, default=False
+    When ``True``, also return ``(mask_i_new, mask_ij_new)`` alongside
+    ``(h_agg, J_agg)``.
 
   Returns
   -------
-  tuple[Float[Array, "L S"], Float[Array, "L L S S"]]
-    Ensemble-averaged ``(h_mean, J_mean)``.
+  tuple[Float[Array, "L S"], Float[Array, "L L S S"]] | tuple[Float[Array, "L S"], Float[Array, "L L S S"], Float[Array, " L"], Float[Array, "L L"]]
+    Aggregated ``(h_agg, J_agg)``, or ``(h_agg, J_agg, mask_i_new, mask_ij_new)``
+    when ``return_masks=True``.
   """
-  h_mean = jnp.mean(h_stack, axis=0)
-  if e_idx is None:
-    return h_mean, jnp.mean(j_stack, axis=0)
+  num_c, num_l, _ = h_stack.shape
+  h_dtype = h_stack.dtype
+  j_dtype = j_stack.dtype
 
-  num_c, num_l, num_k, num_s, _ = j_stack.shape
-  e_idx_3d = (
-    jnp.broadcast_to(e_idx[None, ...], (num_c, num_l, num_k))
-    if e_idx.ndim == 2
-    else e_idx
-  )
-  c_idx = jnp.arange(num_c, dtype=jnp.int32)[:, None, None]
-  row_idx = jnp.arange(num_l, dtype=jnp.int32)[None, :, None]
-  if valid_edge is None:
-    valid_3d = (e_idx_3d != row_idx).astype(j_stack.dtype)
+  if mask_i is None:
+    mask_i_2d = jnp.ones((num_c, num_l), dtype=h_dtype)
+    mask_i_new = jnp.ones((num_l,), dtype=h_dtype)
   else:
-    valid_3d = (
-      jnp.broadcast_to(valid_edge[None, ...], (num_c, num_l, num_k)).astype(j_stack.dtype)
+    mask_i_raw = jnp.broadcast_to(mask_i[None, :], (num_c, num_l)) if mask_i.ndim == 1 else mask_i
+    mask_i_bin = (mask_i_raw > 0).astype(jnp.int32)
+    node_counts = jnp.sum(mask_i_bin, axis=0)
+    mask_i_new = (node_counts == num_c).astype(h_dtype)
+    mask_i_2d = mask_i_bin.astype(h_dtype)
+
+  h_sum = jnp.sum(h_stack * mask_i_2d[..., None], axis=0)
+  h_agg = (h_sum / num_c if use_mean else h_sum) * mask_i_new[:, None]
+
+  mask_i_j = mask_i_new.astype(j_dtype)
+  node_pair_mask = mask_i_j[:, None] * mask_i_j[None, :]
+
+  if e_idx is None:
+    if valid_edge is None:
+      edge_present = jnp.ones((num_l, num_l), dtype=j_dtype)
+      j_sum = jnp.sum(j_stack, axis=0)
+    else:
+      valid_raw = (
+        jnp.broadcast_to(valid_edge[None, ...], (num_c, num_l, num_l))
+        if valid_edge.ndim == 2
+        else valid_edge
+      )
+      valid_bin = (valid_raw > 0).astype(j_dtype)
+      edge_counts = jnp.sum(valid_bin, axis=0)
+      edge_present = (edge_counts > 0).astype(j_dtype)
+      j_sum = jnp.sum(j_stack * valid_bin[..., None, None], axis=0)
+    mask_ij_new = edge_present * node_pair_mask
+    j_agg = (j_sum / num_c if use_mean else j_sum) * mask_ij_new[..., None, None]
+    if return_masks:
+      return h_agg, j_agg, mask_i_new, mask_ij_new
+    return h_agg, j_agg
+
+  num_k = j_stack.shape[2]
+  num_s = j_stack.shape[3]
+  e_idx_3d = jnp.broadcast_to(e_idx[None, ...], (num_c, num_l, num_k)) if e_idx.ndim == 2 else e_idx
+  row_idx = jnp.arange(num_l, dtype=jnp.int32)[None, :, None]
+  non_self = (e_idx_3d != row_idx).astype(j_dtype)
+  if valid_edge is None:
+    valid_3d = non_self
+  else:
+    valid_raw = (
+      jnp.broadcast_to(valid_edge[None, ...], (num_c, num_l, num_k))
       if valid_edge.ndim == 2
-      else valid_edge.astype(j_stack.dtype)
+      else valid_edge
     )
+    valid_3d = (valid_raw > 0).astype(j_dtype) * non_self
 
   j_masked = j_stack * valid_3d[..., None, None]
-  j_dense_stack = (
-    jnp.zeros((num_c, num_l, num_l, num_s, num_s), dtype=j_stack.dtype)
-    .at[c_idx, row_idx, e_idx_3d]
-    .add(j_masked)
-  )
-  diag = jnp.arange(num_l, dtype=jnp.int32)
-  j_dense_stack = j_dense_stack.at[:, diag, diag, :, :].set(0.0)
+  row_3d = jnp.broadcast_to(row_idx, (num_c, num_l, num_k))
+  j_sum = jnp.zeros((num_l, num_l, num_s, num_s), dtype=j_dtype).at[row_3d, e_idx_3d].add(j_masked)
+  edge_counts = jnp.zeros((num_l, num_l), dtype=j_dtype).at[row_3d, e_idx_3d].add(valid_3d)
   if symmetric:
-    j_dense_stack = 0.5 * (j_dense_stack + jnp.transpose(j_dense_stack, (0, 2, 1, 4, 3)))
-  return h_mean, jnp.mean(j_dense_stack, axis=0)
+    j_sum = 0.5 * (j_sum + jnp.transpose(j_sum, (1, 0, 3, 2)))
+    edge_counts = edge_counts + jnp.swapaxes(edge_counts, 0, 1)
+
+  mask_ij_new = (edge_counts > 0).astype(j_dtype) * node_pair_mask
+  j_agg = (j_sum / num_c if use_mean else j_sum) * mask_ij_new[..., None, None]
+  if return_masks:
+    return h_agg, j_agg, mask_i_new, mask_ij_new
+  return h_agg, j_agg
 
 
 def compute_caliby_potts_energy(
