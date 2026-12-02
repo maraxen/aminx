@@ -414,3 +414,61 @@ def test_1ubq_single_chain_gap_free_stays_bit_identical() -> None:
   assert prep.chain_id_mapping == {"A": 0}
 
   _assert_matches_upstream_parser(UBQ_PDB)
+
+
+def test_altloc_smallest_conformer_wins_over_file_order(tmp_path: Path) -> None:
+  """Altloc B emitted before A still selects A (matching Biopython DisorderedAtom sorting)."""
+  pdb_path = tmp_path / "altloc_b_before_a.pdb"
+  pdb_path.write_text(
+    "\n".join([
+      _atom_line(1, "N", "ALA", "A", 1, (0.0, 0.0, 0.0)),
+      _atom_line(2, "CA", "ALA", "A", 1, (9.0, 9.0, 9.0), altloc="B"),
+      _atom_line(3, "CA", "ALA", "A", 1, (1.458, 0.0, 0.0), altloc="A"),
+      _atom_line(4, "C", "ALA", "A", 1, (2.0, 1.4, 0.0)),
+      # Duplicate altloc 'A' keeps the later record (matching DisorderedAtom.disordered_add).
+      _atom_line(5, "O", "ALA", "A", 1, (3.0, 2.0, 0.0), altloc="A"),
+      _atom_line(6, "O", "ALA", "A", 1, (3.5, 2.5, 0.0), altloc="A"),
+      "END",
+    ])
+    + "\n",
+    encoding="utf-8",
+  )
+  st_pdb = read_fampnn_pdb(pdb_path)
+  np.testing.assert_allclose(st_pdb.atom37_xyz[0, 1], [1.458, 0.0, 0.0], atol=1e-6)
+  np.testing.assert_allclose(st_pdb.atom37_xyz[0, 4], [3.5, 2.5, 0.0], atol=1e-6)
+  _assert_matches_upstream_parser(pdb_path)
+
+  cif_path = tmp_path / "altloc_b_before_a.cif"
+  cif_path.write_text(
+    "\n".join([
+      "data_altloc",
+      "loop_",
+      "_atom_site.group_PDB",
+      "_atom_site.id",
+      "_atom_site.type_symbol",
+      "_atom_site.label_atom_id",
+      "_atom_site.label_alt_id",
+      "_atom_site.label_comp_id",
+      "_atom_site.label_asym_id",
+      "_atom_site.label_seq_id",
+      "_atom_site.pdbx_PDB_ins_code",
+      "_atom_site.Cartn_x",
+      "_atom_site.Cartn_y",
+      "_atom_site.Cartn_z",
+      "_atom_site.occupancy",
+      "_atom_site.B_iso_or_equiv",
+      "_atom_site.auth_seq_id",
+      "_atom_site.auth_asym_id",
+      "_atom_site.pdbx_PDB_model_num",
+      "ATOM 1 N N . ALA A 1 ? 0.000 0.000 0.000 1.00 10.00 1 A 1",
+      "ATOM 2 C CA B ALA A 1 ? 9.000 9.000 9.000 0.50 10.00 1 A 1",
+      "ATOM 3 C CA A ALA A 1 ? 1.458 0.000 0.000 0.50 10.00 1 A 1",
+      "ATOM 4 C C . ALA A 1 ? 2.000 1.400 0.000 1.00 10.00 1 A 1",
+      "#",
+    ])
+    + "\n",
+    encoding="utf-8",
+  )
+  st_cif = read_fampnn_pdb(cif_path)
+  np.testing.assert_allclose(st_cif.atom37_xyz[0, 1], [1.458, 0.0, 0.0], atol=1e-6)
+  _assert_matches_upstream_parser(cif_path)

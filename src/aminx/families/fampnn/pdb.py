@@ -8,7 +8,8 @@ Ports ``fampnn.data.protein.read_pdb`` (``fampnn/data/protein.py:77-202``, run w
   residues are skipped unless their name is in upstream's ``ncaa_mapping`` (those become ``X``);
   unknown residue names become ``X``;
 * atoms outside upstream's 37-name table (hydrogens, ``OXT`` is kept) are dropped; for an altloc atom
-  the first conformer in the file is used (``DisorderedAtom`` list order);
+  the smallest altloc conformer (``' '``, ``'A'``, ``'B'``, ..., overwriting on equal altloc) is
+  used to match Biopython ``DisorderedAtom.disordered_get_list()``;
 * a residue with no recognised atom is skipped;
 * ``residue_index = resseq + offset`` where ``offset`` counts insertion codes seen so far in the chain
   (it restarts at 0 for every chain; ``read_pdb`` increments it *before* the residue that carries the code);
@@ -86,6 +87,7 @@ def _add_atom(
   coords: tuple[float, float, float],
   *,
   is_het: bool,
+  altloc: str = " ",
 ) -> None:
   """Insert one atom record into insertion-ordered ``chains`` keyed by Biopython ``res.id``."""
   res_key: _ResKey = (_hetfield(resname, is_het=is_het), resseq, icode)
@@ -99,10 +101,15 @@ def _add_atom(
       "icode": icode,
       "resname": resname,
       "atoms": {},
+      "altloc": {},
     }
     chain_res[res_key] = res
-  if atom_name in _ATOM_ORDER and atom_name not in res["atoms"]:
-    res["atoms"][atom_name] = coords
+  if atom_name in _ATOM_ORDER:
+    alt = " " if not altloc or altloc in (".", "?") else altloc
+    prev_alt = res["altloc"].get(atom_name)
+    if prev_alt is None or alt <= prev_alt:
+      res["altloc"][atom_name] = alt
+      res["atoms"][atom_name] = coords
 
 
 def _read_pdb_chains(path: Path) -> _ChainMap:
@@ -123,6 +130,7 @@ def _read_pdb_chains(path: Path) -> _ChainMap:
       atom_name=line[12:16].strip(),
       coords=(float(line[30:38]), float(line[38:46]), float(line[46:54])),
       is_het=rec == "HETATM",
+      altloc=line[16],
     )
   return chains
 
@@ -196,6 +204,7 @@ def _resolve_cif_columns(cols: list[str]) -> dict[str, int | None] | None:
     "z": _col_index(col_map, "_atom_site.Cartn_z"),
     "icode": _col_index(col_map, "_atom_site.pdbx_PDB_ins_code"),
     "model": _col_index(col_map, "_atom_site.pdbx_PDB_model_num"),
+    "alt": _col_index(col_map, "_atom_site.label_alt_id"),
   }
   required = ("group", "atom", "comp", "chain", "seq", "x", "y", "z")
   if any(resolved[k] is None for k in required):
@@ -222,6 +231,7 @@ def _read_cif_chains(path: Path) -> _ChainMap:
   i_z = int(idx["z"])  # type: ignore[arg-type]
   i_icode = idx["icode"]
   i_model = idx["model"]
+  i_alt = idx["alt"]
 
   chains: _ChainMap = {}
   ncols = len(cols)
@@ -262,6 +272,7 @@ def _read_cif_chains(path: Path) -> _ChainMap:
         atom_name=row[i_atom],
         coords=(float(row[i_x]), float(row[i_y]), float(row[i_z])),
         is_het=rec == "HETATM",
+        altloc=row[i_alt] if i_alt is not None else ".",
       )
   return chains
 
