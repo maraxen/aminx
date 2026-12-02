@@ -101,9 +101,14 @@ echo "[e2e] aggregate written to ${OUT_DIR}/aggregate.json"
 # guards against future XLA/JAX regressions on pad512, test_g_invariance_score_noise0, and N=512.
 if [[ "${PLATFORM}" == "gpu" && -z "${SMOKE}" && "${E2E_SKIP_GPU_512_GATE:-0}" != "1" ]]; then
   echo "[e2e] $(date -Is) starting GPU 512 regression gate (test_g_invariance_score_noise0 + pad512 + N=512)"
-  "${PY}" -m pytest tests/host/test_length_bucketing_runner.py -k test_g_invariance_score_noise0 -v --tb=short
+  rm -f "${OUT_DIR}/gpu_512_gate.json"
+  "${PY}" -m pytest -o addopts="" -m slow tests/host/test_length_bucketing_runner.py -k test_g_invariance_score_noise0 -v --tb=short || exit $?
   XLA_PYTHON_CLIENT_ALLOCATOR=platform "${PY}" scripts/experiments/gpu_numerics_bisect_2391_3091.py \
-    --out "${OUT_DIR}/gpu_512_gate.json"
+    --out "${OUT_DIR}/gpu_512_gate.json" || exit $?
+  if [[ ! -f "${OUT_DIR}/gpu_512_gate.json" ]]; then
+    echo "[e2e] GPU 512 gate FAILED: ${OUT_DIR}/gpu_512_gate.json not created" >&2
+    exit 1
+  fi
   "${PY}" -c "
 import json, sys
 d = json.load(open('${OUT_DIR}/gpu_512_gate.json'))
@@ -124,14 +129,19 @@ checks = {
   'stripped_decode_wave0<=1e-3': d['stripped_decode_wave0_max_err_f64'] <= 1e-3,
   'stripped_decode_matched<=1e-3': d['stripped_decode_matched_max_err_f64'] <= 1e-3,
   'stripped_decode_seq_match>=0.99': d['stripped_decode_seq_match_frac'] >= 0.99,
+  'vmap512_strategy==Vmap': d['vmap512_planner_strategy'] == 'Vmap',
+  'default_strategy!=Vmap': d['default_planner_strategy'] != 'Vmap',
   'vmap512_wave0<=1e-3': d['runner_sample_vmap512_wave0_max_err_f64'] <= 1e-3,
   'vmap512_matched<=1e-3': d['runner_sample_vmap512_matched_max_err_f64'] <= 1e-3,
   'vmap512_seq_match>=0.99': d['runner_sample_vmap512_seq_match_frac'] >= 0.99,
+  'default_wave0<=1e-3': d['runner_sample_default_wave0_max_err_f64'] <= 1e-3,
+  'default_matched<=1e-3': d['runner_sample_default_matched_max_err_f64'] <= 1e-3,
+  'default_seq_match>=0.99': d['runner_sample_default_seq_match_frac'] >= 0.99,
 }
 failed = [k for k, ok in checks.items() if not ok]
 if failed:
   print(f'[e2e] GPU 512 gate FAILED: {failed}', file=sys.stderr)
   sys.exit(1)
 print('[e2e] GPU 512 gate PASSED all checks')
-"
+" || exit $?
 fi
