@@ -187,6 +187,52 @@ def _fuse_one_group(
   return jnp.where(n_tied > 0, avg, 0.0)
 
 
+def _group_mean(arr: jnp.ndarray, mask_group: jnp.ndarray) -> jnp.ndarray:
+  """Average per-position array ``(N, ...)`` over each tie-group boolean mask ``(G, N)``."""
+  counts = jnp.maximum(jnp.sum(mask_group, axis=1), 1.0)
+  summed = jnp.einsum("gn,n...->g...", mask_group.astype(jnp.float32), arr.astype(jnp.float32))
+  return summed / counts.reshape((-1,) + (1,) * (arr.ndim - 1))
+
+
+def _align_pos_array(arr: jnp.ndarray, spm_row: jnp.ndarray, target_len: int) -> jnp.ndarray:
+  """Gather position-indexed array into reference frame when lengths differ."""
+  if arr.shape[0] == target_len:
+    return arr
+  is_valid = spm_row != -1
+  safe_indices = jnp.where(is_valid, spm_row, 0)
+  gathered = arr[safe_indices]
+  valid_mask = is_valid if arr.ndim == 1 else is_valid.reshape((-1,) + (1,) * (arr.ndim - 1))
+  return jnp.where(valid_mask, gathered, 0.0)
+
+
+def _apply_pssm_to_sampling_scores(
+  avg_sampling: jnp.ndarray,
+  temperature: jnp.ndarray,
+  mask_group: jnp.ndarray,
+  *,
+  pssm_coef: jnp.ndarray | None,
+  pssm_bias: jnp.ndarray | None,
+  pssm_log_odds_mask: jnp.ndarray | None,
+  pssm_multi: jnp.ndarray | float,
+  pssm_bias_flag: bool,
+  pssm_log_odds_flag: bool,
+) -> jnp.ndarray:
+  """Apply upstream AntiBMPNN/ProteinMPNN PSSM bias and log-odds masking."""
+  if not pssm_bias_flag and not pssm_log_odds_flag:
+    return avg_sampling / temperature
+  probs = jax.nn.softmax(avg_sampling / temperature, axis=-1)
+  if pssm_bias_flag and pssm_coef is not None and pssm_bias is not None:
+    group_coef = _group_mean(pssm_coef, mask_group)[:, None]
+    group_pssm_bias = _group_mean(pssm_bias, mask_group)
+    probs = (1.0 - pssm_multi * group_coef) * probs + pssm_multi * group_coef * group_pssm_bias
+  if pssm_log_odds_flag and pssm_log_odds_mask is not None:
+    group_mask = _group_mean(pssm_log_odds_mask, mask_group)
+    probs_masked = probs * group_mask + probs * 0.001
+    probs = probs_masked / jnp.maximum(jnp.sum(probs_masked, axis=-1, keepdims=True), 1e-12)
+  log_probs = jnp.where(probs > 0.0, jnp.log(jnp.maximum(probs, 1e-30)), -1e9)
+  return exclude_x_logits(log_probs)
+
+
 def _fuse_and_sample(
   logits: jnp.ndarray,
   cond_bias: jnp.ndarray,
@@ -198,6 +244,13 @@ def _fuse_and_sample(
   stage_set: StageSet,
   temperature: jnp.ndarray,
   gumbel_noise: jnp.ndarray | None = None,
+  *,
+  pssm_coef: jnp.ndarray | None = None,
+  pssm_bias: jnp.ndarray | None = None,
+  pssm_log_odds_mask: jnp.ndarray | None = None,
+  pssm_multi: jnp.ndarray | float = 0.0,
+  pssm_bias_flag: bool = False,
+  pssm_log_odds_flag: bool = False,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
   """Fuse states, average tied positions, sample one token per group slot.
 
@@ -256,6 +309,17 @@ def _fuse_and_sample(
   # Support rule (debt #2660): upstream LigandMPNN samples 20 columns, so X is never drawn.
   # The stored logits above stay unmasked; only the draw below uses the masked copy.
   avg_sampling = exclude_x_logits(avg_sampling)
+  sampling_scores = _apply_pssm_to_sampling_scores(
+    avg_sampling,
+    temperature,
+    mask_group,
+    pssm_coef=pssm_coef,
+    pssm_bias=pssm_bias,
+    pssm_log_odds_mask=pssm_log_odds_mask,
+    pssm_multi=pssm_multi,
+    pssm_bias_flag=pssm_bias_flag,
+    pssm_log_odds_flag=pssm_log_odds_flag,
+  )
 
   # Sample each group from its own bias-applied logits, independently.
   # ``gumbel_noise[g]`` is the vector ``categorical`` would draw for tie-group id ``g``
@@ -266,11 +330,9 @@ def _fuse_and_sample(
       msg = "key is required when gumbel_noise is not provided"
       raise ValueError(msg)
     subkeys = jax.vmap(lambda gid: jax.random.fold_in(key, gid))(group_id)  # (G, 2)
-    sampled = jax.vmap(
-      lambda k, sampling_logits_g: jax.random.categorical(k, sampling_logits_g / temperature),
-    )(subkeys, avg_sampling)  # (G,)
+    sampled = jax.vmap(jax.random.categorical)(subkeys, sampling_scores)  # (G,)
   else:
-    sampled = jnp.argmax(avg_sampling / temperature + gumbel_noise[group_id], axis=-1)
+    sampled = jnp.argmax(sampling_scores + gumbel_noise[group_id], axis=-1)
 
   # Fixed positions override the sample.
   fixed_mask_bool = fixed_mask.astype(jnp.bool_)
@@ -702,15 +764,24 @@ class AutoregressiveDecode(eqx.Module):
         # lengths already agree (max_length == chain length) nothing below moves
         # a byte: both branches reduce to the pre-fix arrays exactly.
         cond_bias = cond.bias
-        if cond_bias.shape[-2] != logits.shape[-2]:
-          # Gather bias into the reference frame through the map's canonical row
-          # (state 0 defines the reference numbering); gap positions (-1) get
-          # zero bias -- the additive neutral element for a logit bias.
-          spm_row = cond.state_position_map[0]
-          is_valid = spm_row != -1
-          safe_indices = jnp.where(is_valid, spm_row, 0)
-          gathered = cond_bias[safe_indices]
-          cond_bias = jnp.where(is_valid[:, None], gathered, 0.0)
+        ref_len = logits.shape[-2]
+        spm_row = cond.state_position_map[0]
+        cond_bias = _align_pos_array(cond_bias, spm_row, ref_len)
+        pssm_coef = (
+          _align_pos_array(cond.pssm_coef, spm_row, ref_len)
+          if cond.pssm_coef is not None
+          else None
+        )
+        pssm_bias = (
+          _align_pos_array(cond.pssm_bias, spm_row, ref_len)
+          if cond.pssm_bias is not None
+          else None
+        )
+        pssm_log_odds_mask = (
+          _align_pos_array(cond.pssm_log_odds_mask, spm_row, ref_len)
+          if cond.pssm_log_odds_mask is not None
+          else None
+        )
         final_token, avg_stored = _fuse_and_sample(
           logits,
           cond_bias,
@@ -722,6 +793,12 @@ class AutoregressiveDecode(eqx.Module):
           stage_set,
           cond.temperature,
           gumbel_noise,
+          pssm_coef=pssm_coef,
+          pssm_bias=pssm_bias,
+          pssm_log_odds_mask=pssm_log_odds_mask,
+          pssm_multi=cond.pssm_multi,
+          pssm_bias_flag=cond.pssm_bias_flag,
+          pssm_log_odds_flag=cond.pssm_log_odds_flag,
         )
 
         # Groups within a wave are disjoint (by construction of a valid
@@ -932,6 +1009,14 @@ class AutoregressiveDecode(eqx.Module):
             stage_set,
             cond.temperature,
             gumbel_noise,
+            pssm_coef=cond.pssm_coef[positions] if cond.pssm_coef is not None else None,
+            pssm_bias=cond.pssm_bias[positions] if cond.pssm_bias is not None else None,
+            pssm_log_odds_mask=(
+              cond.pssm_log_odds_mask[positions] if cond.pssm_log_odds_mask is not None else None
+            ),
+            pssm_multi=cond.pssm_multi,
+            pssm_bias_flag=cond.pssm_bias_flag,
+            pssm_log_odds_flag=cond.pssm_log_odds_flag,
           )
           token_grid = jnp.where(mask_group, final_token[:, None], 0)  # (G, B)
           covered = jnp.any(mask_group, axis=0)

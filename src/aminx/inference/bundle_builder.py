@@ -110,6 +110,12 @@ def build_inference_bundle(
   schedule_k_neighbors: int = 48,
   wave: WaveScheduleBundle | None = None,
   ar_mask_dtype: DTypeLike = jnp.int8,
+  pssm_coef: jax.Array | None = None,
+  pssm_bias: jax.Array | None = None,
+  pssm_log_odds_mask: jax.Array | None = None,
+  pssm_multi: float = 0.0,
+  pssm_bias_flag: bool = False,
+  pssm_log_odds_flag: bool = False,
 ) -> tuple[InferenceBundle, InferenceConfig]:
   """Single entry point for bundle construction from raw arrays.
 
@@ -345,6 +351,20 @@ def build_inference_bundle(
         f"({seq_len},) or ({seq_len}, 21). No broadcast or truncation is applied.",
       )
 
+  if pssm_coef is not None and pssm_coef.shape[0] != seq_len:
+    raise ValueError(f"pssm_coef length {pssm_coef.shape[0]} != seq_len {seq_len}")
+  if pssm_bias is not None and pssm_bias.shape[0] != seq_len:
+    raise ValueError(f"pssm_bias length {pssm_bias.shape[0]} != seq_len {seq_len}")
+  if pssm_log_odds_mask is not None and pssm_log_odds_mask.shape[0] != seq_len:
+    raise ValueError(f"pssm_log_odds_mask length {pssm_log_odds_mask.shape[0]} != seq_len {seq_len}")
+  if pssm_bias_flag:
+    if pssm_coef is None:
+      pssm_coef = jnp.zeros(seq_len)
+    if pssm_bias is None:
+      pssm_bias = jnp.zeros((seq_len, 21))
+  if pssm_log_odds_flag and pssm_log_odds_mask is None:
+    pssm_log_odds_mask = jnp.ones((seq_len, 21))
+
   cond = ConditioningBundle(
     fixed_mask=fixed_mask if fixed_mask is not None else jnp.zeros(seq_len),
     fixed_tokens=fixed_tokens if fixed_tokens is not None else jnp.zeros(seq_len, dtype=jnp.int32),
@@ -355,6 +375,12 @@ def build_inference_bundle(
     sequence_oh=sequence_oh,
     ar_mask=ar_mask,
     temperature=jnp.array(temperature),
+    pssm_coef=pssm_coef,
+    pssm_bias=pssm_bias,
+    pssm_log_odds_mask=pssm_log_odds_mask,
+    pssm_multi=jnp.array(pssm_multi),
+    pssm_bias_flag=bool(pssm_bias_flag),
+    pssm_log_odds_flag=bool(pssm_log_odds_flag),
   )
 
   # 4. Ligand

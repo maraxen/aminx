@@ -79,6 +79,25 @@ def test_resolve_tie_groups_explicit():
   assert len(jnp.unique(out)) == 3  # noqa: PLR2004
 
 
+def test_resolve_tie_groups_position_pairs_and_union_find():
+  """Transitive position pairs and group lists merge via union-find (#3248)."""
+  from aminx.utils.autoregression import resolve_tie_groups_batch
+
+  inp = make_input([0, 0, 0, 0, 0, 0], [0, 1, 2, 3, 4, 5])
+  inp = inp.replace(mask=jnp.array([[True, True, True, True, True, False]]))
+  spec = RunSpecification(inputs=["dummy"], tied_positions=[(0, 1), (1, 2), (3, 4), (4, 5)])
+  out = resolve_tie_groups(spec, inp)
+  assert int(out[0]) == int(out[1]) == int(out[2])
+  assert int(out[3]) == int(out[4])
+  # Position 5 has mask=False so it must stay untied from {3, 4}.
+  assert int(out[5]) != int(out[3])
+  assert int(out[0]) != int(out[3])
+
+  batch_out = resolve_tie_groups_batch(spec, inp)
+  assert batch_out.shape == (1, 6)
+  assert jnp.array_equal(batch_out[0], out)
+
+
 @pytest.mark.parametrize(
     "decoding_order, expected_mask",
     [

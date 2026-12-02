@@ -533,6 +533,9 @@ class RunSpecification:
     if self.checkpoint_registry_path and isinstance(self.checkpoint_registry_path, str):
       object.__setattr__(self, "checkpoint_registry_path", Path(self.checkpoint_registry_path))
     # Validation for tied-position logit averaging
+    if self.tied_positions is not None and self.tie_group_map is not None:
+      msg = "Specify either tied_positions or tie_group_map, not both."
+      raise ValueError(msg)
     if self.tied_positions in ("auto", "direct") and self.pass_mode != "inter":  # noqa: S105
       msg = (
         f"If tied_positions is '{self.tied_positions}', pass_mode must be 'inter'. "
@@ -634,11 +637,14 @@ class RunSpecification:
       self._sync_run_spec()
 
 
-_SEQUENCE_OUTPUT_KINDS = frozenset({"nll", "logits"})
+_SEQUENCE_OUTPUT_KINDS = frozenset({"nll", "logits", "conditional_probs"})
 _ALL_OUTPUT_KINDS = frozenset(
   {
     "nll",
     "logits",
+    "conditional_probs",
+    "conditional_probs_backbone",
+    "unconditional_probs",
     "energy",
     "ddg",
     "selectivity",
@@ -648,9 +654,9 @@ _ALL_OUTPUT_KINDS = frozenset(
   },
 )
 _OUTPUT_KINDS_BY_FAMILY: dict[str, frozenset[str]] = {
-  "proteinmpnn": frozenset({"nll"}),
-  "ligandmpnn": frozenset({"nll"}),
-  "membrane": frozenset({"nll"}),
+  "proteinmpnn": frozenset({"nll", "conditional_probs", "conditional_probs_backbone", "unconditional_probs"}),
+  "ligandmpnn": frozenset({"nll", "conditional_probs", "conditional_probs_backbone", "unconditional_probs"}),
+  "membrane": frozenset({"nll", "conditional_probs", "conditional_probs_backbone", "unconditional_probs"}),
   "pottsmpnn": frozenset({"nll", "logits", "energy", "ddg"}),
   "protonpottsmpnn": frozenset({"energy", "ddg", "selectivity"}),
   "lasermpnn": frozenset(
@@ -856,6 +862,9 @@ class ScoringSpecification(RunSpecification):
   output_kind: Literal[
     "nll",
     "logits",
+    "conditional_probs",
+    "conditional_probs_backbone",
+    "unconditional_probs",
     "energy",
     "ddg",
     "selectivity",
@@ -900,6 +909,14 @@ class ScoringSpecification(RunSpecification):
       object.__setattr__(self, "ligand_context_path", Path(self.ligand_context_path))
     if self.ar_mask is not None and self.ar_masks is not None:
       msg = "ScoringSpecification: set ar_mask (one (L, L) mask) or ar_masks (a (K, L, L) stack), not both."
+      raise ValueError(msg)
+    if self.output_kind in ("conditional_probs", "conditional_probs_backbone", "unconditional_probs") and (
+      self.ar_mask is not None or self.ar_masks is not None
+    ):
+      msg = (
+        f"ScoringSpecification: output_kind={self.output_kind!r} defines its own visibility "
+        "pattern and cannot be combined with ar_mask or ar_masks."
+      )
       raise ValueError(msg)
     if self.ar_mask is not None:
       object.__setattr__(self, "ar_mask", _validated_scoring_ar_mask(self.ar_mask))
@@ -992,6 +1009,11 @@ class SamplingSpecification(RunSpecification):
   carry_specs: list[CarrySpec] | None = None
   dedup_specs: list[DedupSpec] | None = None
   wave: Any | None = None
+  pssm_jsonl: str | Path | None = None
+  pssm_multi: float = 0.0
+  pssm_threshold: float = 0.0
+  pssm_log_odds_flag: bool = False
+  pssm_bias_flag: bool = False
 
   def _resolve_family_defaults(self) -> None:
     object.__setattr__(
@@ -1069,6 +1091,20 @@ class SamplingSpecification(RunSpecification):
     _resolve_output_paths(self)
     if self.ligand_context_path and isinstance(self.ligand_context_path, str):
       object.__setattr__(self, "ligand_context_path", Path(self.ligand_context_path))
+    if self.pssm_jsonl and isinstance(self.pssm_jsonl, str):
+      object.__setattr__(self, "pssm_jsonl", Path(self.pssm_jsonl))
+    pssm_multi = float(self.pssm_multi)
+    if not (0.0 <= pssm_multi <= 1.0):
+      msg = f"pssm_multi must be in [0.0, 1.0]; got {self.pssm_multi}"
+      raise ValueError(msg)
+    object.__setattr__(self, "pssm_multi", pssm_multi)
+    pssm_threshold = float(self.pssm_threshold)
+    if not (float("-inf") < pssm_threshold < float("inf")):
+      msg = f"pssm_threshold must be finite; got {self.pssm_threshold}"
+      raise ValueError(msg)
+    object.__setattr__(self, "pssm_threshold", pssm_threshold)
+    object.__setattr__(self, "pssm_log_odds_flag", bool(self.pssm_log_odds_flag))
+    object.__setattr__(self, "pssm_bias_flag", bool(self.pssm_bias_flag))
     self._sync_run_spec()
 
 

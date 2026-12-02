@@ -526,6 +526,67 @@ def _encode_structure_kernel(
 
 
 @eqx.filter_jit
+def _decode_unconditional_kernel(
+  model: ModelProtocol,
+  enc: EncoderOutput,
+  structure_coordinates: jax.Array,
+  mask: jax.Array,
+  residue_index: jax.Array,
+  chain_index: jax.Array,
+  multi_state_strategy: Literal["arithmetic_mean", "geometric_mean", "product"],
+  multi_state_temperature: jax.Array,
+) -> jax.Array:
+  """Unconditional decode from a precomputed encoding (mirrors ``UnconditionalDecode``)."""
+  from xtrax.tiling import Vmap  # noqa: PLC0415
+
+  from aminx.inference.decode.factory import make_decode_fn  # noqa: PLC0415, TID251
+  from aminx.inference.decode.mode import UnconditionalMode  # noqa: PLC0415, TID251
+
+  if isinstance(model, eqx.Module):
+    model = eqx.nn.inference_mode(model, value=True)
+  bundle, config = build_inference_bundle(
+    coords=structure_coordinates,
+    mask=mask,
+    residue_index=residue_index,
+    chain_index=chain_index,
+    backbone_noise=0.0,
+    mode="score_unconditional",
+    inference=True,
+  )
+  stage_set = make_stage_set(
+    strategy=multi_state_strategy,
+    strategy_temperature=multi_state_temperature,
+    state_weights=None,
+  )
+  decode_fn = make_decode_fn(model, mode=UnconditionalMode(), strategy=Vmap())
+  return decode_fn(jax.random.PRNGKey(0), enc, bundle, config, stage_set)
+
+
+def _score_unconditional_from_encoding(
+  model: ModelProtocol,
+  enc: EncoderOutput,
+  structure_coordinates: jax.Array,
+  mask: jax.Array,
+  residue_index: jax.Array,
+  chain_index: jax.Array,
+  *,
+  multi_state_strategy: Literal["arithmetic_mean", "geometric_mean", "product"] = "arithmetic_mean",
+  multi_state_temperature: float = 1.0,
+) -> jax.Array:
+  """Compute unconditional logits ``p(s_i | X)`` from a cached encoder output."""
+  return _decode_unconditional_kernel(
+    model,
+    enc,
+    structure_coordinates,
+    mask,
+    residue_index,
+    chain_index,
+    multi_state_strategy,
+    _traced_scalar(multi_state_temperature),
+  )
+
+
+@eqx.filter_jit
 def _score_pairs_kernel(
   model: ModelProtocol,
   prng_keys: jax.Array,

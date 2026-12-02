@@ -24,6 +24,9 @@ SAMPLE_RESIDUE_AXES: tuple[tuple[str, int], ...] = (
   ("structure_mapping", 1),
   ("fixed_mask", 1),
   ("fixed_tokens", 1),
+  ("pssm_coef", 1),
+  ("pssm_bias", 1),
+  ("pssm_log_odds_mask", 1),
   ("tie_group_map", 1),
   ("state_position_map", -1),  # (B, S, L): residue axis is last
   ("Y", 1),
@@ -171,6 +174,7 @@ def sample_rung(
   pass_mode: str = "intra",  # noqa: S107
   bias: ArrayLike | None = None,
   tie_group_map: ArrayLike | None = None,
+  tied_positions: object = None,
   state_position_map: ArrayLike | None = None,
   structure_mapping: ArrayLike | None = None,
   has_stage_sinks: bool = False,
@@ -251,6 +255,20 @@ def sample_rung(
       blocked = True
     if tie.size and int(np.max(tie)) >= rung:
       skip("tie_group_map id %s >= rung %s", int(np.max(tie)), rung)
+      blocked = True
+  if isinstance(tied_positions, (list, tuple)):
+    max_explicit = max(
+      (
+        int(pos)
+        for item in tied_positions
+        if isinstance(item, (list, tuple)) and item and not isinstance(item[0], (list, tuple))
+        for pos in item
+        if isinstance(pos, (int, np.integer)) and not isinstance(pos, bool)
+      ),
+      default=-1,
+    )
+    if max_explicit >= rung:
+      skip("tied_positions index %s >= rung %s", max_explicit, rung)
       blocked = True
   if state_position_map is not None:
     spm = np.asarray(state_position_map)

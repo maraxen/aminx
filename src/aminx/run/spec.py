@@ -204,6 +204,11 @@ class SamplingConfig(eqx.Module):
   state_weights: Any = None
   structure_mapping: Any = None
   wave: Any = None
+  pssm_jsonl: str | Path | None = None
+  pssm_multi: float = 0.0
+  pssm_threshold: float = 0.0
+  pssm_log_odds_flag: bool = False
+  pssm_bias_flag: bool = False
 
 
 class RunSpec(_XtraxRunSpec):
@@ -717,6 +722,11 @@ def build_run_spec(spec: object) -> RunSpec:
     state_weights=getattr(spec, "state_weights", None),
     structure_mapping=getattr(spec, "structure_mapping", None),
     wave=getattr(spec, "wave", None),
+    pssm_jsonl=getattr(spec, "pssm_jsonl", None),
+    pssm_multi=getattr(spec, "pssm_multi", 0.0),
+    pssm_threshold=getattr(spec, "pssm_threshold", 0.0),
+    pssm_log_odds_flag=getattr(spec, "pssm_log_odds_flag", False),
+    pssm_bias_flag=getattr(spec, "pssm_bias_flag", False),
   )
 
   return RunSpec(
