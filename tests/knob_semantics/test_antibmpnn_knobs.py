@@ -222,6 +222,51 @@ def test_knob_semantics_unconditional_probs_only() -> None:
 
 
 @weights
+def test_unconditional_probs_return_loss_xy_multi_candidate(tmp_path: Path) -> None:
+  """unconditional_probs + return_loss_xy=True broadcasts shared logits across >=2 candidate sequences."""
+  from aminx.host.runner import score
+
+  ca_center = next(
+    np.array([float(line[30:38]), float(line[38:46]), float(line[46:54])], dtype=np.float32)
+    for line in _PDB.read_text(encoding="utf-8").splitlines()
+    if line.startswith("ATOM") and line[12:16].strip() == "CA"
+  )
+  rng = np.random.default_rng(0)
+  ligand_file = tmp_path / "ligand.npz"
+  n_atoms = 4
+  np.savez(
+    ligand_file,
+    **{
+      "1ubq::Y": (
+        ca_center[None, None, :] + rng.normal(scale=1.0, size=(_MAX_LENGTH, n_atoms, 3))
+      ).astype(np.float32),
+      "1ubq::Y_t": np.full((_MAX_LENGTH, n_atoms), 6, dtype=np.int32),
+      "1ubq::Y_m": np.ones((_MAX_LENGTH, n_atoms), dtype=np.float32),
+    },
+  )
+  out = score(
+    inputs=[str(_PDB)],
+    checkpoint_id="ligandmpnn_v_32_020_25",
+    max_length=_MAX_LENGTH,
+    random_seed=0,
+    sequences_to_score=[_NATIVE, "A" * _L],
+    output_kind="unconditional_probs",
+    ligand_conditioning=True,
+    ligand_context_path=ligand_file,
+    return_loss_xy=True,
+  )
+  loss_xy = np.asarray(out["loss_xy"])
+  conf = np.asarray(out["ligand_confidence"])
+  mask_xy = np.asarray(out["mask_xy"])
+  assert loss_xy.shape == (1, 2)
+  assert conf.shape == (1, 2)
+  assert np.any(mask_xy > 0)
+  assert np.all(np.isfinite(loss_xy))
+  assert np.all(np.isfinite(conf))
+  assert not np.isclose(loss_xy[0, 0], loss_xy[0, 1])
+
+
+@weights
 def test_knob_semantics_backbone_noise() -> None:
   """backbone_noise: zero is deterministic; 1.0 A of backbone noise changes (worsens) the score."""
   clean = _score(backbone_noise=0.0)

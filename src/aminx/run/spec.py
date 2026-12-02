@@ -204,11 +204,11 @@ class SamplingConfig(eqx.Module):
   state_weights: Any = None
   structure_mapping: Any = None
   wave: Any = None
-  pssm_jsonl: str | Path | None = None
-  pssm_multi: float = 0.0
-  pssm_threshold: float = 0.0
-  pssm_log_odds_flag: bool = False
-  pssm_bias_flag: bool = False
+  pssm_jsonl: str | Path | None = eqx.field(static=True, default=None)
+  pssm_multi: float = eqx.field(static=True, default=0.0)
+  pssm_threshold: float = eqx.field(static=True, default=0.0)
+  pssm_log_odds_flag: bool = eqx.field(static=True, default=False)
+  pssm_bias_flag: bool = eqx.field(static=True, default=False)
 
 
 class RunSpec(_XtraxRunSpec):

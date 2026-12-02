@@ -1309,7 +1309,13 @@ def _score_prob_modes(  # noqa: PLR0915
         ],
         axis=0,
       )
-      logits_for_xy = b_logits[:, None, ...] if kind == "unconditional_probs" else b_logits
+      if kind == "unconditional_probs":
+        logits_for_xy = jnp.broadcast_to(
+          b_logits[:, None, ...],
+          (b_logits.shape[0], len(sequence_indices_list), *b_logits.shape[1:]),
+        )
+      else:
+        logits_for_xy = b_logits
 
       def _calc_xy(
         coords: jax.Array,
