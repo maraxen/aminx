@@ -305,7 +305,7 @@ def estimate_entropy(
     p_adj = coverage * p
     p_incl = jnp.maximum(1.0 - jnp.power(1.0 - p_adj, n_total), eps)
     return -jnp.sum(p_adj * jnp.log(jnp.maximum(p_adj, eps)) / p_incl, axis=-1)
-  if method == "miller-maddow":
+  if method in ("miller-maddow", "miller-madow"):
     bins = jnp.sum((n_f > 0).astype(dtype), axis=-1)
     bias = (bins - 1.0) / (2.0 * n_total[..., 0] + eps)
     return -jnp.sum(p * jnp.log(p + eps), axis=-1) + bias
@@ -484,8 +484,9 @@ def color_graph(
   *,
   key: jax.Array | None = None,
   max_iter: int = 100,
+  num_colors: int | None = None,
 ) -> Int[Array, "... L"]:
-  """Stochastic graph coloring with ``K + 2`` colors (``potts.py:548-575``).
+  """Stochastic graph coloring with ``num_colors`` (default ``K + 2``) colors (``potts.py:548-575``).
 
   Uses ``jax.lax.while_loop`` (allowlisted in ``tests/lint/l_drv_allowlist.toml`` with
   ``reason = "sequential_dependency"``) and per-sample keys via ``jax.lax.map`` so
@@ -500,12 +501,15 @@ def color_graph(
     m_b = mask_ij
 
   batch_size, seq_len, num_k = e_b.shape
-  num_colors = num_k + 2
+  eff_colors = num_k + 2 if num_colors is None else int(num_colors)
+  if eff_colors < 1:
+    msg = f"num_colors must be >= 1, got {eff_colors}"
+    raise ValueError(msg)
   batch_keys = _normalize_batch_keys(key, batch_size)
 
   def _draw_color_streams(k: jax.Array) -> tuple[Int[Array, " L"], Float[Array, "I L"]]:
     k_init, k_loop = jax.random.split(k, 2)
-    s0 = jax.random.randint(k_init, (seq_len,), 0, num_colors, dtype=jnp.int32)
+    s0 = jax.random.randint(k_init, (seq_len,), 0, eff_colors, dtype=jnp.int32)
     u_seq = jax.random.uniform(k_loop, (max_iter, seq_len), dtype=jnp.float32)
     return s0, u_seq
 
@@ -518,8 +522,8 @@ def color_graph(
   def _clashes_and_logits(
     s_cur: Int[Array, "B L"],
   ) -> tuple[Float[Array, "B L"], Float[Array, "B L C"]]:
-    o_i = jax.nn.one_hot(s_cur, num_colors, dtype=jnp.float32)
-    n_i = jnp.sum(non_self_mask * _collect_neighbors(o_i, e_b), axis=2)  # (B, L, num_colors)
+    o_i = jax.nn.one_hot(s_cur, eff_colors, dtype=jnp.float32)
+    n_i = jnp.sum(non_self_mask * _collect_neighbors(o_i, e_b), axis=2)  # (B, L, eff_colors)
     clashes = jnp.sum(o_i * n_i, axis=-1)  # (B, L)
     logits = jnp.where(n_i > 0, jnp.asarray(-jnp.inf, dtype=jnp.float32), n_i)
     return clashes, logits
@@ -1025,6 +1029,7 @@ def _prepare_sampler_noise(
   edge_idx_coloring: Int[Array, "B L Kc"],
   mask_ij_coloring: Float[Array, "B L Kc"],
   coloring_max_iter: int,
+  num_colors: int | None,
   key: jax.Array | None,
   noise: PottsSamplerNoise | None,
 ) -> tuple[Float[Array, "B L"], Float[Array, "T B L"], Float[Array, "T B"], Int[Array, "B L"]]:
@@ -1064,6 +1069,7 @@ def _prepare_sampler_noise(
         mask_ij_coloring,
         key=k_color_batch,
         max_iter=coloring_max_iter,
+        num_colors=num_colors,
       )
   else:
     color_schedule = jnp.zeros((batch_size, seq_len), dtype=jnp.int32)
@@ -1215,6 +1221,7 @@ def sample_potts(
     edge_idx_coloring=inp.edge_idx_coloring,
     mask_ij_coloring=inp.mask_ij_coloring,
     coloring_max_iter=coloring_max_iter,
+    num_colors=effective_num_colors if proposal == "chromatic" else None,
     key=key,
     noise=noise,
   )

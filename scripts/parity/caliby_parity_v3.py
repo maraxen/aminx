@@ -526,7 +526,9 @@ def grade_potts_distributional_arm(
   ref_lcp_std = float(np.asarray(d["potts_dist/lcp_std"]).item())
 
   def _welch_z(m1: float, s1: float, m2: float, s2: float) -> float:
-    se = math.sqrt((s1 * s1 + s2 * s2) / max(1, n_samples) + 1e-6)
+    se = math.sqrt((s1 * s1 + s2 * s2) / max(1, n_samples))
+    if se == 0.0:
+      return 0.0 if m1 == m2 else float("inf")
     return abs(m1 - m2) / se
 
   stages = {
@@ -789,8 +791,11 @@ def run_v3_suite(
       msg = f"Unknown mutant {m!r}"
       raise ValueError(msg)
 
-    tripped = any(("error" not in v and v["n_over_band_finite"] > 0) for v in per_arm.values())
-    crashed = any("error" in v for v in per_arm.values())
+    tripped = any(
+      ("error" not in v and v.get("n_nonfinite", 0) == 0 and v["n_over_band_finite"] > 0)
+      for v in per_arm.values()
+    )
+    crashed = any("error" in v or v.get("n_nonfinite", 0) > 0 for v in per_arm.values())
     mutant_detail[m] = {
       "status": "failed" if tripped else "survived",
       "crashed": crashed,
@@ -892,7 +897,14 @@ def main() -> None:
 
   for ckpt, dtype in POTTS_TRAJ_ARMS:
     key = f"{ckpt}/{dtype}"
-    potts_dumps[key] = load_dump(args.oracle_dir, ckpt, dtype, pinned)
+    dump = load_dump(args.oracle_dir, ckpt, dtype, pinned)
+    if "potts_dist/U_mean" in dump:
+      n_s = int(np.asarray(dump["potts_dist/n_samples"]).item())
+      n_sw = int(np.asarray(dump["potts_dist/num_sweeps"]).item())
+      if n_s != 64 or n_sw != 500:
+        msg = f"{key}: expected potts_dist n_samples=64, num_sweeps=500; got {n_s}, {n_sw}"
+        raise RuntimeError(msg)
+    potts_dumps[key] = dump
     ckpt_path = args.weights_dir / f"{ckpt}.ckpt"
     potts_models[key] = _cast(drv._load_caliby_torch(ckpt_path), dtype)  # noqa: SLF001
     weights[stable_artifact_key(ckpt_path)] = sha256_file(ckpt_path)
@@ -901,7 +913,12 @@ def main() -> None:
   packer_models: dict[str, scn.CalibySidechainMLP] = {}
   for ckpt, dtype in PACKER_EULER_ARMS:
     key = f"{ckpt}/{dtype}"
-    packer_dumps[key] = load_dump(args.oracle_dir, ckpt, dtype, pinned)
+    dump = load_dump(args.oracle_dir, ckpt, dtype, pinned)
+    pk_steps = int(np.asarray(dump["pk/num_steps"]).item())
+    if pk_steps != 50:
+      msg = f"{key}: expected pk/num_steps=50; got {pk_steps}"
+      raise RuntimeError(msg)
+    packer_dumps[key] = dump
     ckpt_path = args.weights_dir / f"{ckpt}.ckpt"
     packer_models[key] = _cast(drv._load_caliby_torch(ckpt_path), dtype)  # noqa: SLF001
     weights[stable_artifact_key(ckpt_path)] = sha256_file(ckpt_path)

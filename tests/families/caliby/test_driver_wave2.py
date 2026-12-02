@@ -22,6 +22,7 @@ from aminx.families.caliby.driver import (
   _load_caliby_eqx,
   _potts_21_with_graph,
   _prepare_structure,
+  _resolve_sampling_temperatures,
 )
 from aminx.families.caliby.model import CalibyModel
 from aminx.families.caliby.potts import (
@@ -35,6 +36,7 @@ from aminx.families.caliby.sidechain_diffusion import (
 )
 from aminx.host.family_driver import FamilyBatch
 from aminx.run.options import CalibyOptions
+from aminx.run.specs import SamplingSpecification
 
 
 def _format_pdb_atom(
@@ -513,3 +515,35 @@ def test_packer_driver_returns_atom37_and_reads_manifest_metadata(tmp_path: Path
     np.asarray(loaded.x_embedder.weight),
     np.asarray(packer_ref.x_embedder.weight),
   )
+
+
+def test_default_sampling_specification_uses_caliby_potts_temperature() -> None:
+  """Unset SamplingSpecification temperature resolves to 0.01 (not ProteinMPNN's 0.1)."""
+  default_spec = SamplingSpecification(inputs=(), model_family="caliby", checkpoint_id="caliby")
+  assert default_spec.temperature == (0.1,)  # SamplingSpecification UNSET placeholder
+  assert _resolve_sampling_temperatures(default_spec, CalibyOptions()) == [0.01]
+  assert _resolve_sampling_temperatures(default_spec, CalibyOptions(potts_temperature=0.05)) == [
+    0.05
+  ]
+
+  explicit_spec = SamplingSpecification(
+    inputs=(),
+    model_family="caliby",
+    checkpoint_id="caliby",
+    temperature=0.2,
+  )
+  assert _resolve_sampling_temperatures(explicit_spec, CalibyOptions()) == [0.2]
+
+  with pytest.raises(ValueError, match="Conflicting Caliby sampling temperatures"):
+    _resolve_sampling_temperatures(explicit_spec, CalibyOptions(potts_temperature=0.05))
+
+  sweep_spec = SamplingSpecification(
+    inputs=(),
+    model_family="caliby",
+    checkpoint_id="caliby",
+    temperature=(0.01, 0.2),
+  )
+  assert _resolve_sampling_temperatures(sweep_spec, CalibyOptions(potts_temperature=0.05)) == [
+    0.01,
+    0.2,
+  ]

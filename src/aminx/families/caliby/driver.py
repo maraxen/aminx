@@ -987,25 +987,30 @@ def _derive_sample_key(dropout_key: jax.Array, seed: int, idx: int, t_idx: int) 
 def _resolve_sampling_temperatures(spec: Any, options: CalibyOptions) -> list[float]:  # noqa: ANN401
   """Resolve Potts sampling temperatures from ``spec.temperature`` and ``options.potts_temperature``.
 
-  When ``spec.temperature`` is omitted/``None``, uses ``options.potts_temperature``.
-  When a single-temperature ``spec`` (e.g. ``SamplingSpecification`` whose unset
-  default resolved to ``(0.1,)``) explicitly overrides ``options.potts_temperature``
-  away from its default ``0.01``, ``options.potts_temperature`` takes precedence.
-  Multi-temperature sweeps on ``spec.temperature`` are always preserved.
+  ``SamplingSpecification`` resolves ``UNSET`` temperature to ProteinMPNN's default ``(0.1,)`` in
+  ``aminx.run.specs``. A missing/empty value or lone resolved ``0.1`` is therefore treated as unset
+  so Caliby defaults to upstream ``options.potts_temperature`` (``0.01``). An explicit single
+  temperature other than ``0.1`` is honored and checked against any non-default
+  ``options.potts_temperature`` override; multi-temperature sweeps are preserved.
   """
   opt_temp = float(options.potts_temperature)
   temps_raw = getattr(spec, "temperature", None)
   if temps_raw is None:
     return [opt_temp]
   if isinstance(temps_raw, (int, float)) and not isinstance(temps_raw, bool):
-    if opt_temp != _DEFAULT_POTTS_TEMPERATURE:
-      return [opt_temp]
-    return [float(temps_raw)]
-  temps = [float(t) for t in temps_raw]
-  if not temps:
+    temps = [float(temps_raw)]
+  else:
+    temps = [float(t) for t in temps_raw]
+  if not temps or (len(temps) == 1 and temps[0] == 0.1):
     return [opt_temp]
-  if len(temps) == 1 and opt_temp != _DEFAULT_POTTS_TEMPERATURE:
-    return [opt_temp]
+  if len(temps) == 1:
+    if opt_temp != _DEFAULT_POTTS_TEMPERATURE and temps[0] != opt_temp:
+      msg = (
+        f"Conflicting Caliby sampling temperatures: spec.temperature={temps[0]!r} vs "
+        f"CalibyOptions.potts_temperature={opt_temp!r}"
+      )
+      raise ValueError(msg)
+    return temps
   return temps
 
 

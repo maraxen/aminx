@@ -349,6 +349,7 @@ def _dump_multichain_featurizer(
   data_cfg: Any,  # noqa: ANN401
   get_sd_batch: Any,  # noqa: ANN401
   initialize_sampling_masks: Any,  # noqa: ANN401
+  add_atom14_feats_fn: Any,  # noqa: ANN401
   cast_fn: Any,  # noqa: ANN401
   want: str,
   torch_dtype: Any,  # noqa: ANN401
@@ -380,7 +381,9 @@ def _dump_multichain_featurizer(
     mc_batch["residue_index"] = res_idx
     mc_source = "synthetic_2chain_split"
 
-  mc_batch = denoiser.add_atom14_feats(mc_batch)
+  mc_batch = denoiser.build_masks(mc_batch)
+  add_atom14_feats_fn(mc_batch)
+  mc_batch = cast_fn(mc_batch)
   mc_batch["noise"] = torch.zeros_like(mc_batch["atom14_coords"], dtype=torch_dtype)
   with torch.no_grad():
     mc_e, mc_e_idx, mc_d = mpnn.token_features(mc_batch)
@@ -447,6 +450,7 @@ def main() -> None:  # noqa: C901, PLR0915
   from caliby.eval.eval_utils.inference_dataloader import _InferenceDataset  # noqa: F401, PLC0415
   from caliby.eval.eval_utils.seq_des_utils import get_sd_batch, initialize_sampling_masks  # noqa: PLC0415
   from caliby.model.seq_denoiser.denoisers import atom_mpnn_denoiser as amd  # noqa: PLC0415
+  from caliby.model.seq_denoiser.denoisers.seq_design.atom_mpnn import add_atom14_feats  # noqa: PLC0415
   from caliby.model.seq_denoiser.denoisers.seq_design import potts as potts_mod  # noqa: PLC0415
   from caliby.model.seq_denoiser.denoisers.seq_design.potts import compute_potts_energy  # noqa: PLC0415
   from caliby.model.seq_denoiser.lit_sd_model import LitSeqDenoiser  # noqa: PLC0415
@@ -796,6 +800,7 @@ def main() -> None:  # noqa: C901, PLR0915
     data_cfg=data_cfg,
     get_sd_batch=get_sd_batch,
     initialize_sampling_masks=initialize_sampling_masks,
+    add_atom14_feats_fn=add_atom14_feats,
     cast_fn=cast,
     want=want,
     torch_dtype=torch_dtype,

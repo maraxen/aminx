@@ -628,3 +628,25 @@ def test_potts_sampler_noise_injection_determinism_and_jit() -> None:
   assert s_jit.shape == (2, num_l)
   assert u_jit.shape == (2,)
   assert np.all(np.isfinite(np.asarray(u_jit)))
+
+  # Chromatic Gibbs with an explicit small num_colors colors with that palette size (all sites updated)
+  c_small = color_graph(edge_idx, mask_ij, key=jax.random.PRNGKey(5), num_colors=3)
+  assert int(jnp.max(c_small)) < 3
+  s_chr, u_chr, traj_s_chr, _ = sample_potts(
+    h,
+    j_knn,
+    edge_idx,
+    mask_i,
+    mask_ij,
+    num_samples=2,
+    num_sweeps=3,
+    proposal="chromatic",
+    num_colors=3,
+    regularization=None,
+    return_trajectory=True,
+    thin_sweeps=1,
+    key=jax.random.PRNGKey(5),
+  )
+  assert s_chr.shape == (2, num_l)
+  assert traj_s_chr.shape == (9, 2, num_l)
+  assert np.all(np.isfinite(np.asarray(u_chr)))
