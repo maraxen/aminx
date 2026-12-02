@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
+from typing import cast
 
 import knob_gate._coverage as coverage_module
 import pyarrow as pa
@@ -166,3 +168,122 @@ def test_coverage_verdict(
     assert _grade(case_dir, case, run, use_catalog=True) == "instrument_invalid"
     return
   assert _grade(case_dir, case, run, use_catalog=False) == case["expected"]
+
+
+@pytest.mark.redsox_gate
+@pytest.mark.parametrize(
+  "dirty_value",
+  [None, "unknown", "false", 0, "", True],
+)
+def test_git_dirty_non_false_fails_closed(tmp_path: Path, dirty_value: object) -> None:
+  """Only explicit ``git_dirty is False`` counts as clean (#3429)."""
+  case_dir = FIXTURES / "iv_pass"
+  case = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
+  run = _materialize_run(case_dir, case, tmp_path)
+  assert _grade(case_dir, case, run, use_catalog=False) == "pass"
+
+  bad_run = dict(run)
+  bad_run["git_dirty"] = dirty_value
+  assert _grade(case_dir, case, cast("CoolRun", bad_run), use_catalog=False) == "instrument_invalid"
+
+
+@pytest.mark.redsox_gate
+def test_git_dirty_missing_key_fails_closed(tmp_path: Path) -> None:
+  """Missing ``git_dirty`` key in run metadata fails closed (#3429)."""
+  case_dir = FIXTURES / "iv_pass"
+  case = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
+  run = _materialize_run(case_dir, case, tmp_path)
+  assert _grade(case_dir, case, run, use_catalog=False) == "pass"
+
+  bad_run = dict(run)
+  bad_run.pop("git_dirty")
+  assert _grade(case_dir, case, cast("CoolRun", bad_run), use_catalog=False) == "instrument_invalid"
+
+
+@pytest.mark.redsox_gate
+@pytest.mark.parametrize(
+  ("dirty_col", "include_col"),
+  [
+    (pa.array([None], type=pa.bool_()), True),
+    (pa.array(["unknown"]), True),
+    (pa.array([0], type=pa.int64()), True),
+    (None, False),
+  ],
+)
+def test_default_resolve_run_parquet_git_dirty_fails_closed(
+  monkeypatch: pytest.MonkeyPatch,
+  tmp_path: Path,
+  dirty_col: pa.Array | None,
+  *,
+  include_col: bool,
+) -> None:
+  """Cool-tier parquet with null/unknown/missing ``git_dirty`` fails closed (#3429)."""
+  case_dir = FIXTURES / "vi_cool"
+  case = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
+  run = _materialize_run(case_dir, case, tmp_path)
+  catalog = tmp_path / "catalog"
+  monkeypatch.setattr(coverage_module, "default_catalog_dir", lambda: catalog)
+
+  run_id = str(case["run_id"])
+  dest = catalog / "runs" / "aminx"
+  dest.mkdir(parents=True, exist_ok=True)
+  columns: dict[str, pa.Array] = {
+    "id": pa.array([run_id]),
+    "status": pa.array([run["status"]]),
+    "outcome": pa.array([run["outcome"]]),
+    "git_hash": pa.array([run["git_hash"]]),
+    "sidecar_sha256": pa.array([run["sidecar_sha256"]]),
+    "argv": pa.array([run["argv"]], type=pa.list_(pa.string())),
+    "output_paths": pa.array([run["output_paths"]], type=pa.list_(pa.string())),
+  }
+  if include_col and dirty_col is not None:
+    columns["git_dirty"] = dirty_col
+  pq.write_table(pa.table(columns), dest / f"run_{run_id}.parquet")
+
+  loaded = coverage_module.default_resolve_run(run_id)
+  if include_col:
+    assert loaded is not None
+    assert loaded["git_dirty"] is True
+  else:
+    assert loaded is None
+  assert _grade(case_dir, case, run, use_catalog=True) == "instrument_invalid"
+
+
+@pytest.mark.redsox_gate
+@pytest.mark.parametrize("raw_dirty", [None, "unknown", 0, "false", True])
+def test_default_resolve_run_bth_sql_git_dirty_fails_closed(
+  monkeypatch: pytest.MonkeyPatch,
+  tmp_path: Path,
+  raw_dirty: object,
+) -> None:
+  """Log-mode ``bth sql`` resolution with null/unknown ``git_dirty`` fails closed (#3429)."""
+  run_id = "3f42635a-18a9-4bd3-aa6b-f2b037936258"
+  catalog = tmp_path / "catalog"
+  catalog.mkdir()
+  monkeypatch.setattr(coverage_module, "default_catalog_dir", lambda: catalog)
+
+  row = [
+    "completed",
+    "pass",
+    raw_dirty,
+    "0123456789abcdef0123456789abcdef01234567",
+    "1111111111111111111111111111111111111111111111111111111111111111",
+    json.dumps(["python", "--mutants", "sc_row"]),
+    json.dumps([]),
+  ]
+
+  def fake_run(
+    cmd: list[str],
+    *,
+    capture_output: bool,
+    text: bool,
+    timeout: int,
+    check: bool,
+  ) -> subprocess.CompletedProcess[str]:
+    _ = capture_output, text, timeout, check
+    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"rows": [row]}), stderr="")
+
+  monkeypatch.setattr(coverage_module.subprocess, "run", fake_run)
+  loaded = coverage_module.default_resolve_run(run_id)
+  assert loaded is not None
+  assert loaded["git_dirty"] is True

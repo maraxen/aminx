@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -175,15 +176,66 @@ def _head_sha(repo: Path) -> str:
   return "unknown"
 
 
+def _run_git_bytes(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+  git_bin = shutil.which("git") or "git"
+  return subprocess.run(
+    [git_bin, *args],
+    cwd=repo,
+    capture_output=True,
+    check=False,
+  )
+
+
+def _worktree_state(repo: Path) -> tuple[bool, str]:
+  """Return ``(git_dirty, state_token)`` for ``repo``; fail closed when git fails."""
+  if not (repo / ".git").exists():
+    return True, "no-git"
+  status = _run_git_bytes(repo, "status", "--porcelain=v1", "-z")
+  if status.returncode != 0:
+    return True, "status-error"
+  if not status.stdout:
+    return False, "clean"
+  hasher = hashlib.sha256()
+  hasher.update(b"status:\n")
+  hasher.update(status.stdout)
+  diff_head = _run_git_bytes(repo, "diff", "HEAD")
+  if diff_head.returncode == 0:
+    hasher.update(b"\ndiff_head:\n")
+    hasher.update(diff_head.stdout)
+  else:
+    for diff_args in (("diff", "--cached"), ("diff",)):
+      part = _run_git_bytes(repo, *diff_args)
+      hasher.update(f"\ngit {' '.join(diff_args)}:\n".encode())
+      hasher.update(part.stdout)
+  untracked = _run_git_bytes(repo, "ls-files", "--others", "--exclude-standard", "-z")
+  if untracked.returncode == 0:
+    for raw_rel in untracked.stdout.split(b"\0"):
+      if not raw_rel:
+        continue
+      rel = raw_rel.decode("utf-8", errors="surrogateescape")
+      hasher.update(b"\nuntracked:" + raw_rel + b":")
+      candidate = repo / rel
+      if candidate.is_file():
+        hasher.update(hashlib.sha256(candidate.read_bytes()).hexdigest().encode())
+      else:
+        hasher.update(b"nonfile")
+  return True, f"dirty:{hasher.hexdigest()}"
+
+
 def _unit_sha256(
   repo: Path,
   select_file: Path,
   files: list[str],
   wave: str,
   mutant: str | None,
+  *,
+  worktree_token: str | None = None,
 ) -> str:
+  if worktree_token is None:
+    _, worktree_token = _worktree_state(repo)
   hasher = hashlib.sha256()
   hasher.update(f"head:{_head_sha(repo)}\n".encode())
+  hasher.update(f"worktree:{worktree_token}\n".encode())
   hasher.update(f"wave:{wave}\n".encode())
   hasher.update(f"mutant:{mutant or ''}\n".encode())
   hasher.update(b"select:\n")
@@ -226,16 +278,19 @@ def _unit_is_reusable(
   expected_sha256: str,
   *,
   require_zero_rc: bool,
+  git_dirty: bool = False,
 ) -> tuple[bool, int]:
-  if not stamp_path.is_file() or not _valid_jsonl_file(outcomes_path):
+  if git_dirty or not stamp_path.is_file() or not _valid_jsonl_file(outcomes_path):
     return False, 1
   try:
     stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
   except (OSError, json.JSONDecodeError):
     return False, 1
-  if not isinstance(stamp, dict):
-    return False, 1
-  if stamp.get("sha256") != expected_sha256:
+  if (
+    not isinstance(stamp, dict)
+    or stamp.get("git_dirty") is not False
+    or stamp.get("sha256") != expected_sha256
+  ):
     return False, 1
   rc = stamp.get("rc")
   if not isinstance(rc, int) or isinstance(rc, bool) or rc == 124:
@@ -245,10 +300,16 @@ def _unit_is_reusable(
   return True, rc
 
 
-def _write_unit_stamp(stamp_path: Path, sha256: str, rc: int) -> None:
+def _write_unit_stamp(
+  stamp_path: Path,
+  sha256: str,
+  rc: int,
+  *,
+  git_dirty: bool = False,
+) -> None:
   stamp_path.parent.mkdir(parents=True, exist_ok=True)
   tmp = stamp_path.with_suffix(".stamp.tmp")
-  payload = {"rc": rc, "sha256": sha256}
+  payload = {"git_dirty": git_dirty, "rc": rc, "sha256": sha256}
   tmp.write_text(json.dumps(payload, indent=1, sort_keys=True) + "\n", encoding="utf-8")
   tmp.replace(stamp_path)
 
@@ -318,12 +379,21 @@ def _step1(
     unit_id = f"step1__{wave}"
     unit_outcomes = units_dir / f"{unit_id}.outcomes.jsonl"
     unit_stamp = units_dir / f"{unit_id}.stamp.json"
-    digest = _unit_sha256(repo, select_path, files, wave, None)
+    git_dirty, worktree_token = _worktree_state(repo)
+    digest = _unit_sha256(
+      repo,
+      select_path,
+      files,
+      wave,
+      None,
+      worktree_token=worktree_token,
+    )
     reusable, _ = _unit_is_reusable(
       unit_stamp,
       unit_outcomes,
       digest,
       require_zero_rc=True,
+      git_dirty=git_dirty,
     )
     if reusable:
       logger.info("reusing completed wave %s (sha256=%s)", wave, digest[:12])
@@ -340,7 +410,7 @@ def _step1(
     if not unit_outcomes.exists():
       unit_outcomes.write_text("", encoding="utf-8")
     if _valid_jsonl_file(unit_outcomes) and code != 124:
-      _write_unit_stamp(unit_stamp, digest, code)
+      _write_unit_stamp(unit_stamp, digest, code, git_dirty=git_dirty)
     if code != 0:
       rc = 1
     unit_files.append(unit_outcomes)
@@ -418,12 +488,21 @@ def _step1b(
       unit_id = f"step1b__{row_id}__{wave}"
       unit_outcomes = units_dir / f"{unit_id}.outcomes.jsonl"
       unit_stamp = units_dir / f"{unit_id}.stamp.json"
-      digest = _unit_sha256(repo, select, files, wave, row_id)
+      git_dirty, worktree_token = _worktree_state(repo)
+      digest = _unit_sha256(
+        repo,
+        select,
+        files,
+        wave,
+        row_id,
+        worktree_token=worktree_token,
+      )
       reusable, _ = _unit_is_reusable(
         unit_stamp,
         unit_outcomes,
         digest,
         require_zero_rc=False,
+        git_dirty=git_dirty,
       )
       if reusable:
         logger.info("reusing completed mutant %s__%s (sha256=%s)", row_id, wave, digest[:12])
@@ -441,7 +520,7 @@ def _step1b(
       if not unit_outcomes.exists():
         unit_outcomes.write_text("", encoding="utf-8")
       if _valid_jsonl_file(unit_outcomes) and code != 124:
-        _write_unit_stamp(unit_stamp, digest, code)
+        _write_unit_stamp(unit_stamp, digest, code, git_dirty=git_dirty)
       step1b_files.append(unit_outcomes)
       runs += 1
   _assemble_outcomes(out, [*step1_files, *step1b_files])

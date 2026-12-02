@@ -104,6 +104,11 @@ def default_catalog_dir() -> Path:
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
+def _git_dirty_flag(value: object) -> bool:
+  """Fail closed: only an explicit boolean ``False`` counts as clean."""
+  return value is not False
+
+
 def _resolve_run_via_bth_sql(run_id: str) -> CoolRun | None:
   """Log-mode catalogs (bathos >= 0.15) write no cool-tier parquet; the run row lives in index.db.
 
@@ -140,7 +145,7 @@ def _resolve_run_via_bth_sql(run_id: str) -> CoolRun | None:
   return CoolRun(
     status=str(values["status"]),
     outcome=str(values["outcome"]),
-    git_dirty=bool(values["git_dirty"]),
+    git_dirty=_git_dirty_flag(values["git_dirty"]),
     git_hash=str(values["git_hash"]),
     sidecar_sha256=str(values["sidecar_sha256"]),
     argv=[str(part) for part in argv],
@@ -168,7 +173,7 @@ def default_resolve_run(run_id: str) -> CoolRun | None:
   return CoolRun(
     status=str(values["status"]),
     outcome=str(values["outcome"]),
-    git_dirty=bool(values["git_dirty"]),
+    git_dirty=_git_dirty_flag(values["git_dirty"]),
     git_hash=str(values["git_hash"]),
     sidecar_sha256=str(values["sidecar_sha256"]),
     argv=[str(part) for part in argv],
@@ -374,7 +379,7 @@ def _validate_sidecar(
     return False
   if run["outcome"] != "pass":
     return False
-  if run["git_dirty"]:
+  if run.get("git_dirty") is not False:
     return False
   git_hash = run["git_hash"]
   if not git_hash or not is_ancestor(git_hash):
