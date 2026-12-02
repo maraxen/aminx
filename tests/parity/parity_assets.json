@@ -447,18 +447,19 @@
     {
       "id": "converted-ligandmpnn-005-25",
       "base": "project",
-      "path": "model_params/ligandmpnn_v_32_005_25_converted.eqx",
-      "sha256": null,
+      "path": "model_params/ligandmpnn_v_32_005_25.eqx.zst",
+      "sha256": "4affd5917afff2445d3cd219aebbb1ba05acc1d58e1ade8cc6945cd0766fab01",
       "required_for": [
         "parity_audit"
       ],
-      "source": "Converted from dauparas/LigandMPNN@26ec57ac976ade5379920dbd43c7f97a91cf82de checkpoint",
+      "source": "Bundled compressed Equinox weights (same checkpoint family as dauparas/LigandMPNN .pt)",
       "asset_kind": "converted_checkpoint",
       "family": "ligand",
       "checkpoint_variant": "v_32_005_25",
       "reference_asset_id": "reference-ligandmpnn-005-25",
       "validation": {
         "strategy": "checkpoint-family-load",
+        "checkpoint_id": "ligandmpnn_v_32_005_25",
         "model_class": "PrxteinLigandMPNN",
         "node_features": 128,
         "edge_features": 128,
@@ -466,6 +467,7 @@
         "num_encoder_layers": 3,
         "num_decoder_layers": 3,
         "k_neighbors": 32,
+        "atom_context_num": 25,
         "num_positional_embeddings_candidates": [
           32,
           16
@@ -488,18 +490,19 @@
     {
       "id": "converted-ligandmpnn-010-25",
       "base": "project",
-      "path": "model_params/ligandmpnn_v_32_010_25_converted.eqx",
-      "sha256": null,
+      "path": "model_params/ligandmpnn_v_32_010_25.eqx.zst",
+      "sha256": "33abf206a3dfbeac1d268b5d26e0a79a36bde400b20d10d0a94404f60873e403",
       "required_for": [
         "parity_audit"
       ],
-      "source": "Converted from dauparas/LigandMPNN@26ec57ac976ade5379920dbd43c7f97a91cf82de checkpoint",
+      "source": "Bundled compressed Equinox weights (same checkpoint family as dauparas/LigandMPNN .pt)",
       "asset_kind": "converted_checkpoint",
       "family": "ligand",
       "checkpoint_variant": "v_32_010_25",
       "reference_asset_id": "reference-ligandmpnn-010-25",
       "validation": {
         "strategy": "checkpoint-family-load",
+        "checkpoint_id": "ligandmpnn_v_32_010_25",
         "model_class": "PrxteinLigandMPNN",
         "node_features": 128,
         "edge_features": 128,
@@ -507,6 +510,7 @@
         "num_encoder_layers": 3,
         "num_decoder_layers": 3,
         "k_neighbors": 32,
+        "atom_context_num": 25,
         "num_positional_embeddings_candidates": [
           32,
           16
@@ -529,18 +533,19 @@
     {
       "id": "converted-ligandmpnn-020-25",
       "base": "project",
-      "path": "model_params/ligandmpnn_v_32_020_25_converted.eqx",
-      "sha256": null,
+      "path": "model_params/ligandmpnn_v_32_020_25.eqx.zst",
+      "sha256": "5b0dfb8fbf5d1b2d7278cb4679dd5475fc7c10dfecae4c272af86fdfa59cbddb",
       "required_for": [
         "parity_audit"
       ],
-      "source": "Converted from dauparas/LigandMPNN@26ec57ac976ade5379920dbd43c7f97a91cf82de checkpoint",
+      "source": "Bundled compressed Equinox weights (same checkpoint family as dauparas/LigandMPNN .pt)",
       "asset_kind": "converted_checkpoint",
       "family": "ligand",
       "checkpoint_variant": "v_32_020_25",
       "reference_asset_id": "reference-ligandmpnn-020-25",
       "validation": {
         "strategy": "checkpoint-family-load",
+        "checkpoint_id": "ligandmpnn_v_32_020_25",
         "model_class": "PrxteinLigandMPNN",
         "node_features": 128,
         "edge_features": 128,
@@ -548,6 +553,7 @@
         "num_encoder_layers": 3,
         "num_decoder_layers": 3,
         "k_neighbors": 32,
+        "atom_context_num": 25,
         "num_positional_embeddings_candidates": [
           32,
           16
@@ -570,18 +576,19 @@
     {
       "id": "converted-ligandmpnn-030-25",
       "base": "project",
-      "path": "model_params/ligandmpnn_v_32_030_25_converted.eqx",
-      "sha256": null,
+      "path": "model_params/ligandmpnn_v_32_030_25.eqx.zst",
+      "sha256": "8a67edea2eedf92d97728d67667082fa7c638c9ede794d2c2a9825890fdefd6e",
       "required_for": [
         "parity_audit"
       ],
-      "source": "Converted from dauparas/LigandMPNN@26ec57ac976ade5379920dbd43c7f97a91cf82de checkpoint",
+      "source": "Bundled compressed Equinox weights (same checkpoint family as dauparas/LigandMPNN .pt)",
       "asset_kind": "converted_checkpoint",
       "family": "ligand",
       "checkpoint_variant": "v_32_030_25",
       "reference_asset_id": "reference-ligandmpnn-030-25",
       "validation": {
         "strategy": "checkpoint-family-load",
+        "checkpoint_id": "ligandmpnn_v_32_030_25",
         "model_class": "PrxteinLigandMPNN",
         "node_features": 128,
         "edge_features": 128,
@@ -589,6 +596,7 @@
         "num_encoder_layers": 3,
         "num_decoder_layers": 3,
         "k_neighbors": 32,
+        "atom_context_num": 25,
         "num_positional_embeddings_candidates": [
           32,
           16
