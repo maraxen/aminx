@@ -362,6 +362,37 @@ def test_planted_cross_row_leak_is_caught(monkeypatch: pytest.MonkeyPatch) -> No
   )
 
 
+def test_sequence_padding_rejects_planted_cross_row_corruption(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """Negative control (#3525): ``test_sequence_padding_leaves_real_rows_unchanged`` fails on cross-row leak."""
+  import jax.numpy as jnp  # noqa: PLC0415
+
+  score_module = importlib.import_module("aminx.scoring.score")
+  real_kernel = score_module._score_pairs_kernel  # noqa: SLF001
+
+  def corrupting_kernel(
+    model: Any,  # noqa: ANN401
+    prng_keys: Any,  # noqa: ANN401
+    sequences: Any,  # noqa: ANN401
+    *args: Any,  # noqa: ANN401
+    **kwargs: Any,  # noqa: ANN401
+  ) -> tuple[Any, Any, Any]:
+    nll, logits, order = real_kernel(model, prng_keys, sequences, *args, **kwargs)
+    # Perturb only the padded bucketed batch (N=4), leaving the unpadded direct reference (N=3) intact.
+    if int(sequences.shape[0]) == 4:
+      pad_nll = nll[3::4].mean()
+      pad_logits = logits[3::4].mean(axis=0, keepdims=True)
+      nll = nll + 1e-3 * jnp.abs(pad_nll)
+      logits = logits + 1e-3 * jnp.abs(pad_logits)
+    return nll, logits, order
+
+  monkeypatch.setattr(score_module, "_score_pairs_kernel", corrupting_kernel)
+  with pytest.raises(AssertionError):
+    test_sequence_padding_leaves_real_rows_unchanged(tmp_path, _CHECKPOINT, with_ligand=False)
+
+
 def _ligand_score(lig: str, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
   return score(
     ScoringSpecification(
