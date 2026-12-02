@@ -19,6 +19,7 @@ prior_runs = [
   "b728b709-fd1c-4aa5-a647-5d444314c37e",
   "c5fed673-9186-49db-a867-d67f7fa83606",
   "ff8e60e1-9aa9-495e-a849-83453a3e9c05",
+  "9f954e88-6a0a-4e8a-9ee7-13bcf1d735cf",
 ]
 control = false
 badge_min_tier = "toy"
@@ -62,7 +63,7 @@ quantity = "Per-residue local energetic frustration tensors (frustration_scores 
 parity_kind = "within_tolerance"
 metric = { id = "max_abs_diff", impl = "bathos.parity.metrics:compare_within_tolerance@builtin" }
 negative_control = { kind = "mutant", impl = "scripts/parity/frustrampnn_parity_v2.py::apply_mutant:subtract_mut_inverted", expect = "fail" }
-judgement_id = "jdg_wp36a_frustrampnn_score"
+judgement_id = "jdg_4c1bb082b7d263f1"
 
 [[tolerance]]
 id = "f32-owner"
@@ -71,7 +72,7 @@ applies_to = ["model"]
 atol = 1e-4
 rtol = 1e-4
 basis = "owner_stated"
-judgement_id = "jdg_wp36a_tol_f32"
+judgement_id = "jdg_0dade110f7f4d29d"
 
 [[tolerance]]
 id = "f64-owner"
@@ -80,7 +81,7 @@ applies_to = ["model"]
 atol = 1e-7
 rtol = 1e-7
 basis = "owner_stated"
-judgement_id = "jdg_wp36a_tol_f64"
+judgement_id = "jdg_7ac485c5e8597f7f"
 
 [[cell_plan]]
 use_id = "score-frustration"
@@ -130,19 +131,19 @@ reference_members = { both_out = "f64_both_out" }
 cell_selector = "knob:frustra_cli__checkpoint"
 reason_code = "out_of_scope"
 reason_text = "WP36a Ring 0 covers canonical checkpoint megascale_default_la-true_esm-False_split1 only; alternate checkpoints out of scope for Ring 0"
-judgement_id = "jdg_wp36a_waive_checkpoint"
+judgement_id = "jdg_86ab3396d08606ca"
 
 [[waiver]]
 cell_selector = "knob:frustra_cli__chains"
 reason_code = "out_of_scope"
 reason_text = "WP36a Ring 0 covers single-chain 1ubq fixture only; multi-chain subsetting out of scope for Ring 0"
-judgement_id = "jdg_wp36a_waive_chains"
+judgement_id = "jdg_d2f396d3dc2352a0"
 
 [[waiver]]
 cell_selector = "knob:frustra_cli__positions"
 reason_code = "out_of_scope"
 reason_text = "WP36a Ring 0 scores all positions on 1ubq; position subsetting out of scope for Ring 0"
-judgement_id = "jdg_wp36a_waive_positions"
+judgement_id = "jdg_56610760405bffe9"
 
 [environment]
 pool_critical = [

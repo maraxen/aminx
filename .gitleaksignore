@@ -1,0 +1,7 @@
+# False positives: bathos parity results store a code key (sha256 of loaded source files)
+# under a JSON field named "key". Not a credential. Owner-approved 2026-12-01.
+scripts/parity/frustrampnn_1ubq.parity.result.json:generic-api-key:48
+scripts/parity/frustrampnn_1ubq.parity.result.json:generic-api-key:139
+scripts/parity/frustrampnn_1ubq.parity.result.json:generic-api-key:230
+scripts/parity/frustrampnn_1ubq.parity.result.json:generic-api-key:321
+scripts/parity/aminx-frustrampnn-score-v1.parity.report.json:generic-api-key:1
