@@ -362,6 +362,37 @@ def test_planted_cross_row_leak_is_caught(monkeypatch: pytest.MonkeyPatch) -> No
   )
 
 
+def test_sequence_padding_rejects_planted_cross_row_corruption(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """Negative control (#3525): ``test_sequence_padding_leaves_real_rows_unchanged`` fails on cross-row leak."""
+  import jax.numpy as jnp  # noqa: PLC0415
+
+  score_module = importlib.import_module("aminx.scoring.score")
+  real_kernel = score_module._score_pairs_kernel  # noqa: SLF001
+
+  def corrupting_kernel(
+    model: Any,  # noqa: ANN401
+    prng_keys: Any,  # noqa: ANN401
+    sequences: Any,  # noqa: ANN401
+    *args: Any,  # noqa: ANN401
+    **kwargs: Any,  # noqa: ANN401
+  ) -> tuple[Any, Any, Any]:
+    nll, logits, order = real_kernel(model, prng_keys, sequences, *args, **kwargs)
+    # Perturb only the padded bucketed batch (N=4), leaving the unpadded direct reference (N=3) intact.
+    if int(sequences.shape[0]) == 4:
+      pad_nll = nll[3::4].mean()
+      pad_logits = logits[3::4].mean(axis=0, keepdims=True)
+      nll = nll + 1e-3 * jnp.abs(pad_nll)
+      logits = logits + 1e-3 * jnp.abs(pad_logits)
+    return nll, logits, order
+
+  monkeypatch.setattr(score_module, "_score_pairs_kernel", corrupting_kernel)
+  with pytest.raises(AssertionError):
+    test_sequence_padding_leaves_real_rows_unchanged(tmp_path, _CHECKPOINT, with_ligand=False)
+
+
 def _ligand_score(lig: str, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
   return score(
     ScoringSpecification(
@@ -478,3 +509,31 @@ def test_one_compile_per_shape_class(tmp_path: Path, monkeypatch: pytest.MonkeyP
   # (row 3, same N bucket as row 0) does not.
   assert compiles(2) > 0, control_report["shape_classes"]
   assert compiles(3) == 0, control_report["shape_classes"]
+
+
+def test_scoped_host_f32_preserves_leak_in_f32_session_and_restores_f64_session(
+  request: pytest.FixtureRequest,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """``_scoped_host_f32`` must not hide a False->True leak from ``pytest_runtest_logfinish``."""
+  import jax  # noqa: PLC0415
+
+  from tests.host import conftest as host_conftest
+
+  orig_x64 = bool(getattr(jax.config, "jax_enable_x64", False))
+  try:
+    # Session baseline False: a True leak during the test stays True for pytest_runtest_logfinish.
+    monkeypatch.setattr(host_conftest, "_session_x64_baseline", lambda *_a, **_kw: False)
+    jax.config.update("jax_enable_x64", val=False)
+    with host_conftest._scoped_host_f32(request.config):
+      jax.config.update("jax_enable_x64", val=True)
+    assert bool(jax.config.jax_enable_x64) is True
+
+    # Session baseline True: forces False inside block, restores True on clean exit.
+    monkeypatch.setattr(host_conftest, "_session_x64_baseline", lambda *_a, **_kw: True)
+    jax.config.update("jax_enable_x64", val=True)
+    with host_conftest._scoped_host_f32(request.config):
+      assert bool(jax.config.jax_enable_x64) is False
+    assert bool(jax.config.jax_enable_x64) is True
+  finally:
+    jax.config.update("jax_enable_x64", val=orig_x64)
