@@ -92,7 +92,7 @@ def _run_stage(
   random_seed: int = 7,
 ) -> dict[str, np.ndarray]:
   spec = SimpleNamespace(
-    caliby=options or CalibyOptions(),
+    caliby=options or CalibyOptions(potts_sweeps=8),
     random_seed=random_seed,
     num_samples=num_samples,
     temperature=temperature,
@@ -279,26 +279,26 @@ def test_omit_aa_empty_and_none_invariance() -> None:
     np.testing.assert_array_equal(nll_out, base_nll)
 
 
-def test_omit_aa_explicit_x_masks_gap_even_when_gap_penalty_is_zero() -> None:
-  """Listing ``'X'`` in ``omit_aa`` hard-masks index 20 even when ``omit_gap_penalty=0.0``."""
+def test_omit_aa_x_always_masked_in_sampling_and_explicit_x_masks_logits() -> None:
+  """Sampling always excludes ``'X'`` via exact ``-inf`` masking; ``omit_aa=('X',)`` also masks logits."""
   model = _toy_potts_model()
   prep = _toy_caliby_fixture(6)
-  zero_pen = CalibyOptions(omit_gap_penalty=0.0)
+  opts = CalibyOptions(potts_sweeps=4)
 
-  unmasked = _run_stage(model, prep, "sample", options=zero_pen, num_samples=40, temperature=1.0)
-  assert (unmasked["sequences"] == 20).sum() > 0
+  unmasked = _run_stage(model, prep, "sample", options=opts, num_samples=40, temperature=1.0)
+  assert (unmasked["sequences"] == 20).sum() == 0
 
   masked = _run_stage(
     model,
     prep,
     "sample",
-    options=zero_pen,
+    options=opts,
     num_samples=40,
     temperature=1.0,
     omit_aa=("X",),
   )
   assert (masked["sequences"] == 20).sum() == 0
-  logits = _run_stage(model, prep, "score:logits", options=zero_pen, omit_aa=("X",))["logits"][0]
+  logits = _run_stage(model, prep, "score:logits", options=opts, omit_aa=("X",))["logits"][0]
   assert np.all(np.isneginf(logits[:, 20]))
 
 
@@ -364,7 +364,7 @@ def test_omit_aa_duplicates_and_19_plus_x_are_allowed() -> None:
     model,
     prep,
     "sample",
-    options=CalibyOptions(omit_gap_penalty=0.0),
+    options=CalibyOptions(potts_sweeps=4),
     num_samples=16,
     temperature=5.0,
     omit_aa=(omit_19_and_x,),
@@ -416,7 +416,7 @@ def test_omit_aa_end_to_end_with_sampling_specification() -> None:
   spec = SamplingSpecification(
     inputs=(),
     model_family="caliby",
-    caliby=CalibyOptions(checkpoint_id="caliby"),
+    caliby=CalibyOptions(checkpoint_id="caliby", potts_sweeps=8),
     num_samples=24,
     temperature=1.0,
     omit_aa=("C", "W"),

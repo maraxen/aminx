@@ -330,12 +330,23 @@ def test_caliby_packaged_checkpoints_resolve_and_forward() -> None:
 
 
 def test_caliby_multi_chain_overlapping_residue_idx_gap() -> None:
-  """Verify _RESIDUE_INDEX_GAP = 100 and cross-chain na_bucket=65 on overlapping residue_idx."""
+  """Verify _RESIDUE_INDEX_GAP = 100 and both ``use_multichain_encoding`` modes on overlapping residue_idx."""
   from aminx.families.caliby.features import _RESIDUE_INDEX_GAP, CalibyPositionalEncodings
 
   assert _RESIDUE_INDEX_GAP == 100
   key = jax.random.PRNGKey(41)
-  pos_enc = CalibyPositionalEncodings(num_embeddings=16, max_relative_feature=32, key=key)
+  pos_mc = CalibyPositionalEncodings(
+    num_embeddings=16,
+    max_relative_feature=32,
+    use_multichain_encoding=True,
+    key=key,
+  )
+  pos_shifted = CalibyPositionalEncodings(
+    num_embeddings=16,
+    max_relative_feature=32,
+    use_multichain_encoding=False,
+    key=key,
+  )
 
   # Two chains (asym_id 0 and 1) with identical residue_idx [1, 2] on each chain
   res_idx = jnp.array([1, 2, 1, 2], dtype=jnp.int32)
@@ -345,16 +356,23 @@ def test_caliby_multi_chain_overlapping_residue_idx_gap() -> None:
   zeros = jnp.zeros((4,), dtype=jnp.int32)
   e_idx = jnp.broadcast_to(jnp.arange(4, dtype=jnp.int32)[None, :], (4, 4))
 
-  out_multi = pos_enc(res_idx, tok_idx, asym_multi, zeros, zeros, e_idx)
-  out_single = pos_enc(res_idx, tok_idx, asym_single, zeros, zeros, e_idx)
+  out_multi = pos_mc(res_idx, tok_idx, asym_multi, zeros, zeros, e_idx)
+  out_single = pos_mc(res_idx, tok_idx, asym_single, zeros, zeros, e_idx)
 
-  # Edge (0, 2) has residue_idx[0] == residue_idx[2] == 1, but asym_multi[0]=0 != asym_multi[2]=1.
-  # Cross-chain edge must use bucket 65 (na_bucket), whereas same-chain uses bucket 32 (d=0).
-  expected_na = pos_enc.linear.weight[:, 65] + pos_enc.linear.bias
-  expected_zero = pos_enc.linear.weight[:, 32] + pos_enc.linear.bias
+  # With use_multichain_encoding=True, cross-chain edge (0, 2) hits bucket 65 (na_bucket),
+  # whereas same-chain uses bucket 32 (d=0).
+  expected_na = pos_mc.linear.weight[:, 65] + pos_mc.linear.bias
+  expected_zero = pos_mc.linear.weight[:, 32] + pos_mc.linear.bias
   assert jnp.allclose(out_multi[0, 2], expected_na, atol=1e-6)
   assert jnp.allclose(out_single[0, 2], expected_zero, atol=1e-6)
   assert not jnp.allclose(out_multi[0, 2], out_single[0, 2], atol=1e-3)
+
+  # With use_multichain_encoding=False (default), chain 1 shifts by max(res_idx) + 101 = 103,
+  # so cross-chain edge (0, 2) clips to bucket 0 and never touches na_bucket (65).
+  out_shifted = pos_shifted(res_idx, tok_idx, asym_multi, zeros, zeros, e_idx)
+  expected_min = pos_shifted.linear.weight[:, 0] + pos_shifted.linear.bias
+  assert jnp.allclose(out_shifted[0, 2], expected_min, atol=1e-6)
+  assert not jnp.allclose(out_shifted[0, 2], expected_na, atol=1e-3)
 
 
 def test_caliby_symmetrize_j_asymmetric_knn_truncation_at_30() -> None:
@@ -1064,7 +1082,7 @@ def test_caliby_packer_sample_schema_and_handles() -> None:
   assert not drv.handles(packer, "score:nll")
   assert not drv.handles(packer, "score:logits")
   schema = drv.result_schema(packer, "sample")
-  assert set(schema) == {"sequences", "packed_atom23_xyz"}
+  assert set(schema) == {"sequences", "packed_atom37_xyz"}
 
   potts = types.SimpleNamespace(checkpoint_id="caliby")
   assert drv.handles(potts, "sample")
@@ -1170,8 +1188,19 @@ def test_caliby_options_drop_dead_fields_and_match_upstream_step_scale() -> None
   from aminx.families.caliby.sidechain_diffusion import edm_sidechain_sample  # noqa: PLC0415
 
   names = {f.name for f in dataclasses.fields(CalibyOptions)}
-  for dead in ("num_ensemble_conformers", "sigma_ensemble", "pack_sidechains", "packer_checkpoint"):
+  for dead in (
+    "num_ensemble_conformers",
+    "sigma_ensemble",
+    "pack_sidechains",
+    "packer_checkpoint",
+    "omit_gap_penalty",
+    "packer_sigma_min",
+    "packer_sigma_max",
+    "packer_rho",
+    "packer_s_churn",
+  ):
     assert dead not in names, dead
+  assert CalibyOptions().packer_num_steps == 50
   assert CalibyOptions().packer_step_scale == 1.5
   upstream_default = inspect.signature(edm_sidechain_sample).parameters["step_scale"].default
   assert CalibyOptions().packer_step_scale == upstream_default

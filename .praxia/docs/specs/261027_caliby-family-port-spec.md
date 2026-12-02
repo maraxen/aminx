@@ -39,7 +39,7 @@ This specification defines:
 - **FR-4**: Implement `CalibyGraphPotts` (`potts.py:40-289` [`V`]), `slice_potts_params` (`potts_state_space.py:69-88, 234-249` [`V`]), and exact alphabet permutation tables (`AF3_TO_POTTS22_IDXS`, `POTTS22_TO_AMINX21_PERM`, `AMINX21_TO_POTTS22_PERM`) in `src/aminx/families/caliby/potts.py`, reproducing `parameterization = "score"`, `num_factors = 32`, `scale = jnp.exp(log_scale)`, zero-sum gauge projection on `h` and `J`, background bias heads `W_h_bg` and `W_J_bg`, reciprocal-edge coupling symmetrization `_symmetrize_J` (`potts.py:178-198, 247-248, 276-288` [`V`]), and mapping between upstream `const.STANDARD_AA` 3-letter alphabetical order (`ALA, ARG, ASN, ...`, `const.py:28-37, 138-139` [`V`]) and `aminx` 1-letter alphabetical order (`ACDEFGHIKLMNPQRSTVWYX`, `specs.py:22` [`V`]).
 - **FR-5**: Implement conformer-ensemble Potts parameter aggregation `aggregate_ensemble_potts_params` (`atom_mpnn_denoiser.py:451-516` [`V`]) and Gaussian coordinate perturbation ensemble generation `generate_gaussian_ensemble` in `src/aminx/families/caliby/potts.py`, scattering per-conformer sparse $(N, K_{\text{potts}}, C, C)$ couplings onto a shared dense $(N, N, C, C)$ graph with intersection node masking (`mask_i_new = (node_counts == N_conf)`), union edge masking (`mask_ij_new = (edge_counts > 0) * mask_i_new[:, None] * mask_i_new[None, :]`), and arithmetic mean scaling (`h_new / N_conf`, `J_new / N_conf`).
 - **FR-6**: Implement `CalibySidechainMLP`, `DenoisingMLPBlock`, `TimestepEmbedder`, `FinalLayer`, local backbone rigid frame projection `global_to_local_scn` / `local_to_global_scn`, and the Karras `EDM` Euler SDE/ODE sampler in `src/aminx/families/caliby/sidechain_diffusion.py` (`scn_diffusion_mlp.py:21-333`, `edm_interpolant.py:10-217`, `dit_utils.py:18-134` [`V`]), operating on the 33 non-backbone Atom37 sidechain coordinates (`AF2_SCN_IDXS`, `99` channels) in the `rigid_from_3_points(C, CA, N)` local frame.
-- **FR-7**: Implement top-level `CalibyModel(eqx.Module)` in `src/aminx/families/caliby/model.py` combining `features: CalibyTokenFeatures`, `mpnn: CalibyMPNN`, `potts_decoder: CalibyGraphPotts | None`, and `scn_diffusion: CalibySidechainMLP | None`, exposing `encode_conformer`, `score_ensemble`, and `pack_sidechains`.
+- **FR-7**: Implement top-level `CalibyModel(eqx.Module)` in `src/aminx/families/caliby/model.py` (Potts sequence design) and `CalibySidechainMLP(eqx.Module)` in `src/aminx/families/caliby/sidechain_diffusion.py` (EDM sidechain packing) as **separate single-checkpoint runs**, matching upstream `CalibyModel.sample` vs `CalibyModel.sidechain_pack` (Owner Decision A6, `#3123`; no dual-checkpoint `pack_sidechains` chaining inside `CalibyDriver.load`).
 - **FR-8**: Implement PyTorch Lightning `.ckpt` $\rightarrow$ `.eqx.zst` weight conversion in `src/aminx/families/caliby/convert.py` supporting all 8 official Zenodo checkpoints (`caliby`, `soluble_caliby`, `soluble_caliby_v1`, `caliby_distill`, `soluble_caliby_distill`, `caliby_packer_000`, `caliby_packer_010`, `caliby_packer_030`), automatically applying `repair_state_dict` (`_orig_mod.` stripping, `checkpoint_utils.py:139-156` [`V`]) and `migrate_legacy_state_dict` (`denoiser.atom_mpnn.` $\rightarrow$ `denoiser.mpnn.`, `checkpoint_utils.py:20-39` [`V`]), and register the 8 weight descriptors in `src/aminx/io/family_weights.json` (`family_weights.json:1-78` [`V`]) and `src/aminx/io/weights.py`.
 - **FR-9**: Implement `CalibyDriver(FamilyDriver)` in `src/aminx/families/caliby/driver.py` and register `"caliby"` across `src/aminx/host/family_driver.py` (`family_driver.py:173-185` [`V`]), `src/aminx/run/options.py` (`CalibyOptions`, `options.py:113-145` [`V`]), `src/aminx/run/specs.py` (`FamilyName`, `DesignSpec`, `specs.py:28-36, 420-520` [`V`]), and `src/aminx/host/prep.py` (`prep.py:155-249` [`V`]), while passing all `tests/lint/test_l_drv.py` static AST checks (`R1`–`R5`).
 - **FR-10**: Implement graded numerical parity and negative-control tests in `tests/families/test_caliby_parity.py` covering `CalibyTokenFeatures` (`model_version=0` and `model_version=1`), `CalibyMPNN`, `CalibyGraphPotts` (`slice_potts_params` + `_symmetrize_J`), `aggregate_ensemble_potts_params`, `CalibySidechainMLP` + `EDM.euler_step`, and `convert.py` round-trip verification (`float64` max abs diff $< 10^{-6}$, `float32` max abs diff $< 10^{-4}$).
@@ -218,10 +218,10 @@ Ports `SidechainDiffusionModule` & `SidechainMLP` (`scn_diffusion_mlp.py:21-333`
   - Conditioning vector `c = t_embedder(c_noise) + h_V_embedder(h_V)` (`(N, 256)`).
   - 4 `DenoisingMLPBlock`s: each has `norm1` (`LayerNorm` without affine params, `eps=1e-6`), `mlp` (`Linear(256, 1024) -> jax.nn.gelu(..., approximate=True) -> Linear(1024, 256)`), and `adaLN_modulation` (`jax.nn.silu -> Linear(256, 768)` split into `shift_mlp, scale_mlp, gate_mlp`).
   - `final_layer: FinalLayer(256, 99)`: `norm_final` (non-affine `LayerNorm`, `eps=1e-6`), `adaLN_modulation` (`silu -> Linear(256, 512)` split into `shift, scale`), `linear: Linear(256, 99)`.
-- **`EDM` Interpolant & Sampler (`edm_interpolant.py:10-217` [`V`])**:
-  - Parameters: `sigma_data = 1.0`, `sigma_min = 0.002`, `sigma_max = 80.0`, `rho = 7.0`, `s_churn = 50.0`, `s_noise = 1.003`.
+- **`EDM` Interpolant & Deterministic Euler ODE Sampler (`edm_interpolant.py:10-217`, `scn_diffusion_mlp.py:110-155` [`V`])**:
+  - Checkpoint interpolant constants (loaded from checkpoint/manifest metadata, never invented runtime knobs): `sigma_data` (checkpoint buffer, e.g. `0.64`), `s_min = 0.01`, `s_max = 80.0`, `rho = 7.0`.
   - Preconditioned denoiser $D_\theta(x_t, t) = c_{\text{skip}}(\sigma) x_t + c_{\text{out}}(\sigma) F_\theta(c_{\text{in}}(\sigma) x_t, c_{\text{noise}}(\sigma))$ (`edm_interpolant.py:160-198` [`V`]).
-  - Time grid `t = jnp.linspace(0.0, 1.0, num_timesteps + 1)` integrated via `jax.lax.scan` over `euler_step` (`edm_interpolant.py:92-158` [`V`]).
+  - Time grid `t = jnp.linspace(0.0, 1.0, num_steps + 1)` (`num_steps = 50`, `step_scale = 1.5`, no terminal drop to `sigma = 0.0`, no stochastic `s_churn`, no Heun correction) integrated via `jax.lax.scan` over `euler_step` with self-conditioning (`x_cond = x1_pred` from step `i - 1`), emitting full Atom37 coordinates `packed_atom37_xyz` of shape `(B, L, 37, 3)` (`#3240`).
 
 ---
 
@@ -243,19 +243,28 @@ Ports `SidechainDiffusionModule` & `SidechainMLP` (`scn_diffusion_mlp.py:21-333`
 
 1. **`src/aminx/run/options.py` & `src/aminx/run/specs.py`**:
    - Add `"caliby"` to `FamilyName` literal in `src/aminx/run/specs.py` (`specs.py:28-36` [`V`]).
-   - Define `CalibyOptions( FrozenDataclass )` in `src/aminx/run/options.py` with fields:
-     - `checkpoint: Literal["caliby", "soluble_caliby", "soluble_caliby_v1", "caliby_distill", "soluble_caliby_distill", "caliby_packer_000", "caliby_packer_010", "caliby_packer_030"] = "soluble_caliby_v1"`
-     - `ensemble_size: int = 1` (number of conformers; if `> 1` and a single structure is provided, generates $N_{\text{conf}}$ Gaussian-perturbed conformers with `ensemble_noise_std`)
-     - `ensemble_noise_std: float = 0.2` (coordinate noise standard deviation in $\text{\AA}$ when synthesizing a conformer ensemble from a single structure)
-     - `pack_sidechains: bool = False` (whether to run `caliby_packer_*` sidechain EDM diffusion after sequence design)
-     - `packer_checkpoint: Literal["caliby_packer_000", "caliby_packer_010", "caliby_packer_030"] = "caliby_packer_010"`
-     - `packer_num_steps: int = 100`
+   - Define `CalibyOptions` (frozen dataclass) in `src/aminx/run/options.py` with live fields matching upstream `inference.yaml` and `api.py` (Owner Decisions A5 & A6; the 4 invented packer knobs `packer_sigma_min`, `packer_sigma_max`, `packer_rho`, `packer_s_churn` and `omit_gap_penalty` were removed, and sequence design vs sidechain packing remain separate single-checkpoint runs rather than dual-checkpoint `pack_sidechains` chaining, `#3123`):
+     - `checkpoint_id: str | None = None` (defers to `RunSpecification.checkpoint_id`, then `"caliby"`; selecting `caliby_packer_{000,010,030}` runs sidechain packing separately from Potts design)
+     - `ensemble_conformers: int = 1` (number of synthetic Gaussian-perturbed conformers; when `> 1` and `ensemble_noise_std > 0`, all conformers including conformer 0 are noised, `#3242`)
+     - `ensemble_noise_std: float = 0.0` (coordinate noise standard deviation in $\text{\AA}$; `0.0` disables Gaussian conformers)
+     - `use_primary_res_type: bool = True` (for multi-PDB conformer-file ensembles, use primary conformer residue types across all conformers, `#3239`)
+     - `ensemble_ignore_res_idx_mismatch: bool = False` (for multi-PDB conformer-file ensembles, validate identical `residue_idx` / `pdb_res_id` / `asym_id` unless `True`, `#3239`)
+     - `potts_proposal: Literal["dlmc", "chromatic"] = "dlmc"` (Potts MCMC kernel, `#3288`)
+     - `potts_sweeps: int = 500` (Potts MCMC sweeps, `inference.yaml:21`)
+     - `potts_temperature: float = 0.01` (terminal Potts annealing temperature, `inference.yaml:23`)
+     - `temperature_init: float = 1.0` (initial annealing temperature)
+     - `annealing_fraction: float = 0.8` (linear annealing fraction)
+     - `regularization: Literal["LCP"] | None = "LCP"` (Chroma LCP complexity penalty, `inference.yaml:20`)
+     - `rejection_step: bool = False` (Metropolis-Hastings rejection step, `inference.yaml:24`)
+     - `packer_num_steps: int = 50` (deterministic Euler EDM steps, `inference.yaml:30`, `#3240`)
+     - `packer_step_scale: float = 1.5` (Euler score multiplier, `inference.yaml:31`, `#3240`)
 2. **`src/aminx/families/caliby/driver.py`**:
-   - Implement `CalibyDriver(FamilyDriver)` satisfying the 5-method `FamilyDriver` protocol (`family_driver.py:57-149` [`V`]):
-     - `capabilities`: `FamilyCapabilities(family="caliby", outputs_potts=True, outputs_packed_sidechains=True, supports_ensemble=True)`
-     - `featurize(structure, spec) -> CalibyInputs`
-     - `forward(model, inputs, key) -> CalibyRawOutputs` (evaluates each conformer through `CalibyModel.encode_conformer` and aggregates $(h, J)$ via `aggregate_ensemble_potts_params`)
-     - `to_potts_or_scores(raw_outputs, inputs, spec)` (permutes 21-state AA+X fields/couplings from Caliby 3-letter alphabetical order to `aminx` 1-letter order via `CALIBY21_TO_AMINX21_IDXS`)
+   - Implement `CalibyDriver(FamilyDriver)` registered under `"caliby"`:
+     - **Potts checkpoints** handle `sample` (via `potts_sampler.sample_potts` returning `sequences` + `energy`), `score:energy`, `score:nll`, and `score:logits`.
+     - **Packer checkpoints** (`caliby_packer_{000,010,030}`) handle `sample` only as a separate run via `sidechain_diffusion.sample_sidechains_atom37`, returning `sequences` + `packed_atom37_xyz` `(B, L, 37, 3)` (`#3240`, `#3123`).
+     - `_prepare_structure` drops unresolved/gap rows (`RemoveUnresolvedTokens`), preserves input chain order, records real PDB `pdb_res_id` alongside 0-based within-chain `residue_idx`, extracts full Atom14/Atom37 sidechain coordinates, and accepts multi-PDB conformer-file ensembles (`#3124`, `#3239`).
+     - Conformer batches evaluate via `jax.lax.map` with zero `jax.vmap` (L-DRV R1) and aggregate via `aggregate_ensemble_potts_params(..., mask_i=..., return_masks=True)`.
+     - Deterministic JAX PRNG key derivation uses chained `jax.random.fold_in` (`#3121(2)`, `#3243`).
 
 ---
 
