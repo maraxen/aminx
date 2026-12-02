@@ -446,8 +446,8 @@ def test_validate_and_run_catch_each_mismatched_field_individually(
 def test_omitting_max_length_preserves_golden_manifest_row_hash_and_512_lengths(
   tmp_path: Path,
 ) -> None:
-  """Omitting --max-length keeps 512 lengths, golden manifest_row_hash, and epoch=4."""
-  assert SAMPLING_NUMERICS_EPOCH == 4
+  """Omitting --max-length keeps 512 lengths, golden manifest_row_hash, and epoch=5."""
+  assert SAMPLING_NUMERICS_EPOCH == 5
 
   manifest_default = tmp_path / "default.manifest.json"
   manifest_256 = tmp_path / "m256.manifest.json"

@@ -68,7 +68,10 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # outputs by float reassociation, so a campaign resumed across 0.5.4 -> 0.5.5 recomputes.
 # Epoch 4 (#3501): plan_axis_strategy enables size_unsized_tiles=True on legacy callers, changing
 # float reduction order for over-budget axes, so resumed campaigns recompute rather than mix epochs.
-SAMPLING_NUMERICS_EPOCH = 4
+# Epoch 5 (#3288, #3121, #3240, #3242, #3243): Caliby Potts sampling switches from the 1-sweep
+# placeholder to 500-sweep DLMC/Chromatic sampling with exact -inf X masking, chained PRNG fold_in
+# keys, all-conformer Gaussian noising, and 50-step Euler Atom37 sidechain packing.
+SAMPLING_NUMERICS_EPOCH = 5
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"

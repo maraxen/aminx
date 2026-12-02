@@ -24,8 +24,9 @@ def test_rejected_fields_cover_the_table() -> None:
 @pytest.mark.parametrize("field", _UNSUPPORTED_CONSTRAINT_FIELDS)
 def test_set_constraint_raises_naming_the_option(field: str) -> None:
   spec = SimpleNamespace(checkpoint_id="caliby", **{field: _SET_VALUES[field]})
-  with pytest.raises(ValueError, match=field):
+  with pytest.raises(ValueError, match=field) as exc_info:
     CalibyDriver().load(spec)
+  assert "pos_constraint_csv" in str(exc_info.value)
 
 
 @pytest.mark.parametrize("field", _UNSUPPORTED_CONSTRAINT_FIELDS)
