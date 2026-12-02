@@ -121,3 +121,16 @@ reason = "sequential_dependency"
 path = "src/aminx/families/caliby/sidechain_diffusion.py"
 qualname = "edm_sidechain_sample"
 reason = "sequential_dependency"
+
+# Caliby Potts sampler: stochastic graph coloring resolves clashes iteratively against the
+# previous iteration's color assignment, and each MCMC sweep conditions on the sequence written
+# by the previous sweep.
+[[entries]]
+path = "src/aminx/families/caliby/potts_sampler.py"
+qualname = "color_graph"
+reason = "sequential_dependency"
+
+[[entries]]
+path = "src/aminx/families/caliby/potts_sampler.py"
+qualname = "sample_potts"
+reason = "sequential_dependency"
