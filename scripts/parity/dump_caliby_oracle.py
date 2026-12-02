@@ -220,7 +220,7 @@ def _dump_potts_trajectory(
 
   potts_mod._potts_proposal_dlmc = _recording_dlmc  # noqa: SLF001
   try:
-    with injected_potts_sampling(seed=seed, nudge_cdf_ties=True) as cursors:
+    with _preserve_torch_dtype(torch_dtype), injected_potts_sampling(seed=seed, nudge_cdf_ties=True) as cursors:
       s_final, u_final, s_traj, u_traj = potts_mod.sample_potts(
         pd_aux["h"],
         pd_aux["J"],
@@ -857,7 +857,7 @@ def main() -> None:  # noqa: C901, PLR0915
     "gap_token_idx": gap_idx,
     "n_tokens": n_tok,
     "injection_sites": INJECTION_SITES,
-    "dtype_intervention": "Linear forward_pre_hooks upcast exact 0/1 float32 one-hot inputs (atom_mpnn.py:105-107, :331); float64 complexity_lcp calls keep torch.Tensor.float at float64 against Chroma's hardcoded .float() casts (complexity.py:45,60,68,180); any other float32 input aborts the run",
+    "dtype_intervention": "Linear forward_pre_hooks upcast exact 0/1 float32 one-hot inputs (atom_mpnn.py:105-107, :331); float64 complexity_lcp and sample_potts calls keep torch.Tensor.float at float64 against Chroma/Caliby hardcoded .float() casts (complexity.py:45,60,68,180; potts.py:903,922); any other float32 input aborts the run",
     "upcast_log": upcast_log,
     "upstream_commit": _git(args.caliby_root, "rev-parse", "HEAD"),
     "upstream_porcelain": _git(args.caliby_root, "status", "--porcelain"),
