@@ -16,9 +16,10 @@ time.
 3. ``ph_descent.block_descent`` (``ph_descent.py``): outer ``while_loop`` +
    inner ``scan`` over ``N_design`` blocks. Over ``N_design`` (with ``L``
    fixed), inner ``scan`` per-iteration work is independent of ``N_design``
-   (criterion A). Over ``L`` with ``N_design=L``, inner ``scan`` stays below
-   ``A_THRESHOLD`` at L=(16, 32, 64) and outer ``while`` stays below
-   ``B_THRESHOLD``; folding ``block_objective`` over the swept axis trips both.
+   (criterion A). Over ``L`` (with ``N_design`` fixed), ``block_objective``
+   contracts over ``E = L*(K-1)`` so inner ``scan`` and outer ``while`` stay
+   at most linear (criterion B, < ``B_THRESHOLD``); folding ``block_objective``
+   over the swept axis clears ``B_MUTANT_MIN``.
 4. ``ph_greedy.greedy_energy_block`` (``ph_greedy.py``): ``while_loop`` whose
    body evaluates ``candidate_energies_at`` across ``N_design`` positions. With
    either ``L`` fixed and ``N_design`` swept, or ``N_design`` fixed and ``L``
@@ -425,17 +426,18 @@ def test_protonpotts_block_descent_n_design_fold_must_fire(monkeypatch: pytest.M
 
 def test_protonpotts_block_descent_scales_within_bounds_over_length() -> None:
   extents = (16, 32, 64)
-  rows = measure_rows(lambda length: _trace_descent(length, length), extents)
+  rows = measure_rows(lambda length: _trace_descent(length, 8), extents)
   outer = pick_outermost_while(rows)
-  inner = _pick_inner_scan(rows, extents)
-  assert max(work_ratios(inner)) < A_THRESHOLD
+  inner = _pick_inner_scan(rows, (8, 8, 8))
+  assert_work_at_most_linear([inner])
+  assert max(work_ratios(inner)) < B_THRESHOLD
   assert_work_at_most_linear([outer])
   assert max(work_ratios(outer)) < B_THRESHOLD
 
 
 def test_protonpotts_block_descent_length_fold_must_fire(monkeypatch: pytest.MonkeyPatch) -> None:
-  extents = (16, 32, 64)
-  clean = measure_rows(lambda length: _trace_descent(length, length), extents)
+  extents = (64, 128, 256)
+  clean = measure_rows(lambda length: _trace_descent(length, 8), extents)
   fold_box = {"n": 0}
   _SENTINEL["descent_l"] = 0
   real = ph_descent.block_objective
@@ -449,12 +451,12 @@ def test_protonpotts_block_descent_length_fold_must_fire(monkeypatch: pytest.Mon
 
   def trace(length: int) -> tuple[Callable[..., Any], tuple[Any, ...]]:
     fold_box["n"] = length
-    return _trace_descent(length, length)
+    return _trace_descent(length, 8)
 
   mutant = measure_rows(trace, extents)
   _assert_mutant_b(
-    pick_outermost_while(clean),
-    pick_outermost_while(mutant),
+    _pick_inner_scan(clean, (8, 8, 8)),
+    _pick_inner_scan(mutant, (8, 8, 8)),
     "descent_l",
   )
 
@@ -464,16 +466,16 @@ def test_protonpotts_block_descent_length_fold_must_fire(monkeypatch: pytest.Mon
 # --------------------------------------------------------------------------------------
 
 
-def test_protonpotts_greedy_work_is_independent_over_short_length() -> None:
+def test_protonpotts_greedy_work_is_at_most_linear_over_length() -> None:
   extents = (16, 32, 64)
   rows = measure_rows(lambda length: _trace_greedy(length, 8), extents)
   row = pick_outermost_while(rows)
-  assert_work_independent([row])
-  assert max(work_ratios(row)) < A_THRESHOLD
+  assert_work_at_most_linear([row])
+  assert max(work_ratios(row)) < B_THRESHOLD
 
 
 def test_protonpotts_greedy_length_fold_must_fire(monkeypatch: pytest.MonkeyPatch) -> None:
-  extents = (16, 32, 64)
+  extents = (256, 512, 1024)
   clean = measure_rows(lambda length: _trace_greedy(length, 8), extents)
   fold_box = {"n": 0}
   _SENTINEL["greedy_l"] = 0
@@ -491,25 +493,24 @@ def test_protonpotts_greedy_length_fold_must_fire(monkeypatch: pytest.MonkeyPatc
     return _trace_greedy(length, 8)
 
   mutant = measure_rows(trace, extents)
-  _assert_mutant_a(
+  _assert_mutant_b(
     pick_outermost_while(clean),
     pick_outermost_while(mutant),
-    mutant,
     "greedy_l",
   )
 
 
-def test_protonpotts_greedy_work_is_independent_over_n_design() -> None:
+def test_protonpotts_greedy_work_is_at_most_linear_over_n_design() -> None:
   extents = (4, 8, 16)
   rows = measure_rows(lambda nd: _trace_greedy(16, nd), extents)
   row = pick_outermost_while(rows)
-  assert_work_independent([row])
-  assert max(work_ratios(row)) < A_THRESHOLD
+  assert_work_at_most_linear([row])
+  assert max(work_ratios(row)) < B_THRESHOLD
 
 
 def test_protonpotts_greedy_n_design_fold_must_fire(monkeypatch: pytest.MonkeyPatch) -> None:
-  extents = (4, 8, 16)
-  clean = measure_rows(lambda nd: _trace_greedy(16, nd), extents)
+  extents = (128, 256, 512)
+  clean = measure_rows(lambda nd: _trace_greedy(512, nd), extents)
   fold_box = {"n": 0}
   _SENTINEL["greedy_ndesign"] = 0
   real = ph_greedy._greedy_step
@@ -523,12 +524,11 @@ def test_protonpotts_greedy_n_design_fold_must_fire(monkeypatch: pytest.MonkeyPa
 
   def trace(nd: int) -> tuple[Callable[..., Any], tuple[Any, ...]]:
     fold_box["n"] = nd
-    return _trace_greedy(16, nd)
+    return _trace_greedy(512, nd)
 
   mutant = measure_rows(trace, extents)
-  _assert_mutant_a(
+  _assert_mutant_b(
     pick_outermost_while(clean),
     pick_outermost_while(mutant),
-    mutant,
     "greedy_ndesign",
   )

@@ -29,6 +29,7 @@ from typing import Any
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 import aminx.ebm.langevin as langevin_mod
@@ -185,6 +186,86 @@ def _trace_schedule(
   return fn, (coords, aatype, mask, noise_schedule, steps_input, key)
 
 
+def _while_bound_atom(while_eqn: Any) -> Any:
+  """Return the ``while`` invar compared against ``step`` in ``cond_jaxpr`` (``step < bound``)."""
+  cond_jaxpr = while_eqn.params["cond_jaxpr"]
+  for eqn in cond_jaxpr.jaxpr.eqns:
+    if eqn.primitive.name == "lt":
+      bound_var = eqn.invars[1]
+      cond_idx = cond_jaxpr.jaxpr.invars.index(bound_var)
+      return while_eqn.invars[cond_idx]
+  msg = f"while cond_jaxpr has no lt bound equation: {cond_jaxpr.jaxpr.eqns}"
+  raise LookupError(msg)
+
+
+def _trace_scalar_source(closed: Any, target: Any, runtime_args: tuple[Any, ...]) -> list[int]:
+  """Resolve a top-level jaxpr Var/Literal back to concrete integer step counts."""
+  if hasattr(target, "val"):
+    return [int(target.val)]
+  env: dict[Any, Any] = {v: arg for v, arg in zip(closed.jaxpr.invars, runtime_args, strict=True)}
+  for v, const in zip(closed.jaxpr.constvars, closed.consts, strict=True):
+    env[v] = const
+  for eqn in closed.jaxpr.eqns:
+    if len(eqn.outvars) == 1 and eqn.outvars[0] == target:
+      invar = eqn.invars[0]
+      if hasattr(invar, "val"):
+        return [int(invar.val)]
+      if invar in env:
+        return [int(x) for x in np.asarray(env[invar]).reshape(-1)]
+      return _trace_scalar_source(closed, invar, runtime_args)
+  if target in env:
+    return [int(x) for x in np.asarray(env[target]).reshape(-1)]
+  msg = f"could not resolve while bound {target!r} from top-level jaxpr"
+  raise LookupError(msg)
+
+
+def _recover_equilibration_steps(fn: Callable[..., Any], args: tuple[Any, ...]) -> int:
+  """Recover the ``while_loop`` upper bound from ``run_langevin_equilibration``'s jaxpr."""
+  closed = jax.make_jaxpr(fn)(*args)
+  for eqn in closed.jaxpr.eqns:
+    if eqn.primitive.name == "while":
+      bound = _while_bound_atom(eqn)
+      vals = _trace_scalar_source(closed, bound, args)
+      assert len(vals) == 1
+      return vals[0]
+  msg = "no while_loop found in run_langevin_equilibration jaxpr"
+  raise LookupError(msg)
+
+
+def _collect_while_equations(jaxpr: Any) -> list[Any]:
+  found: list[Any] = []
+  for eqn in jaxpr.eqns:
+    if eqn.primitive.name == "while":
+      found.append(eqn)
+    if eqn.primitive.name == "cond":
+      for br in eqn.params["branches"]:
+        found.extend(_collect_while_equations(br.jaxpr))
+  return found
+
+
+def _recover_schedule_inner_steps(fn: Callable[..., Any], args: tuple[Any, ...]) -> list[int]:
+  """Recover per-level inner ``while_loop`` step bounds carried into outer ``scan``."""
+  closed = jax.make_jaxpr(fn)(*args)
+  for eqn in closed.jaxpr.eqns:
+    if eqn.primitive.name == "scan":
+      scan_jaxpr = eqn.params["jaxpr"].jaxpr
+      scan_invar_to_top = dict(
+        zip(scan_jaxpr.constvars + scan_jaxpr.invars, eqn.invars, strict=True)
+      )
+      whiles = _collect_while_equations(scan_jaxpr)
+      assert whiles, "expected at least one inner while_loop inside annealing scan"
+      bounds = {_while_bound_atom(w) for w in whiles}
+      assert len(bounds) == 1, f"inner while bounds diverged across branches: {bounds}"
+      scan_bound = next(iter(bounds))
+      if scan_bound in scan_invar_to_top:
+        vals = _trace_scalar_source(closed, scan_invar_to_top[scan_bound], args)
+        if len(vals) == 1:
+          return vals * int(eqn.params["length"])
+        return vals
+  msg = "no annealing scan with inner while_loop step bound found"
+  raise LookupError(msg)
+
+
 def _assert_mutant_a(
   clean_row: LoopRow,
   mutant_row: LoopRow,
@@ -208,6 +289,13 @@ def _assert_mutant_a(
 
 @pytest.mark.parametrize("use_metropolis", [False, True])
 def test_langevin_equilibration_work_is_independent_of_n_steps(use_metropolis: bool) -> None:
+  recovered_steps = [
+    _recover_equilibration_steps(
+      *_trace_equilibration(length=_FIXED_N, n_steps=s, use_metropolis=use_metropolis)
+    )
+    for s in _EXTENTS_STEPS
+  ]
+  assert recovered_steps == list(_EXTENTS_STEPS)
   rows = measure_rows(
     lambda s: _trace_equilibration(length=_FIXED_N, n_steps=s, use_metropolis=use_metropolis),
     _EXTENTS_STEPS,
@@ -229,6 +317,13 @@ def test_langevin_equilibration_n_steps_fold_must_fire(
     lambda s: _trace_equilibration(length=_FIXED_N, n_steps=s, use_metropolis=use_metropolis),
     _EXTENTS_STEPS,
   )
+  recovered_steps: dict[int, int] = {}
+  for s in _EXTENTS_STEPS:
+    recovered = _recover_equilibration_steps(
+      *_trace_equilibration(length=_FIXED_N, n_steps=s, use_metropolis=use_metropolis)
+    )
+    assert recovered == s
+    recovered_steps[s] = recovered
   fold_box = {"n": 0}
   _SENTINEL[sentinel_key] = 0
   real = getattr(langevin_mod, attr_name)
@@ -241,7 +336,7 @@ def test_langevin_equilibration_n_steps_fold_must_fire(
   monkeypatch.setattr(langevin_mod, attr_name, bad)
 
   def trace(n_steps: int) -> tuple[Callable[..., Any], tuple[Any, ...]]:
-    fold_box["n"] = n_steps
+    fold_box["n"] = recovered_steps[n_steps]
     return _trace_equilibration(length=_FIXED_N, n_steps=n_steps, use_metropolis=use_metropolis)
 
   mutant = measure_rows(trace, _EXTENTS_STEPS)
@@ -383,7 +478,10 @@ def test_annealing_schedule_work_is_independent_of_n_steps_per_level(ramped: boo
     arg: int | jax.Array = (
       jnp.array([steps, steps + 1, max(1, steps - 1)], dtype=jnp.int32) if ramped else steps
     )
-    return _trace_schedule(n_models=2, n_levels=3, n_steps_per_level=arg)
+    fn, args = _trace_schedule(n_models=2, n_levels=3, n_steps_per_level=arg)
+    expected = [steps, steps + 1, max(1, steps - 1)] if ramped else [steps, steps, steps]
+    assert _recover_schedule_inner_steps(fn, args) == expected
+    return fn, args
 
   rows = measure_rows(trace, _EXTENTS_STEPS)
   outer = pick_fixed_scan_largest(rows, expected_trips=(3, 3, 3))
@@ -397,6 +495,13 @@ def test_annealing_schedule_inner_n_steps_fold_must_fire(monkeypatch: pytest.Mon
     lambda s: _trace_schedule(n_models=2, n_levels=3, n_steps_per_level=s),
     _EXTENTS_STEPS,
   )
+  recovered_steps: dict[int, int] = {}
+  for s in _EXTENTS_STEPS:
+    recovered = _recover_schedule_inner_steps(
+      *_trace_schedule(n_models=2, n_levels=3, n_steps_per_level=s)
+    )
+    assert recovered == [s, s, s]
+    recovered_steps[s] = recovered[0]
   fold_box = {"n": 0}
   _SENTINEL["schedule_inner_steps"] = 0
   real = langevin_mod.langevin_step
@@ -409,7 +514,7 @@ def test_annealing_schedule_inner_n_steps_fold_must_fire(monkeypatch: pytest.Mon
   monkeypatch.setattr(langevin_mod, "langevin_step", bad)
 
   def trace(steps: int) -> tuple[Callable[..., Any], tuple[Any, ...]]:
-    fold_box["n"] = steps
+    fold_box["n"] = recovered_steps[steps]
     return _trace_schedule(n_models=2, n_levels=3, n_steps_per_level=steps)
 
   mutant = measure_rows(trace, _EXTENTS_STEPS)
