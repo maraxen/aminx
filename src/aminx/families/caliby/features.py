@@ -140,7 +140,7 @@ _RESIDUE_INDEX_GAP: int = 100
 
 
 class CalibyPositionalEncodings(eqx.Module):
-  """Caliby relative residue positional encoding module matching ``atom_mpnn.py:319-332``.
+  """Caliby relative residue positional encoding module matching ``atom_mpnn.py:218-233,319-332``.
 
   Attributes
   ----------
@@ -149,16 +149,23 @@ class CalibyPositionalEncodings(eqx.Module):
     one-hot channels to ``num_positional_embeddings`` (default ``16``).
   max_relative_feature : int
     Maximum clipped relative offset (default ``32``).
+  use_multichain_encoding : bool
+    When ``False`` (upstream default), shifts ``residue_idx`` per chain by
+    ``max(residue_idx) + 101`` and treats all edges as same-chain (never using
+    ``na_bucket = 65``). When ``True``, routes cross-chain edges to
+    ``na_bucket = 2 * max_relative_feature + 1``.
   """
 
   linear: eqx.nn.Linear
   max_relative_feature: int = eqx.field(static=True, default=32)
+  use_multichain_encoding: bool = eqx.field(static=True, default=False)
 
   def __init__(
     self,
     num_embeddings: int = 16,
     max_relative_feature: int = 32,
     *,
+    use_multichain_encoding: bool = False,
     key: jax.Array | None = None,
   ) -> None:
     """Initialize ``CalibyPositionalEncodings``.
@@ -169,6 +176,9 @@ class CalibyPositionalEncodings(eqx.Module):
       Output embedding dimension.
     max_relative_feature : int, default=32
       Maximum relative sequence/token offset before clipping.
+    use_multichain_encoding : bool, default=False
+      Whether to route cross-chain edges to ``na_bucket`` instead of shifting
+      ``residue_idx`` by ``asym_id * (max(residue_idx) + 101)``.
     key : jax.Array | None, optional
       PRNG key for weight initialization.
 
@@ -182,6 +192,7 @@ class CalibyPositionalEncodings(eqx.Module):
     in_dim = 2 * max_relative_feature + 2
     self.linear = eqx.nn.Linear(in_dim, num_embeddings, key=key)
     self.max_relative_feature = max_relative_feature
+    self.use_multichain_encoding = use_multichain_encoding
 
   def __call__(
     self,
@@ -219,18 +230,27 @@ class CalibyPositionalEncodings(eqx.Module):
     num_classes = 2 * self.max_relative_feature + 2
     na_bucket = 2 * self.max_relative_feature + 1
 
-    same_chain = asym_id[:, None] == asym_id[e_idx]
-    d = (
-      residue_idx[:, None]
-      - residue_idx[e_idx]
-      + _RESIDUE_INDEX_GAP * (1 - same_chain.astype(jnp.int32))
-    )
-    d_clipped = jnp.clip(
-      d + self.max_relative_feature,
-      0,
-      2 * self.max_relative_feature,
-    )
-    d_final = jnp.where(same_chain, d_clipped, na_bucket)
+    if self.use_multichain_encoding:
+      offset = residue_idx[:, None] - residue_idx[e_idx]
+      same_chain = asym_id[:, None] == asym_id[e_idx]
+      d_clipped = jnp.clip(
+        offset + self.max_relative_feature,
+        0,
+        2 * self.max_relative_feature,
+      )
+      d_final = jnp.where(same_chain, d_clipped, na_bucket)
+    else:
+      # Upstream atom_mpnn.py:218-233: shift residue_index per chain and set
+      # d_chains = 1 everywhere so na_bucket (65) is never used.
+      span = jnp.max(residue_idx) + (_RESIDUE_INDEX_GAP + 1)
+      shifted_residue_idx = residue_idx + asym_id * span
+      offset = shifted_residue_idx[:, None] - shifted_residue_idx[e_idx]
+      d_final = jnp.clip(
+        offset + self.max_relative_feature,
+        0,
+        2 * self.max_relative_feature,
+      )
+
     oh = jax.nn.one_hot(d_final, num_classes, dtype=dtype)
     return _linear(self.linear, oh)
 
@@ -282,6 +302,7 @@ class CalibyTokenFeatures(eqx.Module):
     top_k: int = 48,
     model_version: int = 0,
     *,
+    use_multichain_encoding: bool = False,
     key: jax.Array | None = None,
   ) -> None:
     """Initialize ``CalibyTokenFeatures``.
@@ -300,6 +321,8 @@ class CalibyTokenFeatures(eqx.Module):
       Number of nearest neighbors ``K``.
     model_version : int, default=0
       Feature layout version (``0`` for 8481 edge_in, ``1`` for 1057 edge_in).
+    use_multichain_encoding : bool, default=False
+      Whether ``CalibyPositionalEncodings`` routes cross-chain edges to ``na_bucket``.
     key : jax.Array
       PRNG key for weight initialization.
 
@@ -313,6 +336,7 @@ class CalibyTokenFeatures(eqx.Module):
     keys = jax.random.split(key, 3)
     self.embeddings = CalibyPositionalEncodings(
       num_embeddings=num_positional_embeddings,
+      use_multichain_encoding=use_multichain_encoding,
       key=keys[0],
     )
     if model_version == 0:
@@ -397,7 +421,11 @@ class CalibyTokenFeatures(eqx.Module):
     # virtual CB into atom slot 4: the version-0 grid uses the CA-filled atoms as they are, and the
     # version-1 path adds a virtual CB computed from the CA-filled N, CA, C only as the fifth
     # backbone atom of the 5x5 block. Slot 4 of the backbone-sidechain block stays the CA-filled atom.
-    cb_virtual = make_virtual_cb(xyz_ca_filled[:, 0, :], xyz_ca_filled[:, 1, :], xyz_ca_filled[:, 2, :])
+    cb_virtual = make_virtual_cb(
+      xyz_ca_filled[:, 0, :],
+      xyz_ca_filled[:, 1, :],
+      xyz_ca_filled[:, 2, :],
+    )
 
     e_positional = self.embeddings(
       residue_idx=residue_idx,
@@ -412,14 +440,29 @@ class CalibyTokenFeatures(eqx.Module):
     edge_lig = (lig_bool[:, None] | lig_bool[e_idx]).astype(dtype)[..., None]
 
     if self.model_version == 0:
-      # Vectorized 5D broadcast over all 23 x 23 atom pairs: (L, K, 23, 23, 3)
-      xyz_i = xyz_ca_filled[:, None, :, None, :]
-      xyz_j = xyz_ca_filled[e_idx][:, :, None, :, :]
-      diff_all = xyz_i - xyz_j
-      dist_all = jnp.sqrt(jnp.sum(diff_all * diff_all, axis=-1) + 1e-6)
-      rbf_all = compute_rbf_grid(dist_all, d_count=self.num_rbf)
-      rbf_flat = rbf_all.reshape(num_tokens, num_k, 23 * 23 * self.num_rbf)
-      raw_edges = jnp.concatenate([e_positional, rbf_flat, edge_lig], axis=-1)
+      # Chunk over K with jax.lax.map (never vmap) and project each neighbor slice
+      # directly through edge_embedding so neither (L, K, 23, 23, 16) nor (L, K, 8481)
+      # is materialized (~812 MB f32 at L=500 -> ~17 MB peak per K-slice).
+      def _embed_v0_neighbor(
+        inputs: tuple[Int[Array, " L"], Float[Array, "L P"], Float[Array, "L 1"]],
+      ) -> Float[Array, "L E"]:
+        nbr_idx, pos_k, lig_k = inputs
+        diff_k = xyz_ca_filled[:, :, None, :] - xyz_ca_filled[nbr_idx][:, None, :, :]
+        dist_k = jnp.sqrt(jnp.sum(diff_k * diff_k, axis=-1) + 1e-6)
+        rbf_k = compute_rbf_grid(dist_k, d_count=self.num_rbf)
+        rbf_flat_k = rbf_k.reshape(num_tokens, 23 * 23 * self.num_rbf)
+        raw_k = jnp.concatenate([pos_k, rbf_flat_k, lig_k], axis=-1)
+        return _linear(self.edge_embedding, raw_k)
+
+      proj_edges_k = jax.lax.map(
+        _embed_v0_neighbor,
+        (
+          jnp.swapaxes(e_idx, 0, 1),
+          jnp.swapaxes(e_positional, 0, 1),
+          jnp.swapaxes(edge_lig, 0, 1),
+        ),
+      )
+      proj_edges = jnp.swapaxes(proj_edges_k, 0, 1)
     else:
       # model_version == 1:
       # 1. 5x5 backbone-to-backbone RBFs (N, CA, C, O, CB) -> 25 * 16 = 400 channels
@@ -437,8 +480,9 @@ class CalibyTokenFeatures(eqx.Module):
       rbf_sc = compute_rbf_grid(sc_dist, d_count=self.num_rbf)
       rbf_sc_flat = rbf_sc.reshape(num_tokens, num_k, 4 * 10 * self.num_rbf)
       raw_edges = jnp.concatenate([e_positional, rbf_bb_flat, rbf_sc_flat, edge_lig], axis=-1)
+      proj_edges = _linear(self.edge_embedding, raw_edges)
 
-    edges = _layer_norm(self.norm_edges, _linear(self.edge_embedding, raw_edges))
+    edges = _layer_norm(self.norm_edges, proj_edges)
 
     if molecule_type_encoding is None:
       nodes = jnp.zeros((num_tokens, self.node_embedding.weight.shape[0]), dtype=dtype)
