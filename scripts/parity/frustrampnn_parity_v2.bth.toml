@@ -6,6 +6,14 @@
 # - Sampling parity is excluded from compared stages due to no RNG injection hook in runner.sample (listed in not_compared).
 # - Oracle dump regenerated with genuine feat/X coordinates for s0_prep comparison.
 
+# DISCLOSURE (261201 regrade): [parity] added so runs cite the anchored declaration, which the
+# grader now requires of evidence runs. Hypothesis, parameters and [outcomes] are unchanged.
+# Earlier runs of this sidecar exist and passed; the record stays retrospective.
+
+[parity]
+record = "aminx-frustrampnn-score-v1"
+declaration = "frustrampnn_1ubq.parity.bth.toml"
+
 [metadata]
 title = "FrustraMPNN parity vehicle v2: sealed oracle forward parity, decomposition bands, and mutant controls"
 created = "261105"
