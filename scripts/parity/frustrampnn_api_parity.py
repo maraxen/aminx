@@ -15,6 +15,7 @@ lie inside the band, and the control to fall outside it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -247,7 +248,11 @@ def _read_provenance() -> dict[str, Any]:
   }
 
 
-def _score(pdb_path: Path, model_local_path: Path | None) -> dict[str, Any]:
+def _score(
+  pdb_path: Path,
+  model_local_path: Path | None,
+  compared_session: Any | None = None,  # noqa: ANN401
+) -> dict[str, Any]:
   from aminx.host.runner import score as runner_score  # noqa: PLC0415
 
   kwargs: dict[str, Any] = {
@@ -257,6 +262,9 @@ def _score(pdb_path: Path, model_local_path: Path | None) -> dict[str, Any]:
   }
   if model_local_path is not None:
     kwargs["model_local_path"] = model_local_path
+  if compared_session is not None:
+    # The entry is the aminx package function itself, so the code key has package scope.
+    return compared_session.call(runner_score, **kwargs)
   return runner_score(**kwargs)
 
 
@@ -329,8 +337,12 @@ def _emit_api_cell_evidence(
   pinned_dumps_path: Path,
   pdb_path: Path,
   scores: np.ndarray,
+  compared_records: list[dict[str, Any]] | None,
 ) -> None:
   """Emit cell evidence for the api declaration through the v1 writer."""
+  if compared_records is None:
+    msg = "refusing to emit cell evidence: no compared-call records for the clean score"
+    raise RuntimeError(msg)
   vehicle = _vehicle()
   vehicle._emit_ring0_cell_evidence(  # noqa: SLF001
     parity_store=parity_store,
@@ -340,6 +352,7 @@ def _emit_api_cell_evidence(
     pinned_dumps_path=pinned_dumps_path,
     pdb_path=pdb_path,
     clean_outputs={"float32": {ORACLE_ARRAY: scores}},
+    clean_compared_calls={"float32": compared_records},
   )
 
 
@@ -355,14 +368,18 @@ def _compare(ours: np.ndarray, reference: np.ndarray) -> tuple[float, bool]:
   return max_abs_diff(ours, reference), within_owner_band(ours, reference)
 
 
-def run_checks(pdb_path: Path, reference: np.ndarray) -> dict[str, Any]:
+def run_checks(
+  pdb_path: Path,
+  reference: np.ndarray,
+  compared_session: Any | None = None,  # noqa: ANN401
+) -> dict[str, Any]:
   """Score the pinned checkpoint and the perturbed-archive control."""
   _force_float32()
   s8_ran = False
   score_error = ""
   clean_scores: np.ndarray | None = None
   try:
-    clean_scores = _frustration_scores(_score(pdb_path, None))
+    clean_scores = _frustration_scores(_score(pdb_path, None, compared_session=compared_session))
     s8_ran = True
   except Exception as exc:
     score_error = f"{type(exc).__name__}: {exc}"
@@ -456,7 +473,21 @@ def main() -> int:
   log.info("oracle_sha: pass sha256=%s path=%s", oracle_sha, npz_file)
   reference = _load_oracle_array(npz_file)
 
-  outcome = run_checks(args.pdb, reference)
+  # Compared calls wrap only the clean score, and only when evidence will be emitted.
+  compared_call_cls: Any = None
+  ours_frameworks: list[str] | None = None
+  if args.parity_record is not None:
+    vehicle = _vehicle()
+    compared_call_cls = vehicle._require_bathos_compared_call()  # noqa: SLF001
+    ours_frameworks = vehicle._ours_frameworks(args.parity_record)  # noqa: SLF001
+  session_cm: Any = (
+    compared_call_cls(side="ours", frameworks=ours_frameworks)
+    if compared_call_cls is not None
+    else contextlib.nullcontext(None)
+  )
+  with session_cm as session:
+    outcome = run_checks(args.pdb, reference, compared_session=session)
+  clean_compared_records = session.records if session is not None else None
   clean_scores = outcome.pop("_clean_scores")
   payload = {**outcome, "oracle_sha256": oracle_sha}
   passed = bool(payload["passed"])
@@ -490,6 +521,7 @@ def main() -> int:
       pinned_dumps_path=args.pinned_dumps,
       pdb_path=args.pdb,
       scores=clean_scores,
+      compared_records=clean_compared_records,
     )
 
   return 0 if passed else 1

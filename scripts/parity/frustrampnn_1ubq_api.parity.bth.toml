@@ -85,4 +85,4 @@ pool_critical = [
   "jax_version",
   "jaxlib_version",
 ]
-frameworks = { ours = ["jax", "equinox"], reference = ["torch"] }
+frameworks = { ours = ["jax"], reference = ["torch"] }
