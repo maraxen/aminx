@@ -97,6 +97,8 @@ FRUSTRAMPNN_HF_REVISION = "3070f2dd4ec9e495ec225f09930996b7fef2f714"
 #   uv run --no-sync --with "<BATHOS_PARITY_PIN>" python scripts/parity/frustrampnn_parity_v2.py ...
 BATHOS_PARITY_PIN = "bathos @ git+https://github.com/maraxen/bathos@2e23bf3153bbad49d06f0d906c09a8a85a2dbffc"
 ORACLE_STEM = "frustrampnn_1ubq_oracle"
+WEIGHT_SOURCE_UPSTREAM_CHECKPOINT = "upstream_checkpoint"
+WEIGHT_SOURCE_CONVERTED_ARCHIVE_ATTESTED = "converted_archive_attested"
 
 
 def sha256_file(path: Path) -> str:
@@ -711,6 +713,13 @@ def _emit_ring0_cell_evidence(
     )
 
 
+def _resolve_weight_source(effective_eqx_weights: Path | None) -> str:
+  """Return the actual weight provenance class loaded by this run."""
+  if effective_eqx_weights is not None:
+    return WEIGHT_SOURCE_CONVERTED_ARCHIVE_ATTESTED
+  return WEIGHT_SOURCE_UPSTREAM_CHECKPOINT
+
+
 def main() -> int:  # noqa: PLR0915
   """Execute FrustraMPNN parity vehicle v2."""
   args = parse_args()
@@ -877,9 +886,10 @@ def main() -> int:  # noqa: PLR0915
   }
 
   # 4. Construct Final Results Payload Matching [result_schema]
+  weight_source = _resolve_weight_source(effective_eqx_weights)
   result = {
     "clean": "pass" if clean_ok else "fail",
-    "weight_source": "upstream_checkpoint",
+    "weight_source": weight_source,
     "oracle_verified": 1,
     "f64_max_abs_diff": float(max_diff_f64),
     "f32_max_abs_diff": float(max_diff_f32),
