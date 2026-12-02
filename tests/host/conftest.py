@@ -30,8 +30,11 @@ def _scoped_host_f32(config: pytest.Config) -> Iterator[None]:
   try:
     yield
   finally:
-    if bool(getattr(jax.config, "jax_enable_x64", False)) != baseline:
-      jax.config.update("jax_enable_x64", val=baseline)
+    # Only restore a True baseline when the flag is still at our forced False;
+    # if a test in a False-baseline session leaked True, leave it so
+    # tests/conftest.py:pytest_runtest_logfinish records the leak and restores it.
+    if baseline and not bool(getattr(jax.config, "jax_enable_x64", False)):
+      jax.config.update("jax_enable_x64", val=True)
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:

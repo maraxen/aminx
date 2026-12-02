@@ -509,3 +509,31 @@ def test_one_compile_per_shape_class(tmp_path: Path, monkeypatch: pytest.MonkeyP
   # (row 3, same N bucket as row 0) does not.
   assert compiles(2) > 0, control_report["shape_classes"]
   assert compiles(3) == 0, control_report["shape_classes"]
+
+
+def test_scoped_host_f32_preserves_leak_in_f32_session_and_restores_f64_session(
+  request: pytest.FixtureRequest,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """``_scoped_host_f32`` must not hide a False->True leak from ``pytest_runtest_logfinish``."""
+  import jax  # noqa: PLC0415
+
+  from tests.host import conftest as host_conftest
+
+  orig_x64 = bool(getattr(jax.config, "jax_enable_x64", False))
+  try:
+    # Session baseline False: a True leak during the test stays True for pytest_runtest_logfinish.
+    monkeypatch.setattr(host_conftest, "_session_x64_baseline", lambda *_a, **_kw: False)
+    jax.config.update("jax_enable_x64", val=False)
+    with host_conftest._scoped_host_f32(request.config):
+      jax.config.update("jax_enable_x64", val=True)
+    assert bool(jax.config.jax_enable_x64) is True
+
+    # Session baseline True: forces False inside block, restores True on clean exit.
+    monkeypatch.setattr(host_conftest, "_session_x64_baseline", lambda *_a, **_kw: True)
+    jax.config.update("jax_enable_x64", val=True)
+    with host_conftest._scoped_host_f32(request.config):
+      assert bool(jax.config.jax_enable_x64) is False
+    assert bool(jax.config.jax_enable_x64) is True
+  finally:
+    jax.config.update("jax_enable_x64", val=orig_x64)
