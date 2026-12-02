@@ -1,0 +1,77 @@
+# Pre-registration v3 for Caliby Phase 1 (Potts DLMC+LCP) and Phase 2 (50-step Euler Packer) parity.
+# Governs scripts/parity/caliby_parity_v3.py. Supersedes the open "not_compared" sampler gaps from
+# scripts/parity/caliby_parity_v2.bth.toml (#3121 Potts DLMC+LCP sampler and TBD-CALIBY-3 Euler packer).
+#
+# Arms graded against sealed upstream PyTorch oracle dumps (upstream commit 41d31560c3c73d7980d94f40f3c852b90bfab5c0):
+#   1. Phase 1a Potts DLMC+LCP trajectory (caliby/float64 <= 1e-7, caliby/float32 <= 1e-4, 0 token mismatches):
+#      potts_sampler.sample_potts(..., noise=PottsSamplerNoise(u_init, u_prop, u_mh)) replaying tie-free
+#      (CDF_TIE_EPS = 1e-6) inverse-CDF uniform draws from scripts/parity/oracle_shims/caliby.py.
+#   2. Phase 1b Un-shimmed Potts DLMC+LCP distributional equivalence (N=64, 500 sweeps on 1ubq.pdb):
+#      Welch z-score <= 4.0 on Potts energy U, native sequence recovery, and Chroma LCP penalty.
+#   3. Phase 2 50-step deterministic Euler Packer trajectory (caliby_packer_010/float32 <= 1e-4):
+#      sidechain_diffusion.sample_sidechains_atom37(..., prior_z=...) vs full Atom37 (L, 37, 3) encoded_xyz_packed.
+#   4. Multi-chain featurizer shifted-index parity (#3124): use_multichain_encoding=False vs upstream TokenFeatures.
+#
+# Negative-control mutants (8 total; every mutant must trip a FINITE over-band diff with n_crashed == 0):
+#   Phase 1 Potts (4): dlmc_balancing_flipped, lcp_dropped, annealing_skipped, single_sweep_regression.
+#   Phase 2 Packer (4): s_min_0002, self_cond_dropped, terminal_sigma_zero, wrong_step_scale.
+#
+# Exact 2-command titanix invocation to seal the real PyTorch .npz dumps once GPU probes finish:
+#   1) for dt in float64 float32; do
+#        PYTHONPATH=<pylib-with-torchtyping> <venv>/bin/python scripts/parity/dump_caliby_oracle.py \
+#          --caliby-root /home/solab/repos/caliby --ckpt /home/solab/repos/caliby_weights/caliby/caliby.ckpt \
+#          --pdb tests/data/1ubq.pdb --dtype "$dt" --potts-traj-steps 30 --potts-dist-samples 64 \
+#          --potts-dist-sweeps 500 --out-dir outputs/parity/caliby_v3_oracles
+#      done
+#   2) PYTHONPATH=<pylib-with-torchtyping> <venv>/bin/python scripts/parity/dump_caliby_oracle.py \
+#        --caliby-root /home/solab/repos/caliby --ckpt /home/solab/repos/caliby_weights/caliby/caliby_packer_010.ckpt \
+#        --pdb tests/data/1ubq.pdb --dtype float32 --scn-steps 50 --out-dir outputs/parity/caliby_v3_oracles
+
+[experiment]
+hypothesis = "aminx Caliby Phase 1 Potts DLMC+LCP trajectory reproduces sealed upstream PyTorch trajectories within 1e-7 (float64) / 1e-4 (float32) with 0 token mismatches, un-shimmed N=64 distributional statistics agree within 4.0 sigma, Phase 2 50-step Euler Packer matches Atom37 (L, 37, 3) within 1e-4 (float32), multi-chain shifted-index featurization matches within dtype band, and all 8 negative-control mutants (4 Potts + 4 Packer) trip a finite over-band diff with zero crashes."
+stage_name = "validation"
+
+[reproduction]
+reproduces_paper = "doi:10.1101/2025.09.30.679633"
+
+[controls]
+positive_outcome = ["pass"]
+negative_outcome = ["fail"]
+
+[outcomes.pass]
+condition = "clean == 'pass' AND weight_source == 'upstream_checkpoint' AND n_potts_traj_arms == 2 AND n_potts_traj_arms_in_band == 2 AND potts_traj_max_token_mismatches == 0 AND n_potts_dist_arms >= 1 AND n_potts_dist_arms_in_band == n_potts_dist_arms AND n_packer_euler_arms == 1 AND n_packer_euler_arms_in_band == 1 AND n_multichain_arms >= 1 AND n_multichain_arms_in_band == n_multichain_arms AND n_potts_mutants == 4 AND n_potts_mutants_tripped == 4 AND n_packer_mutants == 4 AND n_packer_mutants_tripped == 4 AND n_listed == 8 AND n_failed == 8 AND n_crashed == 0"
+decision = "Close #3121 (Potts DLMC+LCP sampler), TBD-CALIBY-3 (50-step Euler Atom37 packer), and #3124 (multi-chain shifted-index featurization) as validated against sealed upstream Caliby dumps."
+reasoning = "Both Phase 1 trajectory precisions (f64/f32) have zero token mismatches and stay in band, un-shimmed N=64 distributional stats match within 4 sigma, Phase 2 50-step Euler Atom37 packing is within 1e-4, multi-chain featurization matches, and all 8 mutants tripped finite over-band diffs with zero crashes."
+is_residual = false
+
+[outcomes.fail]
+condition = "clean != 'pass' OR weight_source != 'upstream_checkpoint' OR n_potts_traj_arms != 2 OR n_potts_traj_arms_in_band != 2 OR potts_traj_max_token_mismatches != 0 OR n_potts_dist_arms < 1 OR n_potts_dist_arms_in_band != n_potts_dist_arms OR n_packer_euler_arms != 1 OR n_packer_euler_arms_in_band != 1 OR n_multichain_arms < 1 OR n_multichain_arms_in_band != n_multichain_arms OR n_potts_mutants != 4 OR n_potts_mutants_tripped != 4 OR n_packer_mutants != 4 OR n_packer_mutants_tripped != 4 OR n_listed != 8 OR n_failed != 8 OR n_crashed != 0"
+decision = "Block Phase 1/2 parity promotion; inspect clean_summary.out_of_band, dist_summary, and mutant_detail for the failing stage, surviving mutant, or crash."
+reasoning = "A clean Phase 1 or Phase 2 arm left its pre-registered band, had nonzero token mismatches, failed distributional equivalence, or at least one of the 8 negative-control mutants survived or crashed."
+is_residual = true
+
+[result_schema]
+clean = "str"
+weight_source = "str"
+n_potts_traj_arms = "int"
+n_potts_traj_arms_in_band = "int"
+potts_traj_max_token_mismatches = "int"
+n_potts_dist_arms = "int"
+n_potts_dist_arms_in_band = "int"
+n_packer_euler_arms = "int"
+n_packer_euler_arms_in_band = "int"
+n_multichain_arms = "int"
+n_multichain_arms_in_band = "int"
+n_potts_mutants = "int"
+n_potts_mutants_tripped = "int"
+n_packer_mutants = "int"
+n_packer_mutants_tripped = "int"
+n_listed = "int"
+n_failed = "int"
+n_crashed = "int"
+oracle_dump_sha256 = "dict"
+clean_summary = "dict"
+clean_stages = "dict"
+dist_summary = "dict"
+mutants = "dict"
+mutant_detail = "dict"
