@@ -520,6 +520,10 @@ def main():
     else:
         print(json.dumps(output, indent=2))
 
+    if any(cell["aminx_latency_ms"] is None for cell in cells):
+        logger.error("One or more aminx benchmark cells failed")
+        return 1
+
     return 0
 
 if __name__ == "__main__":
