@@ -27,6 +27,7 @@ from aminx.families.caliby.sidechain_diffusion import (
   edm_timesteps,
   global_to_local_scn,
   local_to_global_scn_atom37,
+  rigid_from_3_points,
   sample_sidechains_atom37,
 )
 
@@ -432,3 +433,19 @@ def test_prior_z_injection_determinism_and_sensitivity() -> None:
     prior_z=z_b,
   )
   assert float(jnp.max(jnp.abs(out_a_k0 - out_b))) > 1e-3
+
+
+def test_rigid_from_3_points_matches_atomworks_x1_c_x2_ca_x3_n() -> None:
+  """``rigid_from_3_points(C, CA, N)`` puts e1 along N-CA matching atomworks ``(x1=C, x2=CA, x3=N)``."""
+  ca = jnp.array([[0.0, 0.0, 0.0], [1.0, 2.0, -1.0]], dtype=jnp.float32)
+  n = jnp.array([[1.0, 0.0, 0.0], [1.0, 2.0, 1.0]], dtype=jnp.float32)
+  c = jnp.array([[0.0, 0.0, 1.0], [3.0, 2.0, -1.0]], dtype=jnp.float32)
+  rot, trans = rigid_from_3_points(c, ca, n)
+
+  # Residue 0 matches atomworks docstring example: x1=C=(0,0,1), x2=CA=(0,0,0), x3=N=(1,0,0)
+  expected_r0 = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+  np.testing.assert_allclose(np.asarray(rot[0]), expected_r0, atol=1e-6)
+  np.testing.assert_allclose(np.asarray(trans), np.asarray(ca), atol=1e-6)
+  # e1 (column 0) always points along normalize(N - CA)
+  expected_e1_r1 = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+  np.testing.assert_allclose(np.asarray(rot[1, :, 0]), expected_e1_r1, atol=1e-6)

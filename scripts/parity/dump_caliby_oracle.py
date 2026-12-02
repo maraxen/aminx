@@ -50,12 +50,14 @@ Usage (titanix)::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +114,22 @@ def _np(x: Any, want_float: str) -> Any:  # noqa: ANN401
   return arr
 
 
+@contextlib.contextmanager
+def _preserve_torch_dtype(torch_dtype: Any) -> Iterator[None]:  # noqa: ANN401
+  """Prevent hardcoded ``.float()`` casts in upstream Chroma ``complexity_lcp`` under float64."""
+  import torch  # noqa: PLC0415
+
+  if torch_dtype != torch.float64:
+    yield
+    return
+  orig_float = torch.Tensor.float
+  torch.Tensor.float = lambda self: self.to(torch_dtype)  # type: ignore[method-assign]
+  try:
+    yield
+  finally:
+    torch.Tensor.float = orig_float  # type: ignore[method-assign]
+
+
 def _build_potts_sampling_setup(
   batch_after: dict[str, Any],
   pd_aux: dict[str, Any],
@@ -141,8 +159,9 @@ def _build_potts_sampling_setup(
   c_complexity = c_complexity * pd_aux["mask_i"]
 
   def penalty_func(s_oh: Any) -> Any:  # noqa: ANN401
-    # Exact 0/1 upcast so float64 dumps evaluate complexity_lcp in float64 without precision loss.
-    return complexity_mod.complexity_lcp(s_oh.to(torch_dtype), c_complexity)
+    # Exact 0/1 upcast + preserve float64 through Chroma complexity.py's hardcoded .float() casts.
+    with _preserve_torch_dtype(torch_dtype):
+      return complexity_mod.complexity_lcp(s_oh.to(torch_dtype), c_complexity)
 
   return mask_sample_3d, s_init, c_complexity, penalty_func
 
@@ -232,7 +251,8 @@ def _dump_potts_trajectory(
   u_mh_rec = u_mh_rng.uniform(1e-5, 1.0 - 1e-5, size=(num_sweeps,)).astype(np.float64)
 
   s_final_oh = torch.nn.functional.one_hot(s_final, pd_aux["h"].shape[-1]).to(torch_dtype)
-  lcp_final = complexity_mod.complexity_lcp(s_final_oh, c_complexity)
+  with _preserve_torch_dtype(torch_dtype):
+    lcp_final = complexity_mod.complexity_lcp(s_final_oh, c_complexity)
 
   out[f"{prefix}/num_sweeps"] = np.asarray(num_sweeps, dtype=np.int64)
   out[f"{prefix}/temperature"] = np.asarray(temperature, dtype=want)
@@ -837,7 +857,7 @@ def main() -> None:  # noqa: C901, PLR0915
     "gap_token_idx": gap_idx,
     "n_tokens": n_tok,
     "injection_sites": INJECTION_SITES,
-    "dtype_intervention": "Linear forward_pre_hooks upcast exact 0/1 float32 one-hot inputs (atom_mpnn.py:105-107, :331); any other float32 input aborts the run",
+    "dtype_intervention": "Linear forward_pre_hooks upcast exact 0/1 float32 one-hot inputs (atom_mpnn.py:105-107, :331); float64 complexity_lcp calls keep torch.Tensor.float at float64 against Chroma's hardcoded .float() casts (complexity.py:45,60,68,180); any other float32 input aborts the run",
     "upcast_log": upcast_log,
     "upstream_commit": _git(args.caliby_root, "rev-parse", "HEAD"),
     "upstream_porcelain": _git(args.caliby_root, "status", "--porcelain"),

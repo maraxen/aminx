@@ -124,13 +124,13 @@ def rigid_from_3_points(
   c_xyz: Float[Array, "L 3"],
   ca_xyz: Float[Array, "L 3"],
   n_xyz: Float[Array, "L 3"],
-  eps: float = 1e-8,
+  eps: float | None = None,
 ) -> tuple[Float[Array, "L 3 3"], Float[Array, "L 3"]]:
   """Construct Gram-Schmidt local rigid frames ``(R, t)`` from ``(C, CA, N)``.
 
-  Matches ``atomworks.ml.transforms.af2_util.rigid_from_3_points(x1=C, x2=CA, x3=N)``
-  used by upstream ``SidechainMLP._transform_to_local_frame``: ``e1`` along ``C - CA``,
-  ``e2`` orthogonalized from ``N - CA``, ``e3 = e1 x e2``, and translation ``t = CA``.
+  Matches ``atomworks.ml.utils.geometry.rigid_from_3_points(x1=C, x2=CA, x3=N)``
+  used by upstream ``backbone_coords_to_frames``: ``e1`` along ``N - CA``,
+  ``e2`` orthogonalized from ``C - CA``, ``e3 = e1 x e2``, and translation ``t = CA``.
 
   Parameters
   ----------
@@ -140,19 +140,20 @@ def rigid_from_3_points(
     Backbone alpha carbon CA coordinates ``(L, 3)``.
   n_xyz : Float[Array, "L 3"]
     Backbone amide nitrogen N coordinates ``(L, 3)``.
-  eps : float, default=1e-8
-    Small numerical constant inside ``sqrt``.
+  eps : float | None, optional
+    Small numerical constant inside ``sqrt``. Defaults to ``jnp.finfo(c_xyz.dtype).eps``.
 
   Returns
   -------
   tuple[Float[Array, "L 3 3"], Float[Array, "L 3"]]
     Tuple ``(rot, ca_xyz)`` where ``rot`` has columns ``[e1, e2, e3]`` of shape ``(L, 3, 3)``.
   """
-  v1 = c_xyz - ca_xyz
-  v2 = n_xyz - ca_xyz
-  e1 = v1 / jnp.sqrt(jnp.sum(v1 * v1, axis=-1, keepdims=True) + eps)
+  eff_eps = float(jnp.finfo(c_xyz.dtype).eps) if eps is None else eps
+  v1 = n_xyz - ca_xyz
+  v2 = c_xyz - ca_xyz
+  e1 = v1 / jnp.sqrt(jnp.sum(v1 * v1, axis=-1, keepdims=True) + eff_eps)
   u2 = v2 - jnp.sum(e1 * v2, axis=-1, keepdims=True) * e1
-  e2 = u2 / jnp.sqrt(jnp.sum(u2 * u2, axis=-1, keepdims=True) + eps)
+  e2 = u2 / jnp.sqrt(jnp.sum(u2 * u2, axis=-1, keepdims=True) + eff_eps)
   e3 = jnp.cross(e1, e2)
   rot = jnp.stack([e1, e2, e3], axis=-1)
   return rot, ca_xyz
