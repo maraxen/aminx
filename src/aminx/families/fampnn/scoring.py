@@ -449,7 +449,7 @@ def score_multi(
   s_t_max: float = 50.0,
   key: jax.Array | None = None,
   batch_size: int | None = None,
-  keep_packed_mut_sidechains: bool = True,
+  keep_packed_mut_sidechains: bool = False,
 ) -> Float[Array, " M"]:
   """Score single or multi-site mutations (upstream ``score_multi.py`` / ``scoring_utils.score_seq``).
 
@@ -486,8 +486,9 @@ def score_multi(
     PRNG key for sidechain diffusion draws (default ``PRNGKey(0)``).
   batch_size : int | None, optional
     Optional chunk size passed to ``jax.lax.map``.
-  keep_packed_mut_sidechains : bool, default=True
-    Keep packed sidechains at the other mutated sites visible when scoring each mutated site.
+  keep_packed_mut_sidechains : bool, default=False
+    Keep packed sidechains at the other mutated sites visible when scoring each mutated site
+    (upstream ``scoring_utils.apply_multi_muts`` keeps them masked as missing when ``False``).
 
   Returns
   -------

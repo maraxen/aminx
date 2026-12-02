@@ -305,6 +305,32 @@ def test_score_multi_single_matches_all_muts_and_multi_packs_sidechains() -> Non
     num_scn_steps=SCN_STEPS,
     key=jax.random.PRNGKey(99),
   )
+  multi_packed_other = score_multi(
+    model,
+    fx.x,
+    fx.aatype_f,
+    fx.valid,
+    fx.missing,
+    fx.ridx,
+    fx.cidx,
+    multi_muts,
+    num_scn_steps=SCN_STEPS,
+    key=key,
+    keep_packed_mut_sidechains=True,
+  )
+  multi_packed_other_2 = score_multi(
+    model,
+    fx.x,
+    fx.aatype_f,
+    fx.valid,
+    fx.missing,
+    fx.ridx,
+    fx.cidx,
+    multi_muts,
+    num_scn_steps=SCN_STEPS,
+    key=jax.random.PRNGKey(99),
+    keep_packed_mut_sidechains=True,
+  )
   multi_seq_only = score_multi(
     model,
     fx.x,
@@ -324,61 +350,36 @@ def test_score_multi_single_matches_all_muts_and_multi_packs_sidechains() -> Non
     float(all_f[3, FAMPNN_ALPHABET.index("W")]),
     abs=1e-6,
   )
-  # Double mutant A0G:R1K depends on sidechain packing draw & differs from seq_only
-  assert float(multi_scores[1]) != pytest.approx(float(multi_scores_2[1]), abs=1e-6)
+  # Default matches upstream scoring_utils.apply_multi_muts: mutated sidechains stay missing,
+  # so multi-mutant scores are invariant to the packing PRNG key and differ from seq_only.
+  assert float(multi_scores[1]) == pytest.approx(float(multi_scores_2[1]), abs=1e-6)
   assert float(multi_scores[1]) != pytest.approx(float(multi_seq_only[1]), abs=1e-6)
+  # Explicit keep_packed_mut_sidechains=True exposes the other site's packed sidechain draw.
+  assert float(multi_packed_other[1]) != pytest.approx(float(multi_packed_other_2[1]), abs=1e-6)
+  assert float(multi_packed_other[1]) != pytest.approx(float(multi_scores[1]), abs=1e-6)
 
-  # Manual step-by-step reference for variant 1 ("A0G:R1K")
-  k_pri, _ = jax.random.split(key, 2)
-  prior_z = jax.random.normal(k_pri, (3, NUM_L, 33, 3), dtype=jnp.float32)
-  ts_scn = timestep_schedule("linear", SCN_STEPS, 0.0, 1.0)
+  # Manual step-by-step reference for variant 1 ("A0G:R1K") under upstream masking (missing=miss_pack)
   g_idx = FAMPNN_ALPHABET.index("G")
   k_idx = FAMPNN_ALPHABET.index("K")
   aa_mut = fx.aatype_f.at[0].set(g_idx).at[1].set(k_idx)
   x_pack = fx.x.at[0, NON_BB_IDXS_ARR, :].set(0.0).at[1, NON_BB_IDXS_ARR, :].set(0.0)
   miss_pack = fx.missing.at[0, NON_BB_IDXS_ARR].set(1.0).at[1, NON_BB_IDXS_ARR].set(1.0)
-  scn_pack = fx.valid.at[0].set(0.0).at[1].set(0.0)
-  call = denoiser_call(
-    model,
-    x_pack,
-    aa_mut,
-    scn_pack,
-    valid=fx.valid,
-    missing=miss_pack,
-    residue_idx=fx.ridx,
-    chain_idx=fx.cidx,
-    aatype_override=aa_mut,
-    aatype_override_mask=fx.valid,
-    temperature=0.0,
-    categorical_u=None,
-    prior_z=prior_z[1],
-    churn_z=None,
-    timesteps_scn=ts_scn,
-    step_scale=1.5,
-    s_churn=0.0,
-    s_noise=1.0,
-    s_t_min=0.01,
-    s_t_max=50.0,
-    conf_min_bin=model.conf_min_bin,
-    conf_max_bin=model.conf_max_bin,
-  )
-  x_mut = x_pack.at[0].set(call.x1_pred[0]).at[1].set(call.x1_pred[1])
   lp0 = score_seq_log_probs(
     model,
-    x_mut.at[0, NON_BB_IDXS_ARR, :].set(0.0),
+    x_pack,
     aa_mut.at[0].set(X_TOKEN),
     fx.valid,
-    fx.missing.at[0, NON_BB_IDXS_ARR].set(1.0),
+    miss_pack,
     fx.valid.at[0].set(0.0),
     fx.ridx,
     fx.cidx,
   )
   lp1 = score_seq_log_probs(
     model,
-    x_mut.at[1, NON_BB_IDXS_ARR, :].set(0.0),
+    x_pack,
     aa_mut.at[1].set(X_TOKEN),
     fx.valid,
-    fx.missing.at[1, NON_BB_IDXS_ARR].set(1.0),
+    miss_pack,
     fx.valid.at[1].set(0.0),
     fx.ridx,
     fx.cidx,
@@ -443,6 +444,11 @@ def test_driver_mutation_scoring_stages_and_methods(tmp_path: Path) -> None:
   )
   assert csv_stage["scores"].shape == (1, 3)
   np.testing.assert_allclose(np.asarray(csv_stage["scores"][0]), np.asarray(csv_direct), atol=1e-6)
+
+  # Bare str mutation spec is scored as a single mutation, not treated as a CSV path.
+  single_spec_out = drv.score_multi(model, fx.prep, "wt", options=opt)
+  assert single_spec_out.shape == (1,)
+  assert float(single_spec_out[0]) == 0.0
 
   with pytest.raises(ValueError, match="does not apply sequences_to_score"):
     drv.stages(SimpleNamespace(fampnn=opt, sequences_to_score=("ACDEFG",)), "score:all_muts", model)

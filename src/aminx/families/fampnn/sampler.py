@@ -765,8 +765,8 @@ def sidechain_pack_upstream(
   sov = jnp.zeros((num_l,), dtype) if scn_override_mask is None else scn_override_mask.astype(dtype)
 
   x0 = x.at[:, NON_BB_IDXS_ARR].multiply(sov[:, None, None])
-  aatype_noised = jnp.where(aov > 0, aatype, X_TOKEN) * (validf > 0).astype(jnp.int32)
-  aatype_noised = aatype_noised.astype(jnp.int32)
+  aatype_prior = jnp.full((num_l,), X_TOKEN, dtype=jnp.int32) * (validf > 0).astype(jnp.int32)
+  aatype_noised = jnp.where(aov == 1, aatype.astype(jnp.int32), aatype_prior)
 
   call = denoiser_call(
     model,
@@ -852,8 +852,8 @@ def mar_sample_upstream(
   sov = jnp.zeros((num_l,), dtype) if scn_override_mask is None else scn_override_mask.astype(dtype)
 
   x0 = x.at[:, NON_BB_IDXS_ARR].multiply(sov[:, None, None])
-  aatype_noised = jnp.where(aov > 0, aatype, X_TOKEN) * (validf > 0).astype(jnp.int32)
-  aatype_noised = aatype_noised.astype(jnp.int32)
+  aatype_prior = jnp.full((num_l,), X_TOKEN, dtype=jnp.int32) * (validf > 0).astype(jnp.int32)
+  aatype_noised = jnp.where(aov == 1, aatype.astype(jnp.int32), aatype_prior)
   perm = decoding_order(noise.decoding_u, validf)
   length = jnp.sum(validf)
   k_all = unmask_targets(timesteps.astype(dtype), length, jnp.sum(aov).astype(jnp.int32))
@@ -922,8 +922,8 @@ def mar_sample_upstream(
 
   if repack_last:
     # sidechain_pack(xt, aatype_t, ..., scn_override_mask, aatype_override_mask=seq_mlm): one denoiser call
-    pack_aa = jnp.where(seq_mlm > 0, aatype_t, X_TOKEN) * (validf > 0).astype(jnp.int32)
-    pack_aa = pack_aa.astype(jnp.int32)
+    pack_prior = jnp.full((num_l,), X_TOKEN, dtype=jnp.int32) * (validf > 0).astype(jnp.int32)
+    pack_aa = jnp.where(seq_mlm == 1, aatype_t.astype(jnp.int32), pack_prior)
     pack_noise = PackNoise(
       prior_z=noise.prior_z[num_steps],
       churn_z=None if noise.churn_z is None else noise.churn_z[num_steps],

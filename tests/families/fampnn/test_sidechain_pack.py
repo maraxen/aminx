@@ -286,3 +286,53 @@ def test_driver_sidechain_pack_stages_num_samples_and_methods() -> None:
   bad_opt = FAMPNNOptions(num_scn_steps=SCN_STEPS, fixed_pos_seq="A1", fixed_pos_scn="A2")
   with pytest.raises(ValueError, match="fixed_pos_scn must lie inside fixed_pos_seq"):
     drv.sidechain_pack(model, fx.prep, options=bad_opt)
+
+
+def test_sidechain_pack_preserves_overridden_aatype_on_invalid_positions() -> None:
+  """Upstream ``sd_model.py:108-109`` masks ``valid`` BEFORE ``where(aov == 1, aatype, ...)``."""
+  fx = _make_fixture()
+  model = _make_model()
+  ts_scn = timestep_schedule("linear", SCN_STEPS, 0.0, 1.0)
+  key = jax.random.PRNGKey(11)
+  noise = draw_pack_noise(key, NUM_L, SCN_STEPS, s_churn=0.0)
+  # Position 0 is invalid (valid[0] == 0) but overridden (aov[0] == 1) with non-zero aatype.
+  valid_masked = fx.valid.at[0].set(0.0)
+  aov = jnp.ones((NUM_L,), dtype=jnp.float32)
+  non_ala_aa = int(fx.aatype_f[1]) if int(fx.aatype_f[1]) != 0 else 5
+  aa_in = fx.aatype_f.at[0].set(non_ala_aa)
+  res = sidechain_pack_upstream(
+    model,
+    fx.x,
+    aa_in,
+    valid_masked,
+    fx.missing,
+    fx.ridx,
+    fx.cidx,
+    noise,
+    aatype_override_mask=aov,
+    scn_override_mask=None,
+    timesteps_scn=ts_scn,
+    step_scale=1.5,
+    s_churn=0.0,
+  )
+  assert int(res.aatype_final[0]) == non_ala_aa
+
+  # Unoverridden invalid position (aov[2] == 0, valid[2] == 0) still zeroes to 0.
+  aov_partial = aov.at[2].set(0.0)
+  valid_partial = fx.valid.at[2].set(0.0)
+  res_partial = sidechain_pack_upstream(
+    model,
+    fx.x,
+    aa_in,
+    valid_partial,
+    fx.missing,
+    fx.ridx,
+    fx.cidx,
+    noise,
+    aatype_override_mask=aov_partial,
+    scn_override_mask=None,
+    timesteps_scn=ts_scn,
+    step_scale=1.5,
+    s_churn=0.0,
+  )
+  assert int(res_partial.aatype_final[2]) == 0

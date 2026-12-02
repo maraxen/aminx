@@ -1011,11 +1011,12 @@ class FAMPNNDriver:
     """Score single or multi-site mutations for a single structure."""
     opt = options or FAMPNNOptions()
     item = _prepare_structure(structure)
-    mut_list = (
-      read_mutations_csv(mutations)
-      if isinstance(mutations, (str, Path))
-      else [str(m) for m in mutations]
-    )
+    if isinstance(mutations, Path):
+      mut_list = read_mutations_csv(mutations)
+    elif isinstance(mutations, str):
+      mut_list = [mutations]
+    else:
+      mut_list = [str(m) for m in mutations]
     missing = (
       item.missing_atom_mask
       if item.missing_atom_mask is not None
