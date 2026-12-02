@@ -1,0 +1,100 @@
+[metadata]
+title = "GPU numerics Probe 0 and bisection on jax 0.11.2 for #2391 (N=512 sampler) and #3091 (L=512 scorer)"
+created = "261201"
+schema_version = "0.3"
+
+[experiment]
+hypothesis = """On jax 0.10.2 (TITAN RTX, CUDA 12.9), an XLA GPU miscompile silently corrupted a \
+128->512->128 MLP under size-1 jax.vmap whenever the batched dimension matched hidden=512: \
+(1, L=512, 128) in aminx scoring/encoding (#3091) and transposed (N=512, 1, 128) in incremental \
+autoregressive sampling (#2391). This experiment tests on jax 0.11.2 (with JAX_PLATFORMS=cuda,cpu, \
+verified CUDA GPU device, and float64 NumPy / CPU f64 truth on every cell) whether Probe 0 is \
+completely green across: (a) standalone (1, L, 128) nested-vmap MLP DIAGNOSE sweep and transposed \
+(N, 1, 128) sweep for N in {4, 64, 256, 384, 511, 512, 513, 1024}; (b) test_g_invariance_score_noise0 \
+across all 4 fixtures (1ubq, 5awl, 1bc8-multichain, 1bc8-gapped) at max_length=512; \
+(c) test_score_padding_invariance extended to {76, 96, 128, 192, 512} with length_bucketing=False; \
+(d) ligandmpnn_v_32_020_25 scoring at max_length=512; (e) stripped jax.jit(jax.vmap(decode)) at \
+N in {256, 384, 511, 512, 513}, L=96; and (f) real runner.sample at N=512, L=96 forcing Vmap(512) \
+via AMINX_MEMORY_BUDGET_BYTES vs default planner. Mandatory instrument controls verify a planted \
+1e-3 perturbation is detected, jax.debug.callback leaf capture is bitwise non-perturbing, the probe \
+kernels match runner.score and runner.sample, and every cell has a float64 reference. If any cell \
+reproduces on jax 0.11.2, Probes 1-2 automatically execute to isolate first-diverging tensors, \
+4-way L=128 vs 512 ablation, incremental='force' vs 'off' ablation, and 511 vs 512 vs 513 HLO diffs."""
+stage_name = "validation"
+novel = true
+
+[controls]
+positive_outcome = ["probe0_green"]
+negative_outcome = ["instrument_blind", "probe0_repro", "fail"]
+
+[outcomes.instrument_blind]
+condition = "gpu_platform_cuda = false OR planted_detected = false OR capture_nonperturbing = false OR kernel_matches_runner = false OR f64_truth_checked_all = false"
+decision = "Do not interpret: an instrument control failed or CUDA GPU was not active."
+reasoning = "Without verified CUDA execution, a detected 1e-3 planted perturbation, non-perturbing capture, runner-matched probe kernels, and f64 truth on every cell, Probe 0 metrics cannot be trusted."
+is_residual = false
+
+[outcomes.probe0_green]
+condition = "gpu_platform_cuda = true AND planted_detected = true AND capture_nonperturbing = true AND kernel_matches_runner = true AND f64_truth_checked_all = true AND mlp_nested_max_err_f64 <= 1e-4 AND mlp_transposed_max_err_f64 <= 1e-4 AND g_invariance_max_rel_err <= 1e-6 AND g_invariance_max_err_f64 <= 1e-4 AND pad512_spread_nats <= 1e-5 AND pad512_max_err_f64 <= 1e-4 AND ligand512_bucket_diff <= 1e-5 AND ligand512_max_err_f64 <= 1e-4 AND stripped_decode_wave0_max_err_f64 <= 1e-3 AND stripped_decode_matched_max_err_f64 <= 1e-3 AND stripped_decode_seq_match_frac >= 0.99 AND runner_sample_vmap512_wave0_max_err_f64 <= 1e-3 AND runner_sample_vmap512_matched_max_err_f64 <= 1e-3 AND runner_sample_vmap512_seq_match_frac >= 0.99 AND runner_sample_default_wave0_max_err_f64 <= 1e-3 AND runner_sample_default_matched_max_err_f64 <= 1e-3 AND runner_sample_default_seq_match_frac >= 0.99"
+decision = "Probe 0 is green on this GPU and jax 0.11.2: skip SAMPLING_NUMERICS_EPOCH bump and add GPU 512 checks to the heavy-parity lane."
+reasoning = "Every standalone MLP, scoring invariance, LigandMPNN-512, stripped vmap(decode), and runner.sample Vmap(512) cell agrees with float64 truth within tolerance."
+is_residual = false
+
+[outcomes.probe0_repro]
+condition = "gpu_platform_cuda = true AND planted_detected = true AND capture_nonperturbing = true AND kernel_matches_runner = true AND f64_truth_checked_all = true AND (mlp_nested_max_err_f64 > 1e-4 OR mlp_transposed_max_err_f64 > 1e-4 OR g_invariance_max_rel_err > 1e-6 OR g_invariance_max_err_f64 > 1e-4 OR pad512_spread_nats > 1e-5 OR pad512_max_err_f64 > 1e-4 OR ligand512_bucket_diff > 1e-5 OR ligand512_max_err_f64 > 1e-4 OR stripped_decode_wave0_max_err_f64 > 1e-3 OR stripped_decode_matched_max_err_f64 > 1e-3 OR stripped_decode_seq_match_frac < 0.99 OR runner_sample_vmap512_wave0_max_err_f64 > 1e-3 OR runner_sample_vmap512_matched_max_err_f64 > 1e-3 OR runner_sample_vmap512_seq_match_frac < 0.99 OR runner_sample_default_wave0_max_err_f64 > 1e-3 OR runner_sample_default_matched_max_err_f64 > 1e-3 OR runner_sample_default_seq_match_frac < 0.99)"
+decision = "Bug still reproduces on jax 0.11.2: inspect Probes 1-2 (first-diverging tensor, 4-way ablation, incremental ablation, HLO diffs) and launch Wave 2 mitigations (M1 + M2a or M2b) plus upstream JAX/XLA repro."
+reasoning = "At least one Probe 0 cell exceeded the float64/invariance threshold with all instrument controls passing."
+is_residual = false
+
+[outcomes.fail]
+condition = "true"
+decision = "Unclassified; inspect the record and full output JSON."
+reasoning = "Residual."
+is_residual = true
+
+[breakdown]
+waive = "The verdict is a worst-case gate across all Probe 0 cell families because any single reproducing shape at 512 triggers Wave 2 mitigation. Per-length, per-N, per-fixture, per-ablation breakdowns, and HLO diff summaries are emitted alongside the flat verdict in the output JSON."
+
+[result_schema]
+gpu_platform_cuda = "bool"
+planted_detected = "bool"
+planted_dev_min = "float"
+capture_nonperturbing = "bool"
+kernel_matches_runner = "bool"
+f64_truth_checked_all = "bool"
+mlp_nested_max_err_f64 = "float"
+mlp_nested_worst_length = "int"
+mlp_transposed_max_err_f64 = "float"
+mlp_transposed_worst_n = "int"
+g_invariance_max_rel_err = "float"
+g_invariance_max_err_f64 = "float"
+pad512_spread_nats = "float"
+pad512_max_err_f64 = "float"
+ligand512_bucket_diff = "float"
+ligand512_max_err_f64 = "float"
+stripped_decode_wave0_max_err_f64 = "float"
+stripped_decode_matched_max_err_f64 = "float"
+stripped_decode_seq_match_frac = "float"
+stripped_decode_worst_n = "int"
+runner_sample_vmap512_wave0_max_err_f64 = "float"
+runner_sample_vmap512_matched_max_err_f64 = "float"
+runner_sample_vmap512_seq_match_frac = "float"
+runner_sample_default_wave0_max_err_f64 = "float"
+runner_sample_default_matched_max_err_f64 = "float"
+runner_sample_default_seq_match_frac = "float"
+vmap512_planner_strategy = "str"
+default_planner_strategy = "str"
+bisect_ran = "bool"
+first_divergent_tensor_3091 = "str"
+first_divergent_tensor_2391 = "str"
+probe1_m1_proven = "bool"
+probe2_m2a_proven = "bool"
+probe2_m2b_needed = "bool"
+backend = "str"
+device_kind = "str"
+jax_version = "str"
+jaxlib_version = "str"
+xtrax_version = "str"
+git_hash = "str"
+
+[provenance]
+track_packages = ["aminx", "jax", "jaxlib", "xtrax"]
