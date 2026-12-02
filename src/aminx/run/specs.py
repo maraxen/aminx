@@ -645,6 +645,8 @@ _ALL_OUTPUT_KINDS = frozenset(
     "proofread_unconditional",
     "proofread_conditional",
     "frustration",
+    "all_muts",
+    "multi",
   },
 )
 _OUTPUT_KINDS_BY_FAMILY: dict[str, frozenset[str]] = {
@@ -657,7 +659,7 @@ _OUTPUT_KINDS_BY_FAMILY: dict[str, frozenset[str]] = {
     {"nll", "logits", "proofread_unconditional", "proofread_conditional"},
   ),
   "caliby": frozenset({"nll", "logits", "energy"}),
-  "fampnn": frozenset({"nll", "logits"}),
+  "fampnn": frozenset({"nll", "logits", "all_muts", "multi"}),
   "thermompnn": frozenset({"ddg"}),
   "frustrampnn": frozenset({"frustration"}),
 }
@@ -862,6 +864,8 @@ class ScoringSpecification(RunSpecification):
     "proofread_unconditional",
     "proofread_conditional",
     "frustration",
+    "all_muts",
+    "multi",
   ] = "nll"
   temperature: float = 1.0
   return_logits: bool = False
@@ -1181,10 +1185,62 @@ class InspectionSpecification(RunSpecification):
     self._sync_run_spec()
 
 
+@register_spec
+@dataclass
+class SidechainPackSpecification(RunSpecification):
+  """Configuration for sidechain packing onto input structures."""
+
+  num_samples: int = 1
+  num_samples_per_pdb: int | None = None
+  output_path: str | Path | None = None
+  output_zarr_path: str | Path | None = None
+  output_h5_path: str | Path | None = None
+
+  def __post_init__(self) -> None:
+    """Validate sample counts, synchronize output paths, and build ``RunSpec``."""
+    object.__setattr__(self, "_run_spec_synced", False)
+    super().__post_init__()
+    if self.num_samples_per_pdb is not None:
+      if isinstance(self.num_samples_per_pdb, bool) or not isinstance(
+        self.num_samples_per_pdb,
+        numbers.Integral,
+      ):
+        msg = (
+          "num_samples_per_pdb must be an int or None, "
+          f"got {type(self.num_samples_per_pdb).__name__}"
+        )
+        raise TypeError(msg)
+      n_pdb = int(self.num_samples_per_pdb)
+      if n_pdb < 1:
+        msg = f"num_samples_per_pdb must be >= 1, got {n_pdb}"
+        raise ValueError(msg)
+      if isinstance(self.num_samples, bool) or not isinstance(self.num_samples, numbers.Integral):
+        msg = f"num_samples must be an int, got {type(self.num_samples).__name__}"
+        raise TypeError(msg)
+      if int(self.num_samples) != 1 and int(self.num_samples) != n_pdb:
+        msg = (
+          f"Conflicting num_samples={self.num_samples} and "
+          f"num_samples_per_pdb={n_pdb}; set one or make them equal."
+        )
+        raise ValueError(msg)
+      object.__setattr__(self, "num_samples_per_pdb", n_pdb)
+      object.__setattr__(self, "num_samples", n_pdb)
+    if isinstance(self.num_samples, bool) or not isinstance(self.num_samples, numbers.Integral):
+      msg = f"num_samples must be an int, got {type(self.num_samples).__name__}"
+      raise TypeError(msg)
+    if int(self.num_samples) < 1:
+      msg = f"num_samples must be >= 1, got {self.num_samples}"
+      raise ValueError(msg)
+    object.__setattr__(self, "num_samples", int(self.num_samples))
+    _resolve_output_paths(self)
+    self._sync_run_spec()
+
+
 Specs = (
   RunSpecification
   | ScoringSpecification
   | SamplingSpecification
+  | SidechainPackSpecification
   | JacobianSpecification
   | InspectionSpecification
 )

@@ -121,7 +121,7 @@ def test_empty_constraint_fields_are_accepted(resolved: dict[str, Any]) -> None:
   assert resolved["loaded_id"] == "fampnn_0_3"
 
 
-@pytest.mark.parametrize("purpose", ["score:nll", "score:logits"])
+@pytest.mark.parametrize("purpose", ["score:nll", "score:logits", "score:all_muts", "score:multi"])
 def test_score_purposes_refuse_sequences_to_score(purpose: str) -> None:
   """Scoring returns the wild-type sequence only, so candidates would be silently dropped.
 
@@ -137,6 +137,48 @@ def test_score_purposes_refuse_sequences_to_score(purpose: str) -> None:
   """
   with pytest.raises(ValueError, match="does not apply sequences_to_score"):
     FAMPNNDriver().stages(_spec(sequences_to_score=("ACDE",)), purpose, model=None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("purpose", ["sidechain_pack", "score:nll", "score:logits", "score:all_muts"])
+def test_non_sample_purposes_refuse_restrict_pos_aatype(purpose: str) -> None:
+  """``restrict_pos_aatype`` only applies to ``sample``; other purposes must refuse it."""
+  spec = _spec(fampnn=FAMPNNOptions(restrict_pos_aatype={0: "A"}))
+  with pytest.raises(ValueError, match="does not apply restrict_pos_aatype"):
+    FAMPNNDriver().stages(spec, purpose, model=None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("purpose", ["sample", "sidechain_pack", "score:nll", "score:logits", "score:all_muts"])
+def test_non_multi_purposes_refuse_mutations_options(purpose: str) -> None:
+  """``mutations`` and ``mutations_path`` only apply to ``score:multi``."""
+  spec_mut = _spec(fampnn=FAMPNNOptions(mutations=("wt",)))
+  with pytest.raises(ValueError, match="does not apply mutations"):
+    FAMPNNDriver().stages(spec_mut, purpose, model=None)  # type: ignore[arg-type]
+
+  spec_path = _spec(fampnn=FAMPNNOptions(mutations_path="muts.csv"))
+  with pytest.raises(ValueError, match="does not apply mutations"):
+    FAMPNNDriver().stages(spec_path, purpose, model=None)  # type: ignore[arg-type]
+
+
+def test_conflicting_spec_and_options_mutations_and_restrict_raise() -> None:
+  """Setting conflicting values on ``spec`` and ``spec.fampnn`` raises ``ValueError``."""
+  drv = FAMPNNDriver()
+  with pytest.raises(ValueError, match="conflicting FAMPNN mutations"):
+    drv.stages(
+      _spec(mutations=("wt",), fampnn=FAMPNNOptions(mutations=("A0G",))),
+      "score:multi",
+      model=None,  # type: ignore[arg-type]
+    )
+  with pytest.raises(ValueError, match="conflicting FAMPNN mutations_path"):
+    drv.stages(
+      _spec(mutations_path="a.csv", fampnn=FAMPNNOptions(mutations_path="b.csv")),
+      "score:multi",
+      model=None,  # type: ignore[arg-type]
+    )
+  with pytest.raises(ValueError, match="conflicting FAMPNN restrict_pos_aatype"):
+    driver_mod._resolve_restrict_pos_aatype(
+      _spec(restrict_pos_aatype={0: "A"}, fampnn=FAMPNNOptions(restrict_pos_aatype={0: "W"})),
+      4,
+    )
 
 
 class _GetcwdPayload:

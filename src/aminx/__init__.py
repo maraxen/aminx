@@ -18,6 +18,7 @@ from .run.specs import (
   RunSpecification,
   SamplingSpecification,
   ScoringSpecification,
+  SidechainPackSpecification,
 )
 from .runtime import configure_multiprocessing
 from .sampling import make_conditional_logits_fn, make_sample_sequences, sample
@@ -47,6 +48,7 @@ __all__ = [
   "RunSpecification",
   "SamplingSpecification",
   "ScoringSpecification",
+  "SidechainPackSpecification",
   "configure_multiprocessing",
   "load_model",
   "make_conditional_logits_fn",

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 
 @dataclass(frozen=True)
@@ -333,6 +333,17 @@ class FAMPNNOptions:
       The two columns of upstream's ``fixed_pos_csv`` (:14-15) in its ``"A1-100,B5"`` syntax: positions
       whose sequence (resp. sidechains) are held fixed to the input structure. aminx takes them as strings
       applying to every input; upstream picks a row per PDB name.
+  mutations : Sequence[str] | str | None
+      In-memory mutation specifications for ``score:multi`` (e.g. ``("wt", "A0G:R1K")``).
+      Mutually exclusive with ``mutations_path``.
+  mutations_path : str | Path | None
+      Path to an upstream ``score_multi.py`` CSV file (``score.yaml:10``) with a ``mutations`` column.
+      ``Path`` inputs are coerced to ``str`` for hashability and JSON serialization.
+      Mutually exclusive with ``mutations``.
+  restrict_pos_aatype : Mapping[int, str | Sequence[str]] | tuple[Any, Any] | None
+      Per-position allowed amino-acid restriction for ``sample`` (upstream ``SeqDenoiser.sample``
+      ``restrict_pos_aatype``): either a mapping ``{0_based_pos: allowed_letters}`` or a
+      ``(restrict_pos_mask, allowed_aatype_mask)`` pair in FAMPNN 21-token order.
   """
 
   checkpoint_id: str | None = None
@@ -354,6 +365,67 @@ class FAMPNNOptions:
   psce_threshold: float | None = 0.3
   fixed_pos_seq: str = ""
   fixed_pos_scn: str = ""
+  mutations: Sequence[str] | str | None = None
+  mutations_path: str | Path | None = None
+  restrict_pos_aatype: Mapping[int, str | Sequence[str]] | tuple[Any, Any] | None = None
+
+  def __post_init__(self) -> None:
+    """Normalize and validate FAMPNN scoring and restriction options."""
+    if self.mutations is not None:
+      if isinstance(self.mutations, str):
+        stripped = self.mutations.strip()
+        if not stripped:
+          msg = "mutations cannot be an empty string"
+          raise ValueError(msg)
+        object.__setattr__(self, "mutations", (stripped,))
+      elif isinstance(self.mutations, Sequence) and not isinstance(self.mutations, bytes):
+        object.__setattr__(self, "mutations", tuple(str(m) for m in self.mutations))
+      else:
+        msg = f"mutations must be a str, Sequence[str], or None, got {type(self.mutations).__name__}"
+        raise TypeError(msg)
+    if self.mutations_path is not None:
+      if isinstance(self.mutations_path, Path):
+        coerced = str(self.mutations_path).strip()
+      elif isinstance(self.mutations_path, str):
+        coerced = self.mutations_path.strip()
+      else:
+        msg = (
+          "mutations_path must be a str, Path, or None, "
+          f"got {type(self.mutations_path).__name__}"
+        )
+        raise TypeError(msg)
+      if not coerced:
+        msg = "mutations_path must be a non-empty path or None"
+        raise ValueError(msg)
+      object.__setattr__(self, "mutations_path", coerced)
+    if self.mutations is not None and self.mutations_path is not None:
+      msg = "FAMPNNOptions: set either 'mutations' or 'mutations_path', not both"
+      raise ValueError(msg)
+    if self.restrict_pos_aatype is not None:
+      if isinstance(self.restrict_pos_aatype, Mapping):
+        normalized_map = {
+          int(pos): (str(letters) if isinstance(letters, str) else tuple(str(ch) for ch in letters))
+          for pos, letters in self.restrict_pos_aatype.items()
+        }
+        object.__setattr__(self, "restrict_pos_aatype", normalized_map)
+      elif isinstance(self.restrict_pos_aatype, (tuple, list)):
+        if len(self.restrict_pos_aatype) != 2:
+          msg = (
+            "restrict_pos_aatype must be a (restrict_pos_mask, allowed_aatype_mask) pair "
+            "or a Mapping[int, str]"
+          )
+          raise ValueError(msg)
+        object.__setattr__(
+          self,
+          "restrict_pos_aatype",
+          (self.restrict_pos_aatype[0], self.restrict_pos_aatype[1]),
+        )
+      else:
+        msg = (
+          "restrict_pos_aatype must be a (restrict_pos_mask, allowed_aatype_mask) pair "
+          "or a Mapping[int, str]"
+        )
+        raise ValueError(msg)
 
 
 _FLOAT16_REFUSAL: str = (

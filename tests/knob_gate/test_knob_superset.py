@@ -28,7 +28,12 @@ from aminx.run.options import (
   ProtonPottsOptions,
   ThermoMPNNOptions,
 )
-from aminx.run.specs import RunSpecification, SamplingSpecification, ScoringSpecification
+from aminx.run.specs import (
+  RunSpecification,
+  SamplingSpecification,
+  ScoringSpecification,
+  SidechainPackSpecification,
+)
 
 pytestmark = pytest.mark.redsox_gate
 
@@ -86,6 +91,7 @@ TGT = (
   RunSpecification,
   SamplingSpecification,
   ScoringSpecification,
+  SidechainPackSpecification,
   PottsMPNNOptions,
   LaserOptions,
   ProtonPottsOptions,
