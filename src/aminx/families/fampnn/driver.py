@@ -1,16 +1,20 @@
-"""FAMPNN family driver for ``sample``, ``score:nll``, and ``score:logits``.
+"""FAMPNN family driver for ``sample``, ``sidechain_pack``, ``score:nll``, ``score:logits``, ``score:all_muts``, and ``score:multi``.
 
 ``sample`` runs :func:`aminx.families.fampnn.sampler.mar_sample_upstream`, the port of upstream
 ``SeqDenoiser.sample`` (linear-K masked-autoregressive design with 50-step EDM sidechain packing,
-psce re-masking, fixed positions and a final repack), across the 3 released checkpoints
-(``fampnn_0_0``, ``fampnn_0_3``, ``fampnn_0_3_cath``). ``score:*`` masks the whole sequence and all
-sidechains and reads the sequence head (upstream ``SeqDenoiser.score`` on a fully masked input).
+psce re-masking, fixed positions, ``restrict_pos_aatype`` masking, and a final repack), across the
+3 released checkpoints (``fampnn_0_0``, ``fampnn_0_3``, ``fampnn_0_3_cath``). ``sidechain_pack``
+runs :func:`aminx.families.fampnn.sampler.sidechain_pack_upstream` (upstream
+``SeqDenoiser.sidechain_pack``). ``score:nll`` / ``score:logits`` mask the whole sequence and all
+sidechains and read the sequence head (upstream ``SeqDenoiser.score`` on a fully masked input);
+``score:all_muts`` and ``score:multi`` implement upstream ``score_all_muts.py`` and
+``score_multi.py``.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -29,11 +33,16 @@ from aminx.families.fampnn.convert import convert_fampnn_state_dict
 from aminx.families.fampnn.model import FAMPNNModel
 from aminx.families.fampnn.pdb import read_fampnn_pdb
 from aminx.families.fampnn.sampler import (
+  PackNoise,
+  draw_pack_noise,
   draw_sampler_noise,
   mar_sample_upstream,
   override_masks,
+  restrict_pos_aatype_from_allowed,
+  sidechain_pack_upstream,
   timestep_schedule,
 )
+from aminx.families.fampnn.scoring import read_mutations_csv, score_all_muts, score_multi
 from aminx.host.bucketing import bucket_ladder
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
 from aminx.host.prep import _resolve_driver_checkpoint
@@ -43,8 +52,11 @@ from aminx.run.options import FAMPNNOptions
 
 _HANDLED: frozenset[str] = frozenset({
   "sample",
+  "sidechain_pack",
   "score:nll",
   "score:logits",
+  "score:all_muts",
+  "score:multi",
 })
 
 
@@ -231,6 +243,97 @@ class _FAMPNNStages:
       return {"logits": jnp.stack(logit_rows, axis=0)}
     return {"nll": jnp.stack(nll_rows, axis=0)}
 
+  def _run_score_all_muts(
+    self,
+    prepared: tuple[FAMPNNPrepared, ...],
+  ) -> Mapping[str, jax.Array]:
+    opt = self._options
+    rows: list[jax.Array] = []
+    for item in prepared:
+      missing = (
+        item.missing_atom_mask
+        if item.missing_atom_mask is not None
+        else np.zeros_like(item.atom37_mask)
+      )
+      rows.append(
+        score_all_muts(
+          self._model,
+          jnp.asarray(item.atom37_xyz, dtype=jnp.float32),
+          jnp.asarray(item.aatype_fampnn, dtype=jnp.int32),
+          jnp.asarray(item.mask, dtype=jnp.float32),
+          jnp.asarray(missing, dtype=jnp.float32),
+          jnp.asarray(item.residue_idx, dtype=jnp.int32),
+          jnp.asarray(item.chain_idx, dtype=jnp.int32),
+          seq_only=bool(opt.seq_only),
+          alphabet="aminx",
+        ),
+      )
+    return {"scores": jnp.stack(rows, axis=0)}
+
+  def _run_score_multi(
+    self,
+    prepared: tuple[FAMPNNPrepared, ...],
+    dropout_key: jax.Array,
+    seed: int,
+  ) -> Mapping[str, jax.Array]:
+    mutations = _resolve_mutations(self._spec)
+    opt = self._options
+    rows: list[jax.Array] = []
+    for idx, item in enumerate(prepared):
+      missing = (
+        item.missing_atom_mask
+        if item.missing_atom_mask is not None
+        else np.zeros_like(item.atom37_mask)
+      )
+      rows.append(
+        score_multi(
+          self._model,
+          jnp.asarray(item.atom37_xyz, dtype=jnp.float32),
+          jnp.asarray(item.aatype_fampnn, dtype=jnp.int32),
+          jnp.asarray(item.mask, dtype=jnp.float32),
+          jnp.asarray(missing, dtype=jnp.float32),
+          jnp.asarray(item.residue_idx, dtype=jnp.int32),
+          jnp.asarray(item.chain_idx, dtype=jnp.int32),
+          mutations,
+          seq_only=bool(opt.seq_only),
+          num_scn_steps=opt.num_scn_steps,
+          scn_timestep_mode=opt.scn_timestep_mode,
+          scn_t_start=opt.scn_t_start,
+          scn_t_end=opt.scn_t_end,
+          step_scale=opt.step_scale,
+          s_churn=opt.s_churn,
+          s_noise=opt.s_noise,
+          s_t_min=opt.s_t_min,
+          s_t_max=opt.s_t_max,
+          key=jax.random.fold_in(dropout_key, seed + idx),
+        ),
+      )
+    return {"scores": jnp.stack(rows, axis=0)}
+
+  def _run_sidechain_pack(
+    self,
+    prepared: tuple[FAMPNNPrepared, ...],
+    dropout_key: jax.Array,
+    seed: int,
+  ) -> Mapping[str, jax.Array]:
+    num_samples = _pack_num_samples(self._spec)
+    opt = self._options
+    seq_batches: list[jax.Array] = []
+    xyz_batches: list[jax.Array] = []
+    psce_batches: list[jax.Array] = []
+    for idx, item in enumerate(prepared):
+      inputs = _pack_inputs(item, opt)
+      s_keys = jax.random.split(jax.random.fold_in(dropout_key, seed + idx), num_samples)
+      outs = [_pack_one(self._model, inputs, opt, s_key) for s_key in s_keys]
+      seq_batches.append(jnp.stack([o[0] for o in outs], axis=0))
+      xyz_batches.append(jnp.stack([o[1] for o in outs], axis=0))
+      psce_batches.append(jnp.stack([o[2] for o in outs], axis=0))
+    return {
+      "sequences": jnp.stack(seq_batches, axis=0),
+      "packed_atom37_xyz": jnp.stack(xyz_batches, axis=0),
+      "psce": jnp.stack(psce_batches, axis=0),
+    }
+
   def __call__(
     self,
     batch: FamilyBatch,
@@ -262,10 +365,16 @@ class _FAMPNNStages:
     """
     del chunk_start, chunk_count, scalar_dropout
     prepared = cast("tuple[FAMPNNPrepared, ...]", batch.arrays["prepared"])
+    seed = int(getattr(self._spec, "random_seed", 0) or 0)
     if self._purpose in ("score:logits", "score:nll"):
       return self._run_score(prepared)
+    if self._purpose == "score:all_muts":
+      return self._run_score_all_muts(prepared)
+    if self._purpose == "score:multi":
+      return self._run_score_multi(prepared, dropout_key, seed)
+    if self._purpose == "sidechain_pack":
+      return self._run_sidechain_pack(prepared, dropout_key, seed)
 
-    seed = int(getattr(self._spec, "random_seed", 0) or 0)
     num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
     temps = _temperatures(getattr(self._spec, "temperature", None))
     opt = self._options
@@ -276,7 +385,7 @@ class _FAMPNNStages:
     psce_batches: list[jax.Array] = []
 
     for idx, item in enumerate(prepared):
-      inputs = _sample_inputs(item, opt)
+      inputs = _sample_inputs(item, opt, self._spec)
       t_seqs: list[jax.Array] = []
       t_logits: list[jax.Array] = []
       t_xyz: list[jax.Array] = []
@@ -316,8 +425,75 @@ def _temperatures(raw: Any) -> list[float]:  # noqa: ANN401
   return [_DEFAULT_TEMPERATURE]
 
 
-def _sample_inputs(item: FAMPNNPrepared, opt: FAMPNNOptions) -> dict[str, Any]:
-  """Device arrays and override masks for one structure (``get_override_masks``, ``mode="seq_design"``)."""
+def _pack_num_samples(spec: Any) -> int:  # noqa: ANN401
+  raw = getattr(spec, "num_samples_per_pdb", None)
+  if raw is None:
+    raw = getattr(spec, "num_samples", 1)
+  num = int(1 if raw is None else raw)
+  if num < 1:
+    msg = f"fampnn sidechain_pack requires num_samples >= 1, got {num}"
+    raise ValueError(msg)
+  return num
+
+
+def _resolve_mutations(spec: Any) -> list[str]:  # noqa: ANN401
+  raw_muts = getattr(spec, "mutations", None)
+  mut_path = getattr(spec, "mutations_path", None)
+  if raw_muts is not None and mut_path is not None:
+    msg = "fampnn score:multi: set either 'mutations' or 'mutations_path', not both"
+    raise ValueError(msg)
+  if raw_muts is not None:
+    if isinstance(raw_muts, str):
+      return [raw_muts]
+    return [str(m) for m in raw_muts]
+  if mut_path is not None:
+    return read_mutations_csv(mut_path)
+  msg = "fampnn score:multi requires 'mutations' or 'mutations_path'"
+  raise ValueError(msg)
+
+
+def _resolve_restrict_pos_aatype(
+  spec: Any,  # noqa: ANN401
+  num_l: int,
+) -> tuple[jax.Array, jax.Array] | None:
+  raw = getattr(spec, "restrict_pos_aatype", None)
+  if raw is None:
+    return None
+  if isinstance(raw, Mapping):
+    return restrict_pos_aatype_from_allowed(num_l, raw)
+  if not isinstance(raw, (tuple, list)) or len(raw) != 2:
+    msg = (
+      "restrict_pos_aatype must be a (restrict_pos_mask, allowed_aatype_mask) pair "
+      "or a Mapping[int, str]"
+    )
+    raise ValueError(msg)
+  pos_mask = np.asarray(raw[0], dtype=np.float32)
+  allowed_mask = np.asarray(raw[1], dtype=np.float32)
+  if pos_mask.shape != (num_l,) or allowed_mask.shape != (num_l, 21):
+    msg = (
+      f"restrict_pos_aatype expects shapes ({num_l},) and ({num_l}, 21), "
+      f"got {pos_mask.shape} and {allowed_mask.shape}"
+    )
+    raise ValueError(msg)
+  restricted = pos_mask == 1.0
+  if np.any(restricted):
+    standard_allowed = np.sum(allowed_mask[:, :20] > 0.0, axis=-1)
+    bad = np.flatnonzero(restricted & (standard_allowed <= 0))
+    if bad.size > 0:
+      msg = (
+        f"restrict_pos_aatype disallows all 20 standard amino acids at position(s) {bad.tolist()}"
+      )
+      raise ValueError(msg)
+  return jnp.asarray(pos_mask, dtype=jnp.float32), jnp.asarray(allowed_mask, dtype=jnp.float32)
+
+
+def _structure_inputs(
+  item: FAMPNNPrepared,
+  opt: FAMPNNOptions,
+  *,
+  mode: str,
+) -> dict[str, Any]:
+  """Device arrays and override masks for one structure (``get_override_masks``)."""
   num_l = item.atom37_xyz.shape[0]
   missing = item.missing_atom_mask
   if missing is None:
@@ -328,6 +504,7 @@ def _sample_inputs(item: FAMPNNPrepared, opt: FAMPNNOptions) -> dict[str, Any]:
     item.chain_id_mapping or {},
     item.residue_idx,
     item.chain_idx,
+    mode=mode,
   )
   if bool(np.any(np.asarray(sov) > np.asarray(aov))):
     msg = "Sidechain cannot be fixed at any positions where sequence is not fixed (fixed_pos_scn must lie inside fixed_pos_seq)"
@@ -346,6 +523,22 @@ def _sample_inputs(item: FAMPNNPrepared, opt: FAMPNNOptions) -> dict[str, Any]:
   }
 
 
+def _sample_inputs(
+  item: FAMPNNPrepared,
+  opt: FAMPNNOptions,
+  spec: Any = None,  # noqa: ANN401
+) -> dict[str, Any]:
+  """Device arrays and override masks for one structure (``get_override_masks``, ``mode="seq_design"``)."""
+  inputs = _structure_inputs(item, opt, mode="seq_design")
+  inputs["restrict_pos_aatype"] = _resolve_restrict_pos_aatype(spec, int(inputs["num_l"]))
+  return inputs
+
+
+def _pack_inputs(item: FAMPNNPrepared, opt: FAMPNNOptions) -> dict[str, Any]:
+  """Device arrays and override masks for sidechain packing (``get_override_masks``, ``mode="packing"``)."""
+  return _structure_inputs(item, opt, mode="packing")
+
+
 @eqx.filter_jit
 def _sample_core(
   model: FAMPNNModel,
@@ -354,6 +547,7 @@ def _sample_core(
   timesteps: jax.Array,
   timesteps_scn: jax.Array,
   cfg: tuple,
+  restrict_pos_aatype: tuple[jax.Array, jax.Array] | None,
 ) -> Any:  # noqa: ANN401
   temperature, seq_only, repack_last, psce_threshold, step_scale, s_churn, s_noise, s_t_min, s_t_max = cfg
   return mar_sample_upstream(
@@ -370,6 +564,38 @@ def _sample_core(
     seq_only=seq_only,
     repack_last=repack_last,
     psce_threshold=psce_threshold,
+    aatype_override_mask=arrays["aov"],
+    scn_override_mask=arrays["sov"],
+    restrict_pos_aatype=restrict_pos_aatype,
+    timesteps_scn=timesteps_scn,
+    step_scale=step_scale,
+    s_churn=s_churn,
+    s_noise=s_noise,
+    s_t_min=s_t_min,
+    s_t_max=s_t_max,
+    conf_min_bin=model.conf_min_bin,
+    conf_max_bin=model.conf_max_bin,
+  )
+
+
+@eqx.filter_jit
+def _pack_core(
+  model: FAMPNNModel,
+  arrays: dict[str, jax.Array],
+  noise: PackNoise,
+  timesteps_scn: jax.Array,
+  cfg: tuple,
+) -> Any:  # noqa: ANN401
+  step_scale, s_churn, s_noise, s_t_min, s_t_max = cfg
+  return sidechain_pack_upstream(
+    model,
+    arrays["x"],
+    arrays["aatype"],
+    arrays["valid"],
+    arrays["missing"],
+    arrays["residue_idx"],
+    arrays["chain_idx"],
+    noise,
     aatype_override_mask=arrays["aov"],
     scn_override_mask=arrays["sov"],
     timesteps_scn=timesteps_scn,
@@ -413,14 +639,38 @@ def _sample_one(
     float(opt.s_t_min),
     float(opt.s_t_max),
   )
-  arrays = {k: v for k, v in inputs.items() if k != "num_l"}
-  res = _sample_core(model, arrays, noise, ts, ts_scn, cfg)
+  arrays = {k: v for k, v in inputs.items() if k not in ("num_l", "restrict_pos_aatype")}
+  res = _sample_core(model, arrays, noise, ts, ts_scn, cfg, inputs.get("restrict_pos_aatype"))
   seq_aminx = FAMPNN_TO_AMINX_ARR[jnp.clip(res.aatype_final, 0, 20)]
   # logits: log of the unscaled distribution each residue was drawn from (aux["seq_probs"], sd_model.py:252)
   probs = res.seq_probs[:, jnp.asarray(AMINX_TO_FAMPNN_ARR)]
   logits_aminx = jnp.log(jnp.maximum(probs, 1e-30))
   psce37 = jnp.zeros((num_l, 37), dtype=res.psce.dtype).at[:, NON_BB_IDXS_ARR].set(res.psce)
   return seq_aminx, logits_aminx, res.x_final, psce37
+
+
+def _pack_one(
+  model: FAMPNNModel,
+  inputs: dict[str, Any],
+  opt: FAMPNNOptions,
+  key: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+  """One packed sample: ``(sequence, atom37 xyz, psce)`` in Aminx token order / Atom37 layout."""
+  num_l = int(inputs["num_l"])
+  noise = draw_pack_noise(key, num_l, opt.num_scn_steps, s_churn=opt.s_churn)
+  ts_scn = timestep_schedule(opt.scn_timestep_mode, opt.num_scn_steps, opt.scn_t_start, opt.scn_t_end)
+  cfg = (
+    float(opt.step_scale),
+    float(opt.s_churn),
+    float(opt.s_noise),
+    float(opt.s_t_min),
+    float(opt.s_t_max),
+  )
+  arrays = {k: v for k, v in inputs.items() if k != "num_l"}
+  res = _pack_core(model, arrays, noise, ts_scn, cfg)
+  seq_aminx = FAMPNN_TO_AMINX_ARR[jnp.clip(res.aatype_final, 0, 20)]
+  psce37 = jnp.zeros((num_l, 37), dtype=res.psce.dtype).at[:, NON_BB_IDXS_ARR].set(res.psce)
+  return seq_aminx, res.x_final, psce37
 
 
 def _load_fampnn_eqx(path: Path, checkpoint_id: str) -> FAMPNNModel:
@@ -476,7 +726,7 @@ class FAMPNNDriver:
   mpnn_fallback_purposes: frozenset[str] = frozenset()
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
-    """Return ``True`` for ``sample``, ``score:nll``, and ``score:logits``.
+    """Return ``True`` for ``sample``, ``sidechain_pack``, and ``score:*`` FAMPNN purposes.
 
     Parameters
     ----------
@@ -632,7 +882,7 @@ class FAMPNNDriver:
       purposes score the wild-type sequence only.
     """
     candidates = tuple(getattr(spec, "sequences_to_score", ()) or ())
-    if purpose in ("score:nll", "score:logits") and candidates:
+    if purpose in ("score:nll", "score:logits", "score:all_muts", "score:multi") and candidates:
       msg = (
         f"fampnn {purpose} scores the wild-type sequence only and does not apply "
         "sequences_to_score; unset sequences_to_score for fampnn"
@@ -664,6 +914,24 @@ class FAMPNNDriver:
       return {
         "nll": SinkArraySpec(dims=("L",), dtype="float32", attrs={}),
       }
+    if purpose == "score:all_muts":
+      return {
+        "scores": SinkArraySpec(dims=("L", "A"), dtype="float32", attrs={}),
+      }
+    if purpose == "score:multi":
+      return {
+        "scores": SinkArraySpec(dims=("N_mut",), dtype="float32", attrs={}),
+      }
+    if purpose == "sidechain_pack":
+      return {
+        "sequences": SinkArraySpec(dims=("N_samples", "L"), dtype="int32", attrs={}),
+        "packed_atom37_xyz": SinkArraySpec(
+          dims=("N_samples", "L", "Atom37", "xyz"),
+          dtype="float32",
+          attrs={},
+        ),
+        "psce": SinkArraySpec(dims=("N_samples", "L", "Atom37"), dtype="float32", attrs={}),
+      }
     if purpose == "sample":
       return {
         "sequences": SinkArraySpec(dims=("N_samples", "D_temp", "L"), dtype="int32", attrs={}),
@@ -677,6 +945,103 @@ class FAMPNNDriver:
       }
     msg = f"fampnn does not support purpose {purpose!r}"
     raise ValueError(msg)
+
+  def sidechain_pack(
+    self,
+    model: FAMPNNModel,
+    structure: str | Path | FAMPNNPrepared,
+    *,
+    options: FAMPNNOptions | None = None,
+    num_samples: int = 1,
+    key: jax.Array | None = None,
+  ) -> dict[str, jax.Array]:
+    """Pack sidechains for a single structure (``SeqDenoiser.sidechain_pack``)."""
+    if num_samples < 1:
+      msg = f"num_samples must be >= 1, got {num_samples}"
+      raise ValueError(msg)
+    opt = options or FAMPNNOptions()
+    item = _prepare_structure(structure)
+    inputs = _pack_inputs(item, opt)
+    prng = jax.random.PRNGKey(0) if key is None else key
+    s_keys = jax.random.split(prng, num_samples)
+    outs = [_pack_one(model, inputs, opt, s_key) for s_key in s_keys]
+    return {
+      "sequences": jnp.stack([o[0] for o in outs], axis=0),
+      "packed_atom37_xyz": jnp.stack([o[1] for o in outs], axis=0),
+      "psce": jnp.stack([o[2] for o in outs], axis=0),
+    }
+
+  def score_all_muts(
+    self,
+    model: FAMPNNModel,
+    structure: str | Path | FAMPNNPrepared,
+    *,
+    options: FAMPNNOptions | None = None,
+    alphabet: str = "aminx",
+  ) -> jax.Array:
+    """Score all single mutations at every position for a single structure."""
+    opt = options or FAMPNNOptions()
+    item = _prepare_structure(structure)
+    missing = (
+      item.missing_atom_mask
+      if item.missing_atom_mask is not None
+      else np.zeros_like(item.atom37_mask)
+    )
+    return score_all_muts(
+      model,
+      jnp.asarray(item.atom37_xyz, dtype=jnp.float32),
+      jnp.asarray(item.aatype_fampnn, dtype=jnp.int32),
+      jnp.asarray(item.mask, dtype=jnp.float32),
+      jnp.asarray(missing, dtype=jnp.float32),
+      jnp.asarray(item.residue_idx, dtype=jnp.int32),
+      jnp.asarray(item.chain_idx, dtype=jnp.int32),
+      seq_only=bool(opt.seq_only),
+      alphabet=alphabet,
+    )
+
+  def score_multi(
+    self,
+    model: FAMPNNModel,
+    structure: str | Path | FAMPNNPrepared,
+    mutations: Sequence[str] | str | Path,
+    *,
+    options: FAMPNNOptions | None = None,
+    key: jax.Array | None = None,
+  ) -> jax.Array:
+    """Score single or multi-site mutations for a single structure."""
+    opt = options or FAMPNNOptions()
+    item = _prepare_structure(structure)
+    mut_list = (
+      read_mutations_csv(mutations)
+      if isinstance(mutations, (str, Path))
+      else [str(m) for m in mutations]
+    )
+    missing = (
+      item.missing_atom_mask
+      if item.missing_atom_mask is not None
+      else np.zeros_like(item.atom37_mask)
+    )
+    return score_multi(
+      model,
+      jnp.asarray(item.atom37_xyz, dtype=jnp.float32),
+      jnp.asarray(item.aatype_fampnn, dtype=jnp.int32),
+      jnp.asarray(item.mask, dtype=jnp.float32),
+      jnp.asarray(missing, dtype=jnp.float32),
+      jnp.asarray(item.residue_idx, dtype=jnp.int32),
+      jnp.asarray(item.chain_idx, dtype=jnp.int32),
+      mut_list,
+      seq_only=bool(opt.seq_only),
+      num_scn_steps=opt.num_scn_steps,
+      scn_timestep_mode=opt.scn_timestep_mode,
+      scn_t_start=opt.scn_t_start,
+      scn_t_end=opt.scn_t_end,
+      step_scale=opt.step_scale,
+      s_churn=opt.s_churn,
+      s_noise=opt.s_noise,
+      s_t_min=opt.s_t_min,
+      s_t_max=opt.s_t_max,
+      key=key,
+    )
 
 
 FAMILY_DRIVERS.register("fampnn")(FAMPNNDriver())
