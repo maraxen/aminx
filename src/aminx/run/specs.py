@@ -863,6 +863,14 @@ class ScoringSpecification(RunSpecification):
           With ``ar_mask`` / ``ar_masks``, a designable position whose mask row is all zero is
           refused: it would be scored with no sequence context at all, which is never what a
           design screen means and has happened by accident before.
+      multi_order_num_orders: Optional positive integer ``M``. When ``None`` (default),
+          ``runner.score`` keeps its standard single-pass full-context behavior and all
+          existing campaign/spec hashes are unchanged. When set (``>= 1``), opts into
+          multi-order causal probability-averaged scoring
+          (:func:`~aminx.scoring.multi_order.score_multi_order_average`), averaging predicted
+          probabilities across ``M`` random causal decoding orders (honouring ``fixed_mask``
+          fixed-first ordering and ``tie_group_map`` / ``tied_positions`` when provided).
+          Mutually exclusive with ``ar_mask`` / ``ar_masks`` and requires ``output_kind='nll'``.
 
   """
 
@@ -902,6 +910,7 @@ class ScoringSpecification(RunSpecification):
   designable_mask: ArrayLike | None = None
   return_loss_xy: bool = False
   ligand_cutoff_for_score: float = 8.0
+  multi_order_num_orders: int | None = None
 
   def __post_init__(self) -> None:
     """Post-initialization processing."""
@@ -920,6 +929,33 @@ class ScoringSpecification(RunSpecification):
     if self.ar_mask is not None and self.ar_masks is not None:
       msg = "ScoringSpecification: set ar_mask (one (L, L) mask) or ar_masks (a (K, L, L) stack), not both."
       raise ValueError(msg)
+    if self.multi_order_num_orders is not None:
+      if isinstance(self.multi_order_num_orders, bool) or not isinstance(
+        self.multi_order_num_orders,
+        numbers.Integral,
+      ):
+        msg = (
+          "ScoringSpecification.multi_order_num_orders must be an int or None, "
+          f"got {type(self.multi_order_num_orders).__name__}."
+        )
+        raise TypeError(msg)
+      n_orders = int(self.multi_order_num_orders)
+      if n_orders < 1:
+        msg = f"ScoringSpecification.multi_order_num_orders must be >= 1, got {n_orders}."
+        raise ValueError(msg)
+      object.__setattr__(self, "multi_order_num_orders", n_orders)
+      if self.ar_mask is not None or self.ar_masks is not None:
+        msg = (
+          "ScoringSpecification: multi_order_num_orders generates its own causal decoding orders "
+          "and cannot be combined with ar_mask or ar_masks."
+        )
+        raise ValueError(msg)
+      if self.output_kind != "nll":
+        msg = (
+          "ScoringSpecification: multi_order_num_orders is only supported with output_kind='nll', "
+          f"got output_kind={self.output_kind!r}."
+        )
+        raise ValueError(msg)
     if self.output_kind in ("conditional_probs", "conditional_probs_backbone", "unconditional_probs") and (
       self.ar_mask is not None or self.ar_masks is not None
     ):
