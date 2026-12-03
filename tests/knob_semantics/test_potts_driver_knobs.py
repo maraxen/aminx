@@ -1546,29 +1546,21 @@ def test_knob_semantics_sequences_to_score(
     _energies(["ADDEFZ"])
 
 
-def test_tied_positions_is_ignored_by_the_potts_driver(
+def test_knob_semantics_tied_positions(
   registered: PottsMPNNDriver, model_path: Path, tmp_path: Path,
 ) -> None:
-  """``spec.tied_positions`` is validated and then discarded (debt 2443).
+  """``spec.tied_positions`` ties global 0-based positions across AR decode and refine.
 
-  ANOTHER TEST THAT ASSERTS A DEFECT, named so the gate does not credit it.
-
-  ``tied_featurize_port`` takes a ``tied_positions_dict`` (``featurize.py:335``)
-  and all three call sites in the Potts driver (``:572``, ``:727``, ``:765``)
-  pass only ``batch`` and ``chain_dict``, so that argument is always ``None``.
-  The same omission is why ``pssm_json`` and ``bias_by_res_json`` are inert --
-  one root cause, three symptoms that each look like an isolated bug.
+  ``driver._featurize_one`` converts ``spec.tied_positions`` global index groups
+  into upstream's ``{chain: [1-based positions]}`` format and passes it via
+  ``tied_positions_dict`` to ``tied_featurize_port`` (debts 2443, 2459).
 
   THE CONTROL IS A BIAS THAT MAKES THE TIED POSITIONS DISAGREE. Tying is only
   observable if the positions would otherwise differ, so a (6, 21) bias drives
-  position 0 to W and position 3 to K; untied they come back W..K.., and if the
-  tie were honoured they would have to agree. Every accepted form of the field
-  is tried, because "the tuple form is unsupported" and "the field is discarded"
-  look identical from one of them.
-
-  The VALIDATION still fires -- ``tied_positions='auto'`` without
-  ``pass_mode='inter'`` raises -- which is the detail that makes this field look
-  wired from the outside.
+  position 0 to W and position 3 to K; untied they come back W..K.., and tied
+  they must agree. Covers single-chain, multi-chain (including chain reordering
+  via ``chain_design_mask_json``), refine mode, and explicit refusal of
+  multistate string modes (``auto`` / ``direct``) and out-of-range indices.
   """
   del registered
   pdb = tmp_path / "toy.pdb"
@@ -1577,9 +1569,15 @@ def test_tied_positions_is_ignored_by_the_potts_driver(
   grid[0, _ALPHA.index("W")] = 40.0
   grid[3, _ALPHA.index("K")] = 40.0
 
-  def _sampled(**kwargs: object) -> str:
+  def _sampled(
+    *,
+    target_pdb: Path = pdb,
+    bias: np.ndarray = grid,
+    options: PottsMPNNOptions | None = None,
+    **kwargs: object,
+  ) -> str:
     spec = SamplingSpecification(
-      inputs=str(pdb),
+      inputs=str(target_pdb),
       model_family="pottsmpnn",
       checkpoint_id="pottsmpnn_vanilla_20",
       model_local_path=model_path,
@@ -1587,13 +1585,13 @@ def test_tied_positions_is_ignored_by_the_potts_driver(
       samples_chunk_size=1,
       return_logits=False,
       random_seed=0,
-      bias=grid,
-      potts_mpnn=PottsMPNNOptions(optimization_mode="none"),
+      bias=bias,
+      potts_mpnn=options or PottsMPNNOptions(optimization_mode="none"),
       **kwargs,
     )
-    return _letters(
-      np.asarray(sample(spec)["structures"]["0"]["arrays"]["sequence"])[0],
-    )
+    arrays = sample(spec)["structures"]["0"]["arrays"]
+    key = "refined_sequence" if "refined_sequence" in arrays else "sequence"
+    return _letters(np.asarray(arrays[key])[0])
 
   untied = _sampled()
   assert untied[0] != untied[3], (
@@ -1604,20 +1602,51 @@ def test_tied_positions_is_ignored_by_the_potts_driver(
   for label, kwargs in (
     ("list of tuples", {"tied_positions": [(0, 3)]}),
     ("tuple of tuples", {"tied_positions": ((0, 3),)}),
-    ("auto", {"tied_positions": "auto", "pass_mode": "inter"}),
-    ("direct", {"tied_positions": "direct", "pass_mode": "inter"}),
   ):
     got = _sampled(**kwargs)
-    assert got == untied, (
-      f"tied_positions ({label}) changed the sample to {got}. If the driver now "
-      f"passes a tied_positions_dict to tied_featurize_port, that is the fix for "
-      f"debt 2443 -- delete this test and write test_knob_semantics_tied_positions "
-      f"asserting that tied positions take the same residue."
-    )
+    assert got[0] == got[3], f"tied_positions ({label}) did not tie positions 0 and 3: {got}"
 
-  # Validated, then discarded: the check still fires.
+  refined = _sampled(
+    tied_positions=[(0, 3)],
+    options=PottsMPNNOptions(optimization_mode="potts"),
+  )
+  assert refined[0] == refined[3], f"tied refine did not keep positions 0 and 3 equal: {refined}"
+
+  # Multi-chain with chain_design_mask_json reversing the chain order (B before A):
+  # global index 0 is B:1, global index 2 is A:1.
+  two_chain = tmp_path / "two.pdb"
+  _write_pdb(two_chain, {"A": "AC", "B": "DF"})
+  mask_json = tmp_path / "chain_mask.json"
+  mask_json.write_text(json.dumps({"two": [["B"], ["A"]]}) + "\n", encoding="utf-8")
+  two_bias = np.zeros((4, 21), dtype=np.float32)
+  two_bias[0, _ALPHA.index("W")] = 40.0
+  two_bias[1, _ALPHA.index("K")] = 40.0
+  # Designed B[0]=0 and B[1]=1 are tied with opposing biases; they must agree.
+  two_tied = _sampled(
+    target_pdb=two_chain,
+    bias=two_bias,
+    options=PottsMPNNOptions(optimization_mode="none", chain_design_mask_json=str(mask_json)),
+    tied_positions=[(0, 1)],
+  )
+  assert two_tied[0] == two_tied[1], f"reordered chain tie failed: {two_tied}"
+
+  # Cross-chain tie across A and B (A sorted before B when no chain_design_mask_json).
+  cross_bias = np.zeros((4, 21), dtype=np.float32)
+  cross_bias[0, _ALPHA.index("W")] = 40.0
+  cross_bias[2, _ALPHA.index("K")] = 40.0
+  cross_tied = _sampled(target_pdb=two_chain, bias=cross_bias, tied_positions=[(0, 2)])
+  assert cross_tied[0] == cross_tied[2], f"cross-chain tie failed: {cross_tied}"
+
+  # Multistate string modes are refused explicitly rather than silently ignored.
+  for mode in ("auto", "direct"):
+    with pytest.raises(ValueError, match="does not support tied_positions"):
+      _sampled(tied_positions=mode, pass_mode="inter")
+
   with pytest.raises(ValueError, match="pass_mode must be 'inter'"):
     _sampled(tied_positions="auto")
+
+  with pytest.raises(ValueError, match="outside 0..5"):
+    _sampled(tied_positions=[(0, 99)])
 
 
 def test_binding_partitions_get_their_own_noise_draw(model_path: Path, tmp_path: Path) -> None:
