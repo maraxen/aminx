@@ -533,6 +533,12 @@ class RunSpecification:
     if self.checkpoint_registry_path and isinstance(self.checkpoint_registry_path, str):
       object.__setattr__(self, "checkpoint_registry_path", Path(self.checkpoint_registry_path))
     # Validation for tied-position logit averaging
+    if (
+      isinstance(self.tied_positions, Sequence)
+      and not isinstance(self.tied_positions, (str, bytes))
+      and len(self.tied_positions) == 0
+    ):
+      object.__setattr__(self, "tied_positions", None)
     if self.tied_positions is not None and self.tie_group_map is not None:
       msg = "Specify either tied_positions or tie_group_map, not both."
       raise ValueError(msg)

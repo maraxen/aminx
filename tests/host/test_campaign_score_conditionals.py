@@ -92,6 +92,36 @@ def test_existing_row_kinds_hash_exactly_as_on_main(kind: str) -> None:
   assert compute_unit_input_hash(row["sampling_spec"])[0] == _GOLDEN[kind][1]
 
 
+@pytest.mark.parametrize(
+  "pssm_override",
+  [
+    {"pssm_jsonl": "golden/pssm.jsonl"},
+    {"pssm_multi": 0.5},
+    {"pssm_threshold": 1.0},
+    {"pssm_log_odds_flag": True},
+    {"pssm_bias_flag": True},
+  ],
+)
+def test_non_default_pssm_knobs_change_unit_input_hash(pssm_override: dict[str, Any]) -> None:
+  base = SamplingSpecification(
+    inputs=["golden/ref.pdb"],
+    checkpoint_id=_CHECKPOINT,
+    random_seed=3,
+    temperature=0.1,
+    **pssm_override,
+  )
+  row = plan_campaign_manifest(
+    base_spec=base,
+    designs_per_library_type=2,
+    samples_chunk_size=2,
+    campaign_id="golden",
+    output_root="/golden/out",
+    git_sha="0" * 40,
+    git_provenance_source="explicit",
+  )[0]
+  assert compute_unit_input_hash(row["sampling_spec"])[0] != _GOLDEN["sampling"][1]
+
+
 # --- masks and units ------------------------------------------------------------------------------
 
 

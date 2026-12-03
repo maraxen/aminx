@@ -97,6 +97,15 @@ def test_resolve_tie_groups_position_pairs_and_union_find():
   assert batch_out.shape == (1, 6)
   assert jnp.array_equal(batch_out[0], out)
 
+  empty_spec = RunSpecification(inputs=["dummy"], tied_positions=[])
+  assert empty_spec.tied_positions is None
+  coexist_spec = RunSpecification(
+    inputs=["dummy"],
+    tied_positions=[],
+    tie_group_map=jnp.arange(6, dtype=jnp.int32),
+  )
+  assert coexist_spec.tied_positions is None
+
 
 @pytest.mark.parametrize(
     "decoding_order, expected_mask",
