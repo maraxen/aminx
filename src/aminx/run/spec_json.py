@@ -21,6 +21,7 @@ import numpy as np
 from xtrax.config import classify_schema_version
 
 from aminx.run.options import (
+  AntiBMPNNOptions,
   CalibyOptions,
   FAMPNNOptions,
   FrustraMPNNOptions,
@@ -317,8 +318,62 @@ def _options_to_json_value(value: object, *, field_name: str) -> object:
   }
 
 
+# Removed legacy option keys whose absence should surface a descriptive migration error
+# (SpecJSONDecodeError, a ValueError subclass) rather than a generic "Unknown field" message.
+_REMOVED_OPTIONS_KEYS: Mapping[type[Any], Mapping[str, str]] = {
+  FAMPNNOptions: {
+    "sigma_min": (
+      "removed (EDM noise schedule is fixed by the checkpoint); "
+      "use scn_timestep_mode / scn_t_start / scn_t_end (and s_t_min / s_t_max for churn) instead"
+    ),
+    "sigma_max": (
+      "removed (EDM noise schedule is fixed by the checkpoint); "
+      "use scn_timestep_mode / scn_t_start / scn_t_end (and s_t_min / s_t_max for churn) instead"
+    ),
+    "rho": (
+      "removed (EDM noise schedule is fixed by the checkpoint); "
+      "use scn_timestep_mode instead"
+    ),
+    "pack_each_step": (
+      "removed; use seq_only (inverted polarity: pack_each_step=False -> seq_only=True) "
+      "and repack_last instead"
+    ),
+  },
+  AntiBMPNNOptions: {
+    "checkpoint_id": (
+      "removed from AntiBMPNNOptions; set RunSpecification.checkpoint_id "
+      "(e.g. 'antibmpnn_v_48_000') instead"
+    ),
+    "cdr_scheme": (
+      "removed (no upstream AntiBMPNN counterpart); "
+      "use aminx.model.cdr_bias directly for CDR frequency bias"
+    ),
+    "heavy_chain_id": (
+      "removed (no upstream AntiBMPNN counterpart); "
+      "use standard ProteinMPNN chain controls instead"
+    ),
+    "light_chain_id": (
+      "removed (no upstream AntiBMPNN counterpart); "
+      "use standard ProteinMPNN chain controls instead"
+    ),
+    "cdr_bias_weight": (
+      "removed (no upstream AntiBMPNN counterpart); "
+      "use aminx.model.cdr_bias.make_cdr_bias_logit_transform instead"
+    ),
+    "compute_descriptors": (
+      "removed (no upstream AntiBMPNN counterpart); "
+      "call aminx.families.antibmpnn.design_descriptors with descriptor_start/descriptor_end"
+    ),
+  },
+}
+
+
 def options_from_json_value(cls: type[Any], value: Any) -> Any:
-  """Decode a JSON object into ``cls``. Unknown keys raise :class:`SpecJSONDecodeError`."""
+  """Decode a JSON object into ``cls``.
+
+  Removed legacy option keys raise :class:`SpecJSONDecodeError` (a :class:`ValueError` subclass)
+  with migration guidance; any other unknown keys also raise :class:`SpecJSONDecodeError`.
+  """
   if value is None:
     return None
   if not isinstance(value, Mapping):
@@ -327,7 +382,16 @@ def options_from_json_value(cls: type[Any], value: Any) -> Any:
   known = {item.name: item for item in fields(cls)}
   unknown = sorted(set(value) - set(known))
   if unknown:
-    msg = f"Unknown {cls.__name__} field(s): {unknown}"
+    removed_map = _REMOVED_OPTIONS_KEYS.get(cls, {})
+    removed = [key for key in unknown if key in removed_map]
+    other_unknown = [key for key in unknown if key not in removed_map]
+    if removed:
+      details = "; ".join(f"{key!r}: {removed_map[key]}" for key in removed)
+      msg = f"Removed {cls.__name__} field(s): {details}"
+      if other_unknown:
+        msg = f"{msg}. Also unknown {cls.__name__} field(s): {other_unknown}"
+      raise SpecJSONDecodeError(msg)
+    msg = f"Unknown {cls.__name__} field(s): {other_unknown}"
     raise SpecJSONDecodeError(msg)
   kwargs: dict[str, Any] = {}
   for name, raw in value.items():

@@ -72,6 +72,26 @@ Enforced at spec construction by `_validate_output_kind`
 | `pottsmpnn` | `nll`, `logits`, `energy`, `ddg` |
 | `protonpottsmpnn` | `energy`, `ddg`, `selectivity` |
 | `lasermpnn` | `nll`, `logits`, `proofread_unconditional`, `proofread_conditional` |
+| `thermompnn` | `ddg` |
+
+## ThermoMPNN & ThermoMPNN-D
+
+`--model-family thermompnn` runs ThermoMPNN v1/v2 single-mutant (`mode="single"`) and ThermoMPNN-D double-mutant (`mode="double"`) ΔΔG scoring (`score:ddg`) with no fallback to stock MPNN. Options live on `ThermoMPNNOptions`:
+
+- `chains`: optional `tuple[str, ...]` (default `None`, all chains) restricting structure loading and scoring to the listed chain IDs in order, matching upstream `v2_ssm.py --chains` (missing chains raise `ValueError`).
+- `threshold`: optional `float` ΔΔG cutoff in kcal/mol (default `None`, unfiltered dense arrays; upstream CLI defaults to `-0.5`). When set, raw predictions with `raw_ddg > threshold` are masked to `NaN` before `ss_penalty` is added (matching upstream `v2_ssm.py:322,348,383,508-509`) while preserving array shapes.
+- `ss_penalty`: `bool` (default `False`, upstream `v2_ssm.py --ss_penalty` / `ssm_utils.py:disulfide_penalty`). When `True`, detects disulfide-engaged cysteines by pairwise `SG`–`SG` distance `0 < d < 3.0` Å and adds `+2.0` kcal/mol to non-wild-type mutations disrupting a disulfide residue (applied once per double mutant via logical OR across the two mutated sites, after raw `threshold` filtering without re-thresholding).
+- `dtype` and `allow_float16`: `dtype="float32"` is the default and validated parity precision (`<= 1.3e-5` max-abs vs PyTorch in float32, `<= 1e-14` in float64). `dtype="float16"` is **not validated** and raises `ValueError` unless `allow_float16=True` is passed (which still emits a `UserWarning`); use float16 for screening or ranking only.
+
+### ThermoMPNN float16 parity sign-off (#3426)
+
+The owner signed off `scripts/parity/thermo_mpnn_parity_v2.bth.toml` with `float16_policy == "reported_not_graded"` and zero `[outcomes]` changes (the raw `.bth.toml` file is intentionally left untouched so existing ledger run digests checked by `default_sidecar_digest` remain valid). Harmonized float16 evidence across the three parity vehicles:
+
+| Vehicle | Run(s) | Structure | Measured max-abs | Band / policy |
+| :--- | :--- | :--- | ---: | :--- |
+| `thermo_mpnn_parity` (v1, PyTorch vs JAX) | `0d1a8493`, `b5486e8d` | `1ubq.pdb` (76 res) | `0.0278` | `1.5e-2` (failed deterministically; `thermo_mpnn_parity_v2` records `float16_policy == "reported_not_graded"`) |
+| `thermo_mpnn_driver_f16` (v1, driver f16 vs f32) | `f12f3209` | `1ubq.pdb` (76 res) | `0.048` | `1.5e-2` (failed) |
+| `thermo_mpnn_driver_f16_v2` (v2, driver f16 vs f32) | `18c1d29c` | `ho1` / `1SMD.pdb` (496 res) | `0.3995` | `0.1499` (`K * eps16 * S`, failed; correlation stayed `>= 0.9997`) |
 
 ## ProtonPottsMPNN (pH-aware Potts design and scoring)
 

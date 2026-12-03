@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -431,9 +432,12 @@ class FAMPNNOptions:
 _FLOAT16_REFUSAL: str = (
   "ThermoMPNN dtype='float16' fails the parity band and is refused unless you pass "
   "allow_float16=True (ThermoMPNNOptions.allow_float16, or the allow_float16 argument of "
-  "ThermoMPNNDriver.score; spec files: thermompnn.allow_float16 = true). Evidence: v1 run "
-  "f12f3209 missed the 1.5e-2 band with 0.048; v2 run 18c1d29c ho1 d_ddg max-abs 0.3995 vs "
-  "tolerance 0.1499."
+  "ThermoMPNNDriver.score; spec files: thermompnn.allow_float16 = true). Evidence: "
+  "thermo_mpnn_parity v1 runs 0d1a8493/b5486e8d on 1ubq.pdb missed 1.5e-2 with 0.0278 "
+  "(thermo_mpnn_parity_v2 owner-signed off as float16_policy='reported_not_graded'); "
+  "thermo_mpnn_driver_f16 v1 run f12f3209 missed 1.5e-2 with 0.048; "
+  "thermo_mpnn_driver_f16_v2 v2 run 18c1d29c ho1 (1SMD.pdb, 496 res) d_ddg max-abs 0.3995 "
+  "vs tolerance 0.1499."
 )
 
 
@@ -455,17 +459,40 @@ class ThermoMPNNOptions:
       Pair batch chunk size for ThermoMPNN-D double-mutant scoring.
   dtype : Literal["float32", "float16"]
       Floating-point precision for trunk and head evaluation. ``"float32"`` is the default.
-      ``"float16"`` is not validated for ThermoMPNN (see the driver module docstring): the
-      float16 parity gate failed on a 496-residue structure, and the error was observed to grow
-      with system size (mechanism not established). Float16 is for screening or ranking only,
-      and selecting it requires ``allow_float16=True``.
+      ``"float16"`` is not validated for ThermoMPNN (see the driver module docstring):
+      ``thermo_mpnn_parity`` v1 runs ``0d1a8493``/``b5486e8d`` on ``1ubq.pdb`` missed the
+      ``1.5e-2`` band with ``0.0278`` max-abs (owner signed off ``thermo_mpnn_parity_v2`` with
+      ``float16_policy == "reported_not_graded"`` and zero ``[outcomes]`` changes), driver v1 run
+      ``f12f3209`` missed ``1.5e-2`` with ``0.048``, and driver v2 run ``18c1d29c`` missed on the
+      496-residue held-out ``ho1`` (``1SMD.pdb``) with ``0.3995`` vs tolerance ``0.1499``. Error
+      was observed to grow with system size (mechanism not established). Float16 is for screening
+      or ranking only, and selecting it requires ``allow_float16=True``.
   allow_float16 : bool
-      Explicit bypass for ``dtype="float16"``. Float16 fails the ThermoMPNN parity band (v1 run
-      f12f3209 missed 1.5e-2 with 0.048; v2 run 18c1d29c ho1 d_ddg 0.3995 vs 0.1499), so
-      ``dtype="float16"`` raises ``ValueError`` unless this is ``True``. A bypassed call still
-      emits a ``UserWarning``. Has no effect with ``dtype="float32"``.
+      Explicit bypass for ``dtype="float16"``. Float16 fails the ThermoMPNN parity band
+      (``0d1a8493``/``b5486e8d`` ``0.0278`` on ``1ubq.pdb``; ``f12f3209`` ``0.048``; ``18c1d29c``
+      ``ho1`` ``d_ddg`` ``0.3995`` vs ``0.1499``), so ``dtype="float16"`` raises ``ValueError``
+      unless this is ``True``. A bypassed call still emits a ``UserWarning``. Has no effect with
+      ``dtype="float32"``.
   ensemble : bool
       Whether to average across all 3 v2 ensemble members when using v2/D.
+  chains : tuple[str, ...] | None
+      Chain IDs to load and score (upstream ``v2_ssm.py --chains``). ``None`` (or empty) uses all
+      chains in the structure; missing chains raise ``ValueError``. Lists are coerced to tuples
+      for hashability and JSON round-trip.
+  threshold : float | None
+      Optional ΔΔG cutoff in kcal/mol (upstream ``v2_ssm.py --threshold``, whose CLI default is
+      ``-0.5``). ``None`` (aminx default) returns all predictions unfiltered; when set, raw
+      predictions strictly greater than ``threshold`` (``raw_ddg > threshold``) are masked to
+      ``NaN`` before ``ss_penalty`` is added (matching upstream ``v2_ssm.py:322,348,383,508-509``)
+      while keeping dense output shapes intact.
+  ss_penalty : bool
+      When ``True``, apply the upstream disulfide-breakage penalty (``v2_ssm.py --ss_penalty``,
+      ``ssm_utils.py:disulfide_penalty``): detect disulfide-engaged cysteines via pairwise
+      SG-SG distance ``0 < d < 3.0`` Å and add ``+2.0`` kcal/mol to any non-wild-type mutation
+      disrupting a disulfide residue (applied once per double mutant via logical OR across both
+      mutated positions). Applied after ``threshold`` filtering on raw predictions without
+      re-thresholding (so entries already masked to ``NaN`` remain ``NaN``, while surviving
+      disulfide mutations shift by ``+2.0`` kcal/mol).
   """
 
   checkpoint_id: str | None = None
@@ -475,9 +502,12 @@ class ThermoMPNNOptions:
   dtype: Literal["float32", "float16"] = "float32"
   ensemble: bool = True
   allow_float16: bool = False
+  chains: tuple[str, ...] | None = None
+  threshold: float | None = None
+  ss_penalty: bool = False
 
   def __post_init__(self) -> None:
-    """Reject unknown ``mode`` or ``dtype`` values at construction time."""
+    """Validate and normalize ThermoMPNN options at construction time."""
     if self.mode not in ("single", "double"):
       msg = f"Unknown ThermoMPNN mode {self.mode!r}. Use 'single' or 'double'."
       raise ValueError(msg)
@@ -486,6 +516,36 @@ class ThermoMPNNOptions:
       raise ValueError(msg)
     if self.dtype == "float16" and not self.allow_float16:
       raise ValueError(_FLOAT16_REFUSAL)
+    if self.chains is not None:
+      if isinstance(self.chains, (str, bytes)) or not isinstance(self.chains, Sequence):
+        msg = (
+          "chains must be a sequence of chain ID strings (e.g. ('A',)) or None, "
+          f"got {type(self.chains).__name__}"
+        )
+        raise TypeError(msg)
+      normalized: list[str] = []
+      for item in self.chains:
+        if not isinstance(item, str):
+          msg = f"chains entries must be str, got {type(item).__name__}"
+          raise TypeError(msg)
+        stripped = item.strip()
+        if not stripped:
+          msg = "chains entries must be non-empty chain IDs"
+          raise ValueError(msg)
+        normalized.append(stripped)
+      object.__setattr__(self, "chains", tuple(normalized))
+    if self.threshold is not None:
+      if isinstance(self.threshold, bool) or not isinstance(self.threshold, (int, float)):
+        msg = f"threshold must be a float or None, got {type(self.threshold).__name__}"
+        raise TypeError(msg)
+      threshold_val = float(self.threshold)
+      if math.isnan(threshold_val):
+        msg = "threshold must not be NaN"
+        raise ValueError(msg)
+      object.__setattr__(self, "threshold", threshold_val)
+    if not isinstance(self.ss_penalty, bool):
+      msg = f"ss_penalty must be a bool, got {type(self.ss_penalty).__name__}"
+      raise TypeError(msg)
 
 
 @dataclass(frozen=True)

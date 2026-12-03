@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **ThermoMPNN upstream SSM knobs `chains`, `threshold`, and `ss_penalty`** (#3221):
+  - `ThermoMPNNOptions.chains: tuple[str, ...] | None = None` restricts loaded and scored chains to the listed chain IDs in requested order (upstream `v2_ssm.py --chains`), raising `ValueError` if any requested chain is absent.
+  - `ThermoMPNNOptions.threshold: float | None = None` masks raw ΔΔG predictions strictly above `threshold` (`raw_ddg > threshold`) to `NaN` across single and double outputs before `ss_penalty` is added (matching upstream `v2_ssm.py:322,348,383,508-509`) while keeping dense sink array shapes intact (`None` leaves all predictions unfiltered; upstream CLI defaults to `-0.5`).
+  - `ThermoMPNNOptions.ss_penalty: bool = False` applies the upstream disulfide-breakage penalty (`v2_ssm.py --ss_penalty`, `thermompnn/ssm_utils.py:disulfide_penalty`): detects disulfide-engaged cysteines via pairwise `SG`–`SG` distance `0 < d < 3.0` Å and adds `+2.0` kcal/mol to any non-wild-type mutation disrupting a disulfide site (once per double mutant via logical OR across both sites), applied after raw `threshold` filtering without re-thresholding so masked `NaN` entries stay `NaN` while surviving disulfide mutations shift by `+2.0` kcal/mol.
+  - Full `spec_json` round-trip serialization (`list[str]` <-> `tuple[str, ...]`) and knob-semantics coverage in `tests/knob_semantics/test_thermo_mpnn_knobs.py`.
+- **Descriptive migration errors for removed `FAMPNNOptions` and `AntiBMPNNOptions` keys** (#3427): `options_from_json_value` (`aminx.run.spec_json`) now raises `SpecJSONDecodeError` (a `ValueError` subclass) naming each removed legacy field and its replacement/removal guidance instead of a generic unknown-field error.
+
+### Migration: `FAMPNNOptions` & `AntiBMPNNOptions` (#3427)
+
+The Phase 4 real-oracle parity update (`4e788906`, PR #269) aligned `FAMPNNOptions` and `AntiBMPNNOptions` to their upstream reference surfaces. Saved JSON specs or caller dicts referencing the legacy keys now fail loudly with a descriptive `SpecJSONDecodeError` (`ValueError`) on decode.
+
+**`FAMPNNOptions` — removed keys:**
+
+| Removed key | Previous default | Migration |
+| :--- | :--- | :--- |
+| `sigma_min` | `0.002` | Removed — the Karras EDM noise schedule is defined by the checkpoint. Configure `scn_timestep_mode`, `scn_t_start`, `scn_t_end` (and `s_t_min`/`s_t_max` for churn bounds). |
+| `sigma_max` | `80.0` | Removed — same as `sigma_min`. |
+| `rho` | `7.0` | Removed — same as `sigma_min`; use `scn_timestep_mode`. |
+| `pack_each_step` | `True` | Removed — replaced by upstream `seq_only: bool = False` (inverted polarity: `pack_each_step=False` -> `seq_only=True`), `repack_last: bool = True`, and `psce_threshold: float | None = 0.3`. |
+
+**`FAMPNNOptions` — changed defaults:**
+
+| Field | Previous default | New default | Reason |
+| :--- | ---: | ---: | :--- |
+| `num_seq_steps` | `8` | `100` | Matches upstream `configs/seq_design.yaml` (`timestep_schedule.num_steps: 100`). |
+| `num_scn_steps` | `18` | `50` | Matches upstream `configs/seq_design.yaml` (`scn_diffusion.num_steps: 50`). |
+
+Pass `num_seq_steps=8, num_scn_steps=18` explicitly if you need the earlier fast-step counts.
+
+**`AntiBMPNNOptions` — removed keys (none had an upstream AntiBMPNN counterpart):**
+
+Note: `AntiBMPNNOptions` and these keys were never shipped on `RunSpecification` on `main`; the descriptive `SpecJSONDecodeError` (`ValueError`) migration errors guard direct `options_from_json_value(AntiBMPNNOptions, ...)` API calls.
+
+| Removed key | Previous default | Migration |
+| :--- | :--- | :--- |
+| `checkpoint_id` | `None` | Set `RunSpecification.checkpoint_id` (e.g. `"antibmpnn_v_48_000"` ... `"antibmpnn_v_48_030"`). |
+| `cdr_scheme` | `"chothia"` | Removed; use `aminx.model.cdr_bias` directly if CDR frequency bias is desired. |
+| `heavy_chain_id` | `0` | Removed; use standard ProteinMPNN chain controls. |
+| `light_chain_id` | `1` | Removed; use standard ProteinMPNN chain controls. |
+| `cdr_bias_weight` | `1.0` | Removed; use `aminx.model.cdr_bias.make_cdr_bias_logit_transform`. |
+| `compute_descriptors` | `True` | Removed; call `aminx.families.antibmpnn.design_descriptors(sequences, AntiBMPNNOptions(descriptor_start=..., descriptor_end=...))` explicitly. |
+
+`AntiBMPNNOptions` now carries only `descriptor_start: int | None = None` and `descriptor_end: int | None = None` (upstream `helper_scripts/parsing_design_result.py --start/--end`).
+
+### Documentation & Parity Sign-Off
+
+- **ThermoMPNN `thermo_mpnn_parity_v2` float16 sign-off & figure harmonization** (#3426): owner signed off `float16_policy == "reported_not_graded"` with zero `[outcomes]` changes; `scripts/parity/thermo_mpnn_parity_v2.bth.toml` is left byte-unchanged so existing ledger run digests (`default_sidecar_digest`) remain valid. Harmonized all three float16 parity figures across `src/aminx/run/options.py`, `src/aminx/families/thermo_mpnn/driver.py`, and `docs/MODEL_FAMILIES.md`: `0.0278` max-abs on `1ubq.pdb` (`thermo_mpnn_parity` v1 runs `0d1a8493`/`b5486e8d`), `0.048` on `1ubq.pdb` (`thermo_mpnn_driver_f16` v1 run `f12f3209`), and `0.3995` on 496-residue `ho1`/`1SMD.pdb` (`thermo_mpnn_driver_f16_v2` v2 run `18c1d29c` `d_ddg` vs tolerance `0.1499`).
+
 ## 0.6.0 (2026-11-30)
 
 ### Added
