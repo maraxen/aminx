@@ -336,11 +336,14 @@ def _validate_spec_constraints_early(spec: Any) -> None:  # noqa: ANN401
   raw_fp = getattr(spec, "fixed_positions", None)
   raw_fm = getattr(spec, "fixed_mask", None)
   raw_ft = getattr(spec, "fixed_tokens", None)
-  _parse_fixed_positions_spec(raw_fp, num_l=None)
-  _parse_fixed_mask_spec(raw_fm, num_l=None)
-  _parse_fixed_tokens_spec(raw_ft, num_l=None)
-  if raw_ft is not None and raw_fp is None and raw_fm is None:
-    msg = "fixed_tokens requires fixed_positions or fixed_mask to select which positions are fixed"
+  fp_idxs = _parse_fixed_positions_spec(raw_fp, num_l=None)
+  fm_mask = _parse_fixed_mask_spec(raw_fm, num_l=None)
+  ft_aminx = _parse_fixed_tokens_spec(raw_ft, num_l=None)
+  has_selected_pos = (fp_idxs is not None and fp_idxs.size > 0) or (
+    fm_mask is not None and bool(np.any(fm_mask > 0.0))
+  )
+  if ft_aminx is not None and not has_selected_pos:
+    msg = "fixed_tokens requires fixed_positions or fixed_mask to select at least one fixed position"
     raise ValueError(msg)
   _parse_bias_aminx_to_fampnn(getattr(spec, "bias", None), num_l=None)
   _validate_omit_aa_early(spec)
@@ -428,6 +431,13 @@ class _FAMPNNStages:
     self,
     prepared: tuple[FAMPNNPrepared, ...],
   ) -> Mapping[str, jax.Array]:
+    """Run ``score:logits`` / ``score:nll`` on prepared structures.
+
+    Conditions on fixed positions (``seq_mask = 1.0`` at positions selected by ``fixed_positions``,
+    ``fixed_mask``, or ``fampnn.fixed_pos_seq``, defaulting to all-zero when unset). Positions
+    mutated via ``fixed_tokens`` have stale native sidechain atoms masked out and evaluate NLL at
+    the mutant token. Spec-level ``(L,)`` constraint arrays apply to single-length (``L``) batches.
+    """
     logit_rows: list[jax.Array] = []
     nll_rows: list[jax.Array] = []
     for item in prepared:
@@ -839,6 +849,18 @@ def _resolve_fixed_constraints(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
   """Resolve ``fixed_pos_seq``, ``fixed_pos_scn``, ``fixed_positions``, ``fixed_mask``, and ``fixed_tokens``.
 
+  Notes
+  -----
+  - In ``mode="packing"`` (``sidechain_pack``), partial selectors restrict packing to the selected
+    sequence positions and leave unfixed residues as ``X`` with empty sidechains (matching upstream
+    FAMPNN ``override_masks``). An empty selector (unset, ``fixed_positions=[]``, or all-zero
+    ``fixed_mask``) defaults to ``aov = 1`` so all native residues are packed.
+  - In ``mode="score"``, fixed positions (including ``fixed_pos_seq``) set ``seq_mask = 1.0``
+    (defaulting to all-zero when unset); mutated ``fixed_tokens`` sites zero stale native sidechain
+    atoms in ``atom37_mask`` and evaluate NLL at the mutant token.
+  - Spec-level ``(L,)`` / ``(L, 21)`` constraint arrays (``fixed_mask``, ``fixed_tokens``, ``bias``)
+    apply to single-length (``L``) batches.
+
   Returns ``(aov, sov, aatype_fampnn, aatype_aminx, atom37_mask, missing_atom_mask)``.
   """
   num_l = int(item.atom37_xyz.shape[0])
@@ -851,9 +873,6 @@ def _resolve_fixed_constraints(
   fp_idxs = _parse_fixed_positions_spec(raw_fp, num_l=num_l)
   fm_mask = _parse_fixed_mask_spec(raw_fm, num_l=num_l)
   ft_aminx = _parse_fixed_tokens_spec(raw_ft, num_l=num_l)
-  if ft_aminx is not None and raw_fp is None and raw_fm is None:
-    msg = "fixed_tokens requires fixed_positions or fixed_mask to select which positions are fixed"
-    raise ValueError(msg)
 
   spec_seq_mask = np.zeros((num_l,), dtype=np.float32)
   if fp_idxs is not None and fp_idxs.size > 0:
@@ -861,10 +880,14 @@ def _resolve_fixed_constraints(
   if fm_mask is not None:
     spec_seq_mask = np.maximum(spec_seq_mask, fm_mask)
 
+  if ft_aminx is not None and not bool(np.any(spec_seq_mask > 0.0)):
+    msg = "fixed_tokens requires fixed_positions or fixed_mask to select at least one fixed position"
+    raise ValueError(msg)
+
   aa_fampnn, aa_aminx = _resolve_fixed_tokens_override(item, opt_seq_mask, spec_seq_mask, ft_aminx)
 
   if mode == "packing":
-    has_selector = bool(opt.fixed_pos_seq) or raw_fm is not None or (fp_idxs is not None and fp_idxs.size > 0)
+    has_selector = bool(opt.fixed_pos_seq) or bool(np.any(spec_seq_mask > 0.0))
     aov = np.maximum(opt_seq_mask, spec_seq_mask) if has_selector else np.ones((num_l,), dtype=np.float32)
   else:
     aov = np.maximum(opt_seq_mask, spec_seq_mask)

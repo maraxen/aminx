@@ -275,6 +275,8 @@ def test_dual_fixed_pos_seq_and_generic_fixed_constraints() -> None:
     ({"fixed_mask": [0.5] * NUM_L}, ValueError, "binary"),
     ({"fixed_mask": [float("nan")] + [0.0] * (NUM_L - 1)}, ValueError, "finite"),
     ({"fixed_tokens": [0] * NUM_L}, ValueError, "requires fixed_positions or fixed_mask"),
+    ({"fixed_positions": [], "fixed_tokens": [0] * NUM_L}, ValueError, "select at least one fixed position"),
+    ({"fixed_mask": [0] * NUM_L, "fixed_tokens": [0] * NUM_L}, ValueError, "select at least one fixed position"),
     ({"fixed_positions": [0], "fixed_tokens": [0, 1]}, ValueError, r"expects shape \(8,\)"),
     ({"fixed_positions": [0], "fixed_tokens": [0.0] * NUM_L}, ValueError, "integer amino-acid tokens"),
     ({"fixed_positions": [0], "fixed_tokens": [21] + [0] * (NUM_L - 1)}, ValueError, r"must be in \[0, 20\]"),
@@ -620,3 +622,39 @@ def test_sidechain_pack_honors_fixed_positions_and_fixed_tokens() -> None:
   assert int(seq[0]) == AMINX_ALPHABET.index("W")
   assert int(seq[1]) == AMINX_ALPHABET.index("A")
   assert int(seq[2]) == AMINX_ALPHABET.index("X")
+
+
+def test_sidechain_pack_all_zero_fixed_mask_packs_all_native_residues() -> None:
+  """Explicit all-zero ``fixed_mask`` matches ``fixed_positions=[]`` and ``fixed_mask=None`` in packing."""
+  opt = FAMPNNOptions(num_scn_steps=SCN_STEPS)
+  out_default = _run(
+    SimpleNamespace(random_seed=1, num_samples_per_pdb=1, fampnn=opt),
+    purpose="sidechain_pack",
+  )
+  out_empty_pos = _run(
+    SimpleNamespace(random_seed=1, num_samples_per_pdb=1, fampnn=opt, fixed_positions=[]),
+    purpose="sidechain_pack",
+  )
+  out_zero_mask = _run(
+    SimpleNamespace(
+      random_seed=1,
+      num_samples_per_pdb=1,
+      fampnn=opt,
+      fixed_mask=np.zeros((NUM_L,), dtype=np.float32),
+    ),
+    purpose="sidechain_pack",
+  )
+
+  for out in (out_empty_pos, out_zero_mask):
+    np.testing.assert_array_equal(np.asarray(out["sequences"]), np.asarray(out_default["sequences"]))
+    np.testing.assert_allclose(
+      np.asarray(out["packed_atom37_xyz"]),
+      np.asarray(out_default["packed_atom37_xyz"]),
+      atol=1e-6,
+    )
+  # All native residues are packed (none left as X and sidechains populated)
+  seq = np.asarray(out_zero_mask["sequences"])[0, 0]
+  np.testing.assert_array_equal(seq, np.asarray(FX.aatype_a))
+  assert np.all(seq != AMINX_ALPHABET.index("X"))
+  scn = np.asarray(out_zero_mask["packed_atom37_xyz"])[0, 0, :, np.asarray(NON_BB_IDXS_ARR)]
+  assert np.any(scn != 0.0)
