@@ -152,6 +152,15 @@ class ArithmeticMeanLogits(eqx.Module):
     return result
 
 
+def _as_temperature_array(value: float | Float[Array, ""]) -> Float[Array, ""]:
+  """Convert scalar temperature to a non-weak floating JAX array leaf."""
+  if isinstance(value, (int, float)):
+    return jnp.asarray(value, dtype=jnp.float32)
+  arr = jnp.asarray(value)
+  target_dtype = arr.dtype if jnp.issubdtype(arr.dtype, jnp.floating) else jnp.float32
+  return arr.astype(target_dtype)
+
+
 @LOGIT_STRATEGIES.register("geometric_mean")
 class GeometricMeanLogits(eqx.Module):
   """Weighted geometric mean across states.
@@ -163,8 +172,8 @@ class GeometricMeanLogits(eqx.Module):
   ----------
   weights : Float[Array, "S"]
       Per-state weights. S = number of states. Traced JAX leaf.
-  temperature : float
-      Temperature scaling factor. Static (not a JAX array). Default: 1.0.
+  temperature : Float[Array, ""]
+      Temperature scaling factor. Traced JAX leaf. Default: 1.0.
 
   References
   ----------
@@ -175,7 +184,7 @@ class GeometricMeanLogits(eqx.Module):
   """
 
   weights: Float[Array, "S"]
-  temperature: float = eqx.field(static=True, default=1.0)
+  temperature: Float[Array, ""] = eqx.field(converter=_as_temperature_array, default=1.0)
 
   def __call__(
     self,
@@ -483,7 +492,7 @@ class TieGroupProductOfExperts(eqx.Module):
 
 def make_stage_set(
   strategy: str = "arithmetic_mean",
-  strategy_temperature: float = 1.0,
+  strategy_temperature: float | Float[Array, ""] = 1.0,
   state_weights: jax.Array | None = None,
   decoder_sink: tuple = (),
   sharpness: float | None = 1.0,
@@ -494,7 +503,7 @@ def make_stage_set(
   ----------
   strategy : str
       Key into LOGIT_STRATEGIES (``"arithmetic_mean"``, ``"geometric_mean"``, ``"product"``).
-  strategy_temperature : float
+  strategy_temperature : float | Float[Array, ""]
       Temperature forwarded to strategies that accept it (e.g. GeometricMeanLogits).
   state_weights : jax.Array or None
       Per-state mixing proportions. When None, defaults to uniform weights of
