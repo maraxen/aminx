@@ -393,6 +393,14 @@ def _default_campaign_max_length() -> int:
   return int(next(f.default for f in fields(SamplingSpecification) if f.name == "max_length"))
 
 
+class _CampaignOutputError(ValueError):
+  """Invalid campaign output-structure options (mode / logits flags / memory budget)."""
+
+
+_CAMPAIGN_OUTPUT_MODES = frozenset({"sequences", "sequences_and_logits"})
+_OMIT_AA_ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
+
+
 def _validate_max_length(max_length: int | None) -> int | None:
   if max_length is not None and (
     isinstance(max_length, bool) or not isinstance(max_length, int) or max_length <= 0
@@ -400,6 +408,224 @@ def _validate_max_length(max_length: int | None) -> int | None:
     msg = f"--max-length must be a positive integer (> 0), got {max_length!r}."
     raise ValueError(msg)
   return max_length
+
+
+def _resolve_campaign_output_settings(
+  base_spec: SamplingSpecification,
+  *,
+  campaign_output_mode: str | None = None,
+  return_logits: bool | None = None,
+  allow_logits_in_campaign: bool | None = None,
+  logits_memory_budget_mb: int | None = None,
+) -> tuple[bool, bool, int | None]:
+  """Resolve campaign output-structure settings into ``(return_logits, allow_logits, budget_mb)``.
+
+  Default mode (``"sequences"`` or unset) keeps ``return_logits=False`` so existing campaign
+  unit input hashes stay unchanged.
+  """
+  mode: str | None = None
+  if campaign_output_mode is not None:
+    mode = str(campaign_output_mode).strip()
+    if mode not in _CAMPAIGN_OUTPUT_MODES:
+      choices = ", ".join(sorted(_CAMPAIGN_OUTPUT_MODES))
+      msg = f"campaign_output_mode must be one of {{{choices}}}, got {campaign_output_mode!r}."
+      raise _CampaignOutputError(msg)
+
+  effective_budget = (
+    logits_memory_budget_mb
+    if logits_memory_budget_mb is not None
+    else base_spec.logits_memory_budget_mb
+  )
+  if effective_budget is not None and (
+    isinstance(effective_budget, bool)
+    or not isinstance(effective_budget, int)
+    or effective_budget <= 0
+  ):
+    msg = f"--logits-memory-budget-mb must be a positive integer (> 0), got {effective_budget!r}."
+    raise _CampaignOutputError(msg)
+
+  if mode == "sequences_and_logits":
+    if return_logits is False:
+      msg = (
+        "Conflicting options: campaign_output_mode='sequences_and_logits' cannot be "
+        "combined with return_logits=False."
+      )
+      raise _CampaignOutputError(msg)
+    if allow_logits_in_campaign is False:
+      msg = (
+        "Conflicting options: campaign_output_mode='sequences_and_logits' cannot be "
+        "combined with allow_logits_in_campaign=False."
+      )
+      raise _CampaignOutputError(msg)
+    if effective_budget is None:
+      msg = (
+        "campaign_output_mode='sequences_and_logits' requires --logits-memory-budget-mb (> 0) "
+        "to bound per-unit logit memory."
+      )
+      raise _CampaignOutputError(msg)
+    return True, True, int(effective_budget)
+
+  if return_logits is True:
+    if mode == "sequences":
+      msg = (
+        "Conflicting options: campaign_output_mode='sequences' cannot be combined with "
+        "return_logits=True; use --campaign-output-mode sequences_and_logits."
+      )
+      raise _CampaignOutputError(msg)
+    eff_allow = (
+      allow_logits_in_campaign
+      if allow_logits_in_campaign is not None
+      else base_spec.allow_logits_in_campaign
+    )
+    if not eff_allow:
+      msg = (
+        "return_logits=True in a campaign requires allow_logits_in_campaign=True "
+        "(or --campaign-output-mode sequences_and_logits) and --logits-memory-budget-mb (> 0)."
+      )
+      raise _CampaignOutputError(msg)
+    if effective_budget is None:
+      msg = (
+        "return_logits=True in a campaign requires --logits-memory-budget-mb (> 0) "
+        "to be explicitly set."
+      )
+      raise _CampaignOutputError(msg)
+    return True, True, int(effective_budget)
+
+  # Default (mode unset or "sequences", or return_logits=False): logits stay OFF, exactly as
+  # before this surface existed, so existing unit input hashes do not move.
+  eff_allow = (
+    bool(allow_logits_in_campaign)
+    if allow_logits_in_campaign is not None
+    else base_spec.allow_logits_in_campaign
+  )
+  return False, eff_allow, (int(effective_budget) if effective_budget is not None else None)
+
+
+def _parse_omit_aa(values: Sequence[str] | str | None) -> tuple[str, ...]:
+  """Parse global ``--omit-aa`` tokens into canonical deduped single uppercase letters."""
+  if values is None:
+    return ()
+  raw_items = [values] if isinstance(values, str) else list(values)
+  if not raw_items:
+    return ()
+  seen: dict[str, None] = {}
+  for raw in raw_items:
+    pieces = [piece for piece in re.split(r"[\s,]+", str(raw).strip()) if piece]
+    if not pieces:
+      msg = (
+        "--omit-aa cannot be empty; provide amino acid letters from "
+        f"{_OMIT_AA_ALPHABET!r} (e.g. --omit-aa CM or --omit-aa C --omit-aa M)."
+      )
+      raise ValueError(msg)
+    for piece in pieces:
+      for ch in piece:
+        upper = ch.upper()
+        if upper not in _OMIT_AA_ALPHABET:
+          msg = (
+            f"--omit-aa contains invalid amino acid letter {ch!r}; "
+            f"expected letters from {_OMIT_AA_ALPHABET!r}."
+          )
+          raise ValueError(msg)
+        seen.setdefault(upper, None)
+  return tuple(seen.keys())
+
+
+def _normalize_omit_aa_per_position(mapping: Mapping[Any, Any]) -> dict[int, str]:
+  """Validate and normalize a ``{position: letters}`` omit mapping."""
+  normalized: dict[int, str] = {}
+  for raw_pos, raw_letters in mapping.items():
+    if isinstance(raw_pos, bool):
+      msg = f"--omit-aa-per-position residue index must be a non-negative integer, got {raw_pos!r}."
+      raise ValueError(msg)  # noqa: TRY004 -- user-input error; the CLI maps ValueError to a usage error
+    try:
+      pos = int(raw_pos) if isinstance(raw_pos, int) else int(str(raw_pos).strip())
+    except (TypeError, ValueError) as exc:
+      msg = f"--omit-aa-per-position residue index must be a non-negative integer, got {raw_pos!r}."
+      raise ValueError(msg) from exc
+    if pos < 0:
+      msg = f"--omit-aa-per-position residue index must be >= 0, got {raw_pos!r}."
+      raise ValueError(msg)
+    if isinstance(raw_letters, str):
+      raw_tokens = [raw_letters]
+    elif isinstance(raw_letters, list | tuple) and all(isinstance(x, str) for x in raw_letters):
+      raw_tokens = list(raw_letters)
+    else:
+      msg = (
+        f"--omit-aa-per-position value for index {pos} must be a string of amino acid letters "
+        f"(or list of letters), got {raw_letters!r}."
+      )
+      raise ValueError(msg)
+    seen: dict[str, None] = {}
+    for token in raw_tokens:
+      for piece in re.split(r"[\s,]+", token.strip()):
+        for ch in piece:
+          upper = ch.upper()
+          if upper not in _OMIT_AA_ALPHABET:
+            msg = (
+              f"--omit-aa-per-position at index {pos} contains invalid amino acid letter {ch!r}; "
+              f"expected letters from {_OMIT_AA_ALPHABET!r}."
+            )
+            raise ValueError(msg)
+          seen.setdefault(upper, None)
+    normalized[pos] = "".join(seen.keys())
+  return normalized
+
+
+def _parse_omit_aa_per_position(
+  raw: str | Path | Mapping[Any, Any] | None,
+) -> dict[int, str] | None:
+  """Parse ``--omit-aa-per-position`` from a JSON string, path to a JSON file, or mapping."""
+  if raw is None:
+    return None
+  if isinstance(raw, Mapping):
+    return _normalize_omit_aa_per_position(raw)
+  if isinstance(raw, Path):
+    if not raw.is_file():
+      msg = f"--omit-aa-per-position file not found: {raw}"
+      raise ValueError(msg)
+    try:
+      parsed = json.loads(raw.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+      msg = f"--omit-aa-per-position file {raw} is not valid JSON: {exc}"
+      raise ValueError(msg) from exc
+  else:
+    stripped = str(raw).strip()
+    if not stripped:
+      msg = (
+        "--omit-aa-per-position cannot be empty; pass a JSON object string "
+        "(e.g. '{\"0\": \"CP\"}') or path to a JSON file."
+      )
+      raise ValueError(msg)
+    if stripped.startswith("{"):
+      try:
+        parsed = json.loads(stripped)
+      except json.JSONDecodeError as exc:
+        msg = f"--omit-aa-per-position is not valid JSON: {exc}"
+        raise ValueError(msg) from exc
+    else:
+      candidate = Path(stripped)
+      if candidate.is_file():
+        try:
+          parsed = json.loads(candidate.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+          msg = f"--omit-aa-per-position file {candidate} is not valid JSON: {exc}"
+          raise ValueError(msg) from exc
+      else:
+        try:
+          parsed = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+          msg = (
+            "--omit-aa-per-position must be a JSON object string (e.g. '{\"0\": \"CP\"}') "
+            f"or path to an existing JSON file; could not load {raw!r}."
+          )
+          raise ValueError(msg) from exc
+  if not isinstance(parsed, dict):
+    msg = (
+      "--omit-aa-per-position must decode to a JSON object mapping integer residue indices "
+      f"to amino acid letters, got {type(parsed).__name__}."
+    )
+    raise ValueError(msg)  # noqa: TRY004 -- user-input error; the CLI maps ValueError to a usage error
+  return _normalize_omit_aa_per_position(parsed)
 
 
 def _validate_sampling_spec_lengths(
@@ -446,6 +672,25 @@ def _validate_sampling_spec_lengths(
         f"(shape {arr.shape}), which does not match sampling_spec.max_length={max_length}."
       )
       raise ValueError(msg)
+
+
+def _validate_sampling_spec_logits(spec_payload: Mapping[str, Any], *, row_hash: str) -> None:
+  """A row that stores logits must opt in and carry a positive memory budget (#2136)."""
+  if not bool(spec_payload.get("return_logits")):
+    return
+  if not bool(spec_payload.get("allow_logits_in_campaign")):
+    msg = (
+      f"Row {row_hash} sets sampling_spec.return_logits=True without "
+      "allow_logits_in_campaign=True."
+    )
+    raise ValueError(msg)
+  budget = spec_payload.get("logits_memory_budget_mb")
+  if budget is None or isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+    msg = (
+      f"Row {row_hash} sets sampling_spec.return_logits=True with invalid "
+      f"logits_memory_budget_mb={budget!r}; must be a positive integer (> 0)."
+    )
+    raise ValueError(msg)
 
 
 def validate_manifest_rows(rows: list[dict[str, Any]]) -> None:
@@ -528,6 +773,7 @@ def validate_manifest_rows(rows: list[dict[str, Any]]) -> None:
         raise ValueError(msg)
     if isinstance(spec_payload, Mapping):
       _validate_sampling_spec_lengths(spec_payload, row_hash=row_hash)
+      _validate_sampling_spec_logits(spec_payload, row_hash=row_hash)
 
 
 def write_manifest(
@@ -1579,6 +1825,12 @@ def plan_campaign_manifest(  # noqa: PLR0915
   fixed_arms: Mapping[str, Any] | None = None,
   state_weight_profiles: Mapping[str, Any] | Sequence[str] = ("equal",),
   backends: Sequence[str | BackendArmSpec] | None = None,
+  campaign_output_mode: str | None = None,
+  return_logits: bool | None = None,
+  allow_logits_in_campaign: bool | None = None,
+  logits_memory_budget_mb: int | None = None,
+  omit_aa: Sequence[str] | str | None = None,
+  omit_aa_per_position: Mapping[int, str] | str | Path | None = None,
   planner_version: str = "planner_v1",
   dataset_fingerprint: str = "unknown",
   environment_image: str = "unknown",
@@ -1606,6 +1858,20 @@ def plan_campaign_manifest(  # noqa: PLR0915
     Parameter ``state_weight_profiles``.
   backends : Sequence[str | BackendArmSpec] | None
     Parameter ``backends``.
+  campaign_output_mode : str | None
+    Campaign output structure: ``"sequences"`` (default, ``return_logits=False``) or
+    ``"sequences_and_logits"`` (sets ``return_logits=True`` and
+    ``allow_logits_in_campaign=True``; requires positive ``logits_memory_budget_mb``).
+  return_logits : bool | None
+    Explicit override for ``SamplingSpecification.return_logits``.
+  allow_logits_in_campaign : bool | None
+    Explicit override for ``SamplingSpecification.allow_logits_in_campaign``.
+  logits_memory_budget_mb : int | None
+    Maximum per-unit memory budget in MB (> 0) for storing logits when enabled.
+  omit_aa : Sequence[str] | str | None
+    Optional global amino acid letters to omit at designed positions.
+  omit_aa_per_position : Mapping[int, str] | str | Path | None
+    Optional per-position omit mapping (0-based residue index -> letters), JSON string, or JSON file path.
   planner_version : str
     Parameter ``planner_version``.
   dataset_fingerprint : str
@@ -1631,6 +1897,16 @@ def plan_campaign_manifest(  # noqa: PLR0915
   if samples_chunk_size <= 0:
     msg = "samples_chunk_size must be positive."
     raise ValueError(msg)
+
+  resolved_return_logits, resolved_allow_logits, resolved_logits_budget = (
+    _resolve_campaign_output_settings(
+      base_spec,
+      campaign_output_mode=campaign_output_mode,
+      return_logits=return_logits,
+      allow_logits_in_campaign=allow_logits_in_campaign,
+      logits_memory_budget_mb=logits_memory_budget_mb,
+    )
+  )
 
   # `{}` is a contradiction, not a default. Distinct from `None` ("I did not ask for fixing"),
   # which yields the no-arm row-set below. The predecessor silently returned ZERO rows for an
@@ -1659,6 +1935,23 @@ def plan_campaign_manifest(  # noqa: PLR0915
   resolved_arms = {
     label: _resolve_arm(label, src, length=arm_length) for label, src in arms.items()
   }
+
+  resolved_omit_aa = (
+    _parse_omit_aa(omit_aa) if omit_aa is not None else base_spec.run_spec.sampling.omit_aa
+  )
+  resolved_omit_aa_per_position = (
+    _parse_omit_aa_per_position(omit_aa_per_position)
+    if omit_aa_per_position is not None
+    else base_spec.run_spec.sampling.omit_aa_per_position
+  )
+  if resolved_omit_aa_per_position is not None:
+    for pos in resolved_omit_aa_per_position:
+      if pos < 0 or pos >= arm_length:
+        msg = (
+          f"omit_aa_per_position key {pos} is outside 0..{arm_length - 1} "
+          f"(max_length={arm_length})."
+        )
+        raise ValueError(msg)
 
   resolved_profiles = _resolve_state_weight_profiles(state_weight_profiles)
 
@@ -1728,7 +2021,9 @@ def plan_campaign_manifest(  # noqa: PLR0915
               base_spec,
               inputs=_normalize_inputs(base_spec.inputs),
               campaign_mode=True,
-              return_logits=False,
+              return_logits=resolved_return_logits,
+              allow_logits_in_campaign=resolved_allow_logits,
+              logits_memory_budget_mb=resolved_logits_budget,
               ligand_conditioning=ligand_on,
               sidechain_conditioning=sidechain_on,
               ligand_mpnn_use_side_chain_context=side_chain_context,
@@ -1737,6 +2032,8 @@ def plan_campaign_manifest(  # noqa: PLR0915
               state_weights=(
                 profile_weights if profile_weights is not None else base_spec.state_weights
               ),
+              omit_aa=resolved_omit_aa,
+              omit_aa_per_position=resolved_omit_aa_per_position,
               **backend_overrides,
             )
             for chunk_index, sample_start in enumerate(
@@ -1806,6 +2103,12 @@ def write_campaign_manifest(
   fixed_arms: Mapping[str, Any] | None = None,
   state_weight_profiles: Mapping[str, Any] | Sequence[str] = ("equal",),
   backends: Sequence[str | BackendArmSpec] | None = None,
+  campaign_output_mode: str | None = None,
+  return_logits: bool | None = None,
+  allow_logits_in_campaign: bool | None = None,
+  logits_memory_budget_mb: int | None = None,
+  omit_aa: Sequence[str] | str | None = None,
+  omit_aa_per_position: Mapping[int, str] | str | Path | None = None,
   planner_version: str = "planner_v1",
   dataset_fingerprint: str = "unknown",
   environment_image: str = "unknown",
@@ -1834,6 +2137,18 @@ def write_campaign_manifest(
     Parameter ``state_weight_profiles``.
   backends : Sequence[str | BackendArmSpec] | None
     Parameter ``backends``.
+  campaign_output_mode : str | None
+    Campaign output structure (``"sequences"`` or ``"sequences_and_logits"``).
+  return_logits : bool | None
+    Explicit override for ``SamplingSpecification.return_logits``.
+  allow_logits_in_campaign : bool | None
+    Explicit override for ``SamplingSpecification.allow_logits_in_campaign``.
+  logits_memory_budget_mb : int | None
+    Maximum per-unit memory budget in MB (> 0) for storing logits when enabled.
+  omit_aa : Sequence[str] | str | None
+    Optional global amino acid letters to omit at designed positions.
+  omit_aa_per_position : Mapping[int, str] | str | Path | None
+    Optional per-position omit mapping (0-based residue index -> letters), JSON string, or JSON file path.
   planner_version : str
     Parameter ``planner_version``.
   dataset_fingerprint : str
@@ -1860,6 +2175,12 @@ def write_campaign_manifest(
     fixed_arms=fixed_arms,
     state_weight_profiles=state_weight_profiles,
     backends=backends,
+    campaign_output_mode=campaign_output_mode,
+    return_logits=return_logits,
+    allow_logits_in_campaign=allow_logits_in_campaign,
+    logits_memory_budget_mb=logits_memory_budget_mb,
+    omit_aa=omit_aa,
+    omit_aa_per_position=omit_aa_per_position,
     planner_version=planner_version,
     dataset_fingerprint=dataset_fingerprint,
     environment_image=environment_image,
@@ -2637,6 +2958,12 @@ def plan_scale_ramp(
   fixed_arms: Mapping[str, Any] | None = None,
   state_weight_profiles: Mapping[str, Any] | Sequence[str] = ("equal",),
   backends: Sequence[str | BackendArmSpec] | None = None,
+  campaign_output_mode: str | None = None,
+  return_logits: bool | None = None,
+  allow_logits_in_campaign: bool | None = None,
+  logits_memory_budget_mb: int | None = None,
+  omit_aa: Sequence[str] | str | None = None,
+  omit_aa_per_position: Mapping[int, str] | str | Path | None = None,
   planner_version: str = "planner_v1",
   dataset_fingerprint: str = "unknown",
   environment_image: str = "unknown",
@@ -2665,6 +2992,18 @@ def plan_scale_ramp(
     Parameter ``state_weight_profiles``.
   backends : Sequence[str | BackendArmSpec] | None
     Parameter ``backends``.
+  campaign_output_mode : str | None
+    Campaign output structure (``"sequences"`` or ``"sequences_and_logits"``).
+  return_logits : bool | None
+    Explicit override for ``SamplingSpecification.return_logits``.
+  allow_logits_in_campaign : bool | None
+    Explicit override for ``SamplingSpecification.allow_logits_in_campaign``.
+  logits_memory_budget_mb : int | None
+    Maximum per-unit memory budget in MB (> 0) for storing logits when enabled.
+  omit_aa : Sequence[str] | str | None
+    Optional global amino acid letters to omit at designed positions.
+  omit_aa_per_position : Mapping[int, str] | str | Path | None
+    Optional per-position omit mapping (0-based residue index -> letters), JSON string, or JSON file path.
   planner_version : str
     Parameter ``planner_version``.
   dataset_fingerprint : str
@@ -2712,6 +3051,12 @@ def plan_scale_ramp(
       fixed_arms=fixed_arms,
       state_weight_profiles=state_weight_profiles,
       backends=backends,
+      campaign_output_mode=campaign_output_mode,
+      return_logits=return_logits,
+      allow_logits_in_campaign=allow_logits_in_campaign,
+      logits_memory_budget_mb=logits_memory_budget_mb,
+      omit_aa=omit_aa,
+      omit_aa_per_position=omit_aa_per_position,
       planner_version=planner_version,
       dataset_fingerprint=dataset_fingerprint,
       environment_image=environment_image,
@@ -3294,6 +3639,69 @@ def _add_residue_override_arguments(parser: argparse.ArgumentParser) -> None:
   )
 
 
+def _add_campaign_output_arguments(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    "--campaign-output-mode",
+    choices=("sequences", "sequences_and_logits"),
+    default="sequences",
+    help=(
+      "Campaign output structure: 'sequences' (default, compact: return_logits=False, omits "
+      "per-position (N, L, 21) float32 logits) or 'sequences_and_logits' (sets return_logits=True "
+      "and allow_logits_in_campaign=True). Memory tradeoff: storing logits scales host RAM and "
+      "disk by samples * L * 21 * 4 bytes, so 'sequences_and_logits' requires "
+      "--logits-memory-budget-mb (> 0)."
+    ),
+  )
+  parser.add_argument(
+    "--return-logits",
+    action=argparse.BooleanOptionalAction,
+    default=None,
+    help=(
+      "Explicitly store per-position logit tensors in campaign outputs. Requires "
+      "--allow-logits-in-campaign and --logits-memory-budget-mb (> 0); prefer "
+      "--campaign-output-mode sequences_and_logits."
+    ),
+  )
+  parser.add_argument(
+    "--allow-logits-in-campaign",
+    action=argparse.BooleanOptionalAction,
+    default=None,
+    help=(
+      "Opt in to storing logit tensors in campaign mode (guardrail against memory/disk blowup). "
+      "Automatically enabled by --campaign-output-mode sequences_and_logits."
+    ),
+  )
+  parser.add_argument(
+    "--logits-memory-budget-mb",
+    type=int,
+    default=None,
+    help=(
+      "Maximum per-unit memory budget (MB, > 0) for storing logits when enabled "
+      "(required with --campaign-output-mode sequences_and_logits or --return-logits)."
+    ),
+  )
+
+
+def _add_omit_aa_arguments(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    "--omit-aa",
+    action="append",
+    default=None,
+    help=(
+      "Global amino acid letters to omit at designed positions (e.g. --omit-aa ACG or "
+      "repeatable --omit-aa C --omit-aa M)."
+    ),
+  )
+  parser.add_argument(
+    "--omit-aa-per-position",
+    default=None,
+    help=(
+      "Per-position amino acids to omit: JSON object string (e.g. '{\"0\": \"CP\"}') or "
+      "path to a JSON file mapping 0-based residue index to amino acid letters."
+    ),
+  )
+
+
 def _add_plan_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
   parser = subparsers.add_parser("plan", help="Generate campaign manifest.")
   parser.add_argument("--inputs", required=True, help="Comma-separated input paths.")
@@ -3317,6 +3725,8 @@ def _add_plan_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
   )
   _add_state_weight_arguments(parser)
   _add_residue_override_arguments(parser)
+  _add_campaign_output_arguments(parser)
+  _add_omit_aa_arguments(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -3413,6 +3823,8 @@ def _add_ramp_plan_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   )
   _add_state_weight_arguments(parser)
   _add_residue_override_arguments(parser)
+  _add_campaign_output_arguments(parser)
+  _add_omit_aa_arguments(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -3438,11 +3850,19 @@ def _add_ramp_eval_parser(subparsers: argparse._SubParsersAction[argparse.Argume
 
 def _handle_plan_command(args: argparse.Namespace) -> int:
   _validate_max_length(args.max_length)
+  parsed_omit_aa = _parse_omit_aa(args.omit_aa)
+  parsed_omit_aa_per_position = _parse_omit_aa_per_position(args.omit_aa_per_position)
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
+    **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
+    **(
+      {"omit_aa_per_position": parsed_omit_aa_per_position}
+      if parsed_omit_aa_per_position is not None
+      else {}
+    ),
   )
   write_campaign_manifest(
     base_spec=base_spec,
@@ -3455,6 +3875,10 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
     state_weight_profiles=parse_state_weight_profiles(
       args.state_weight_profiles, args.state_weight_profile,
     ),
+    campaign_output_mode=args.campaign_output_mode,
+    return_logits=args.return_logits,
+    allow_logits_in_campaign=args.allow_logits_in_campaign,
+    logits_memory_budget_mb=args.logits_memory_budget_mb,
   )
   return 0
 
@@ -3506,11 +3930,19 @@ def _handle_gates_command(args: argparse.Namespace) -> int:
 
 def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
   _validate_max_length(args.max_length)
+  parsed_omit_aa = _parse_omit_aa(args.omit_aa)
+  parsed_omit_aa_per_position = _parse_omit_aa_per_position(args.omit_aa_per_position)
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
+    **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
+    **(
+      {"omit_aa_per_position": parsed_omit_aa_per_position}
+      if parsed_omit_aa_per_position is not None
+      else {}
+    ),
   )
   plan_payload = plan_scale_ramp(
     base_spec=base_spec,
@@ -3523,6 +3955,10 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
     state_weight_profiles=parse_state_weight_profiles(
       args.state_weight_profiles, args.state_weight_profile,
     ),
+    campaign_output_mode=args.campaign_output_mode,
+    return_logits=args.return_logits,
+    allow_logits_in_campaign=args.allow_logits_in_campaign,
+    logits_memory_budget_mb=args.logits_memory_budget_mb,
   )
   _emit_json(plan_payload, args.plan_path)
   return 0

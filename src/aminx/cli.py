@@ -73,6 +73,13 @@ class LockBackend(StrEnum):
   distributed = "distributed"
 
 
+class CampaignOutputMode(StrEnum):
+  """Output structure choices for campaign planning commands."""
+
+  sequences = "sequences"
+  sequences_and_logits = "sequences_and_logits"
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -128,6 +135,41 @@ def _parse_tied_positions(
       raise typer.BadParameter(msg)
     pairs.append((int(parts[0]), int(parts[1])))
   return pairs
+
+
+def _parse_omit_aa_option(values: list[str] | None) -> tuple[str, ...]:
+  """Parse repeatable ``--omit-aa`` CLI tokens into deduped uppercase MPNN letters."""
+  from aminx.host.campaign import _parse_omit_aa  # noqa: PLC0415
+
+  try:
+    return _parse_omit_aa(values)
+  except ValueError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--omit-aa") from exc
+
+
+def _parse_omit_aa_per_position_option(raw: str | None) -> dict[int, str] | None:
+  """Parse ``--omit-aa-per-position`` from a JSON object string or a JSON file path."""
+  from aminx.host.campaign import _parse_omit_aa_per_position  # noqa: PLC0415
+
+  try:
+    return _parse_omit_aa_per_position(raw)
+  except ValueError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--omit-aa-per-position") from exc
+
+
+def _omit_aa_spec_kwargs(
+  omit_aa: list[str] | None,
+  omit_aa_per_position: str | None,
+) -> dict[str, Any]:
+  """``SamplingSpecification`` kwargs for ``--omit-aa`` / ``--omit-aa-per-position`` (empty if unset)."""
+  kwargs: dict[str, Any] = {}
+  letters = _parse_omit_aa_option(omit_aa)
+  if letters:
+    kwargs["omit_aa"] = letters
+  per_position = _parse_omit_aa_per_position_option(omit_aa_per_position)
+  if per_position is not None:
+    kwargs["omit_aa_per_position"] = per_position
+  return kwargs
 
 
 _STRUCTURE_EXTS = frozenset({".pdb", ".cif"})
@@ -428,6 +470,72 @@ def _emit_or_run(
 # ---------------------------------------------------------------------------
 
 _OPT = typer.Option
+
+_CampaignOutputModeOpt = Annotated[
+  CampaignOutputMode,
+  _OPT(
+    "--campaign-output-mode",
+    help=(
+      "Campaign output structure. 'sequences' (default): compact rows, return_logits=False, no "
+      "per-position logits stored. 'sequences_and_logits': also stores logits "
+      "(sets return_logits=True and allow_logits_in_campaign=True). Memory tradeoff: logits cost "
+      "about samples * L * 21 * 4 bytes of RAM and disk per unit, so this mode REQUIRES "
+      "--logits-memory-budget-mb (> 0)."
+    ),
+  ),
+]
+_ReturnLogitsOpt = Annotated[
+  bool | None,
+  _OPT(
+    "--return-logits/--no-return-logits",
+    help=(
+      "Explicitly store (or not) logits in campaign outputs. --return-logits also needs "
+      "--allow-logits-in-campaign and --logits-memory-budget-mb; prefer "
+      "--campaign-output-mode sequences_and_logits, which sets all three."
+    ),
+  ),
+]
+_AllowLogitsInCampaignOpt = Annotated[
+  bool | None,
+  _OPT(
+    "--allow-logits-in-campaign/--no-allow-logits-in-campaign",
+    help=(
+      "Opt in to logits in campaign mode (guardrail against memory/disk blowup). Set "
+      "automatically by --campaign-output-mode sequences_and_logits."
+    ),
+  ),
+]
+_LogitsMemoryBudgetOpt = Annotated[
+  int | None,
+  _OPT(
+    "--logits-memory-budget-mb",
+    help=(
+      "Per-unit logits memory budget in MB (must be > 0). Required whenever logits are stored "
+      "(--campaign-output-mode sequences_and_logits or --return-logits)."
+    ),
+  ),
+]
+_OmitAaOpt = Annotated[
+  list[str] | None,
+  _OPT(
+    "--omit-aa",
+    help=(
+      "Amino acid letters to omit at designed (non-fixed) positions, e.g. --omit-aa ACG or "
+      "repeatable --omit-aa C --omit-aa M. Letters come from the MPNN alphabet "
+      "ACDEFGHIKLMNPQRSTVWYX."
+    ),
+  ),
+]
+_OmitAaPerPositionOpt = Annotated[
+  str | None,
+  _OPT(
+    "--omit-aa-per-position",
+    help=(
+      "Per-position omit map: JSON object string (e.g. '{\"0\": \"CP\"}') or path to a JSON "
+      "file mapping 0-based residue index -> amino acid letters. Unioned with --omit-aa."
+    ),
+  ),
+]
 
 
 def _validate_model_family_option(value: str | None) -> str | None:
@@ -794,6 +902,8 @@ def run_sample(
   pssm_threshold: Annotated[float, _OPT(help="PSSM log-odds threshold")] = 0.0,
   pssm_log_odds_flag: Annotated[bool, _OPT(help="Apply PSSM log-odds mask")] = False,
   pssm_bias_flag: Annotated[bool, _OPT(help="Apply PSSM bias probabilities")] = False,
+  omit_aa: _OmitAaOpt = None,
+  omit_aa_per_position: _OmitAaPerPositionOpt = None,
 ) -> None:
   """Sample sequences from the model (non-serializable fields: bias, fixed_positions, fixed_mask, fixed_tokens, state_weights, decode_fn)."""
   if not inputs:
@@ -847,6 +957,7 @@ def run_sample(
       pssm_threshold=pssm_threshold,
       pssm_log_odds_flag=pssm_log_odds_flag,
       pssm_bias_flag=pssm_bias_flag,
+      **_omit_aa_spec_kwargs(omit_aa, omit_aa_per_position),
     )
   except (ValueError, TypeError) as exc:
     typer.echo(f"Invalid specification: {exc}", err=True)
@@ -1370,6 +1481,8 @@ def spec_emit_sample(
   pssm_threshold: Annotated[float, _OPT(help="PSSM log-odds threshold")] = 0.0,
   pssm_log_odds_flag: Annotated[bool, _OPT(help="Apply PSSM log-odds mask")] = False,
   pssm_bias_flag: Annotated[bool, _OPT(help="Apply PSSM bias probabilities")] = False,
+  omit_aa: _OmitAaOpt = None,
+  omit_aa_per_position: _OmitAaPerPositionOpt = None,
 ) -> None:
   """Emit SamplingSpecification as JSON (non-serializable fields excluded)."""
   if not inputs:
@@ -1423,6 +1536,7 @@ def spec_emit_sample(
       pssm_threshold=pssm_threshold,
       pssm_log_odds_flag=pssm_log_odds_flag,
       pssm_bias_flag=pssm_bias_flag,
+      **_omit_aa_spec_kwargs(omit_aa, omit_aa_per_position),
     )
   except (ValueError, TypeError) as exc:
     typer.echo(f"Invalid specification: {exc}", err=True)
@@ -1916,10 +2030,17 @@ def campaign_plan(
       ),
     ),
   ] = None,
+  campaign_output_mode: _CampaignOutputModeOpt = CampaignOutputMode.sequences,
+  return_logits: _ReturnLogitsOpt = None,
+  allow_logits_in_campaign: _AllowLogitsInCampaignOpt = None,
+  logits_memory_budget_mb: _LogitsMemoryBudgetOpt = None,
+  omit_aa: _OmitAaOpt = None,
+  omit_aa_per_position: _OmitAaPerPositionOpt = None,
 ) -> None:
   """Generate campaign manifest JSON."""
   from aminx.host.campaign import (  # noqa: PLC0415
     SamplingSpecification,
+    _CampaignOutputError,
     _parse_csv,
     _validate_max_length,
     campaign_residue_overrides,
@@ -1929,6 +2050,7 @@ def campaign_plan(
   )
 
   _validate_max_length(max_length)
+  omit_kwargs = _omit_aa_spec_kwargs(omit_aa, omit_aa_per_position)
   parsed_chain_id = json.loads(chain_id) if chain_id is not None else None
   base_spec = SamplingSpecification(
     inputs=_parse_csv(inputs),
@@ -1938,20 +2060,28 @@ def campaign_plan(
     **({"chain_id": parsed_chain_id} if parsed_chain_id is not None else {}),
     **campaign_residue_overrides(bias, tie_group_map, max_length=max_length),
     **({"ligand_context_path": ligand_context_path} if ligand_context_path is not None else {}),
+    **omit_kwargs,
   )
-  write_campaign_manifest(
-    base_spec=base_spec,
-    campaign_id=campaign_id,
-    manifest_path=manifest_path,
-    designs_per_library_type=designs_per_library_type,
-    samples_chunk_size=samples_chunk_size,
-    output_root=output_root,
-    fixed_arms=parse_fixed_arms(fixed_arm),
-    state_weight_profiles=parse_state_weight_profiles(
-      state_weight_profiles,
-      state_weight_profile,
-    ),
-  )
+  try:
+    write_campaign_manifest(
+      base_spec=base_spec,
+      campaign_id=campaign_id,
+      manifest_path=manifest_path,
+      designs_per_library_type=designs_per_library_type,
+      samples_chunk_size=samples_chunk_size,
+      output_root=output_root,
+      fixed_arms=parse_fixed_arms(fixed_arm),
+      state_weight_profiles=parse_state_weight_profiles(
+        state_weight_profiles,
+        state_weight_profile,
+      ),
+      campaign_output_mode=campaign_output_mode.value,
+      return_logits=return_logits,
+      allow_logits_in_campaign=allow_logits_in_campaign,
+      logits_memory_budget_mb=logits_memory_budget_mb,
+    )
+  except _CampaignOutputError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--campaign-output-mode") from exc
 
 
 @campaign_app.command("worker")
@@ -2261,10 +2391,17 @@ def campaign_ramp_plan(
     str | None,
     _OPT("--checkpoint-id", help="Checkpoint identifier for manifest rows"),
   ] = None,
+  campaign_output_mode: _CampaignOutputModeOpt = CampaignOutputMode.sequences,
+  return_logits: _ReturnLogitsOpt = None,
+  allow_logits_in_campaign: _AllowLogitsInCampaignOpt = None,
+  logits_memory_budget_mb: _LogitsMemoryBudgetOpt = None,
+  omit_aa: _OmitAaOpt = None,
+  omit_aa_per_position: _OmitAaPerPositionOpt = None,
 ) -> None:
   """Generate staged ramp manifests."""
   from aminx.host.campaign import (  # noqa: PLC0415
     SamplingSpecification,
+    _CampaignOutputError,
     _emit_json,
     _parse_csv,
     _parse_int_csv,
@@ -2282,20 +2419,28 @@ def campaign_ramp_plan(
     **({"max_length": max_length} if max_length is not None else {}),
     **({"checkpoint_id": checkpoint_id} if checkpoint_id is not None else {}),
     **campaign_residue_overrides(bias, tie_group_map, max_length=max_length),
+    **_omit_aa_spec_kwargs(omit_aa, omit_aa_per_position),
   )
-  plan_payload = plan_scale_ramp(
-    base_spec=base_spec,
-    campaign_id=campaign_id,
-    manifest_dir=manifest_dir,
-    output_root=output_root,
-    stage_designs_per_library_type=_parse_int_csv(stage_designs_per_library_type),
-    samples_chunk_size=samples_chunk_size,
-    fixed_arms=parse_fixed_arms(fixed_arm),
-    state_weight_profiles=parse_state_weight_profiles(
-      state_weight_profiles,
-      state_weight_profile,
-    ),
-  )
+  try:
+    plan_payload = plan_scale_ramp(
+      base_spec=base_spec,
+      campaign_id=campaign_id,
+      manifest_dir=manifest_dir,
+      output_root=output_root,
+      stage_designs_per_library_type=_parse_int_csv(stage_designs_per_library_type),
+      samples_chunk_size=samples_chunk_size,
+      fixed_arms=parse_fixed_arms(fixed_arm),
+      state_weight_profiles=parse_state_weight_profiles(
+        state_weight_profiles,
+        state_weight_profile,
+      ),
+      campaign_output_mode=campaign_output_mode.value,
+      return_logits=return_logits,
+      allow_logits_in_campaign=allow_logits_in_campaign,
+      logits_memory_budget_mb=logits_memory_budget_mb,
+    )
+  except _CampaignOutputError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--campaign-output-mode") from exc
   _emit_json(plan_payload, str(plan_path) if plan_path else None)
 
 
