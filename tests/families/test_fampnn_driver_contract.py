@@ -98,19 +98,37 @@ def test_conflicting_spec_and_options_checkpoint_ids_raise(resolved: dict[str, A
   "fields",
   [
     {"fixed_positions": [1, 2]},
-    {"fixed_tokens": [3]},
+    {"fixed_positions": [0], "fixed_tokens": [3, 0]},
     {"fixed_mask": [0, 1]},
+    {"fixed_mask": [0, 1], "fixed_tokens": [0, 3]},
     {"bias": [[0.0] * 21]},
+    {"bias": [0.0] * 21},
     {"omit_aa": ("C",)},
     {"omit_aa_per_position": {3: "W"}},
   ],
-  ids=["fixed_positions", "fixed_tokens", "fixed_mask", "bias", "omit_aa", "omit_aa_per_position"],
+  ids=[
+    "fixed_positions",
+    "fixed_positions_and_tokens",
+    "fixed_mask",
+    "fixed_mask_and_tokens",
+    "bias_2d",
+    "bias_1d",
+    "omit_aa",
+    "omit_aa_per_position",
+  ],
 )
-def test_unsupported_constraint_fields_raise_instead_of_being_dropped(
+def test_supported_constraint_fields_are_accepted_by_load(
   resolved: dict[str, Any], fields: dict[str, Any],
 ) -> None:
-  with pytest.raises(ValueError, match="does not apply"):
-    FAMPNNDriver().load(_spec(**fields))
+  assert driver_mod._UNSUPPORTED_CONSTRAINT_FIELDS == ()
+  FAMPNNDriver().load(_spec(**fields))
+
+  assert resolved["loaded_id"] == "fampnn_0_3"
+
+
+def test_fixed_tokens_without_selector_raises_before_loading(resolved: dict[str, Any]) -> None:
+  with pytest.raises(ValueError, match="fixed_tokens requires fixed_positions or fixed_mask"):
+    FAMPNNDriver().load(_spec(fixed_tokens=[3]))
 
   assert "loaded_id" not in resolved
 
@@ -145,6 +163,49 @@ def test_non_sample_purposes_refuse_restrict_pos_aatype(purpose: str) -> None:
   spec = _spec(fampnn=FAMPNNOptions(restrict_pos_aatype={0: "A"}))
   with pytest.raises(ValueError, match="does not apply restrict_pos_aatype"):
     FAMPNNDriver().stages(spec, purpose, model=None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+  "purpose", ["sidechain_pack", "score:nll", "score:logits", "score:all_muts", "score:multi"],
+)
+@pytest.mark.parametrize(
+  ("field", "value"),
+  [
+    ("omit_aa", ("C",)),
+    ("omit_aa_per_position", {0: "W"}),
+    ("bias", [0.0] * 21),
+  ],
+)
+def test_non_sample_purposes_refuse_design_only_constraints(
+  purpose: str, field: str, value: Any,  # noqa: ANN401
+) -> None:
+  """``omit_aa``, ``omit_aa_per_position``, and ``bias`` only apply to ``sample``."""
+  extra: dict[str, Any] = {field: value}
+  if purpose == "score:multi":
+    extra["fampnn"] = FAMPNNOptions(mutations=("wt",))
+  with pytest.raises(ValueError, match=f"does not apply {field}"):
+    FAMPNNDriver().stages(_spec(**extra), purpose, model=None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("purpose", ["score:all_muts", "score:multi"])
+@pytest.mark.parametrize(
+  "fields",
+  [
+    {"fixed_positions": [0]},
+    {"fixed_mask": [1, 0]},
+    {"fixed_positions": [0], "fixed_tokens": [0, 0]},
+  ],
+  ids=["fixed_positions", "fixed_mask", "fixed_tokens"],
+)
+def test_mutation_scoring_purposes_refuse_fixed_constraints(
+  purpose: str, fields: dict[str, Any],
+) -> None:
+  """``score:all_muts`` and ``score:multi`` construct their own masks and refuse fixed constraints."""
+  extra = dict(fields)
+  if purpose == "score:multi":
+    extra["fampnn"] = FAMPNNOptions(mutations=("wt",))
+  with pytest.raises(ValueError, match="does not apply"):
+    FAMPNNDriver().stages(_spec(**extra), purpose, model=None)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("purpose", ["sample", "sidechain_pack", "score:nll", "score:logits", "score:all_muts"])

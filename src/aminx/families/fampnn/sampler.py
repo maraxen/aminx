@@ -648,6 +648,7 @@ def denoiser_call(
   conf_min_bin: float,
   conf_max_bin: float,
   restrict_pos_aatype: tuple[Float[Array, " L"], Float[Array, "L 21"]] | None = None,
+  bias: Float[Array, "L 21"] | None = None,
 ) -> DenoiseCall:
   """Sequence head, aatype draw, EDM sidechain loop, local-to-global transform, psce."""
   dtype = x_noised.dtype
@@ -656,8 +657,12 @@ def denoiser_call(
   # because masked positions already carry the X token and masked sidechains are off in ``amask``.
   fwd = model(x_noised, amask, aatype_noised, jnp.ones_like(valid), valid, residue_idx, chain_idx)
   logits_x, scaled_probs = mask_logits_and_scale(fwd.logits_fampnn.astype(dtype), temperature)
-  if restrict_pos_aatype is not None:
-    logits_x = apply_restrict_pos_aatype(logits_x, restrict_pos_aatype)
+  if bias is not None or restrict_pos_aatype is not None:
+    if bias is not None:
+      logits_x = logits_x + bias.astype(dtype)
+      logits_x = logits_x.at[..., X_TOKEN].set(_X_LOGIT)
+    if restrict_pos_aatype is not None:
+      logits_x = apply_restrict_pos_aatype(logits_x, restrict_pos_aatype)
     scaled_probs = (
       jax.nn.softmax(logits_x, axis=-1)
       if temperature == 0.0
@@ -829,6 +834,7 @@ def mar_sample_upstream(
   aatype_override_mask: Float[Array, " L"] | None = None,
   scn_override_mask: Float[Array, " L"] | None = None,
   restrict_pos_aatype: tuple[Float[Array, " L"], Float[Array, "L 21"]] | None = None,
+  bias: Float[Array, "L 21"] | None = None,
   timesteps_scn: Float[Array, " T1"],
   step_scale: float,
   s_churn: float,
@@ -896,6 +902,7 @@ def mar_sample_upstream(
       prior_z=prior_z,
       churn_z=None if noise.churn_z is None else churn_z,
       restrict_pos_aatype=restrict_pos_aatype,
+      bias=bias,
       **common,
     )
     seq_prev, scn_prev = seq_mlm, scn_mlm
