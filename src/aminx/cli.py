@@ -103,7 +103,7 @@ def _sampling_temperature_kwargs(temperature: str | None) -> dict[str, tuple[flo
   return {"temperature": parsed}
 
 
-_SCORE_SEQUENCE_KINDS = frozenset({"nll", "logits"})
+_SCORE_SEQUENCE_KINDS = frozenset({"nll", "logits", "conditional_probs"})
 
 
 def _require_sequences_for_output_kind(output_kind: str, sequences: list[str]) -> None:
@@ -789,6 +789,11 @@ def run_sample(
   chunk_id: Annotated[int | None, _OPT(help="Grid chunk ID")] = None,
   sample_start: Annotated[int | None, _OPT(help="Grid sample start")] = None,
   sample_count: Annotated[int | None, _OPT(help="Grid sample count")] = None,
+  pssm_jsonl: Annotated[Path | None, _OPT(help="PSSM JSONL path")] = None,
+  pssm_multi: Annotated[float, _OPT(help="PSSM blend weight in [0, 1]")] = 0.0,
+  pssm_threshold: Annotated[float, _OPT(help="PSSM log-odds threshold")] = 0.0,
+  pssm_log_odds_flag: Annotated[bool, _OPT(help="Apply PSSM log-odds mask")] = False,
+  pssm_bias_flag: Annotated[bool, _OPT(help="Apply PSSM bias probabilities")] = False,
 ) -> None:
   """Sample sequences from the model (non-serializable fields: bias, fixed_positions, fixed_mask, fixed_tokens, state_weights, decode_fn)."""
   if not inputs:
@@ -837,6 +842,11 @@ def run_sample(
       chunk_id=chunk_id,
       sample_start=sample_start,
       sample_count=sample_count,
+      pssm_jsonl=pssm_jsonl,
+      pssm_multi=pssm_multi,
+      pssm_threshold=pssm_threshold,
+      pssm_log_odds_flag=pssm_log_odds_flag,
+      pssm_bias_flag=pssm_bias_flag,
     )
   except (ValueError, TypeError) as exc:
     typer.echo(f"Invalid specification: {exc}", err=True)
@@ -885,7 +895,7 @@ def run_score(
     str,
     _OPT(
       "--output-kind",
-      help="nll, logits, energy, ddg, proofread_unconditional, proofread_conditional, all_muts, or multi",
+      help="nll, logits, conditional_probs, conditional_probs_backbone, unconditional_probs, energy, ddg, proofread_unconditional, proofread_conditional, all_muts, or multi",
     ),
   ] = "nll",
   temperature: Annotated[str, _OPT(help="Comma-separated temperature values")] = "1.0",
@@ -925,7 +935,7 @@ def run_score(
       **_base_spec_kwargs(b),  # type: ignore[arg-type]
       sequences_to_score=sequences_to_score,
       output_kind=cast(
-        "Literal['nll', 'logits', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional', 'all_muts', 'multi']",
+        "Literal['nll', 'logits', 'conditional_probs', 'conditional_probs_backbone', 'unconditional_probs', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional', 'all_muts', 'multi']",
         output_kind,
       ),
       temperature=temperature_parsed[0]
@@ -1355,6 +1365,11 @@ def spec_emit_sample(
   chunk_id: Annotated[int | None, _OPT(help="Grid chunk ID")] = None,
   sample_start: Annotated[int | None, _OPT(help="Grid sample start")] = None,
   sample_count: Annotated[int | None, _OPT(help="Grid sample count")] = None,
+  pssm_jsonl: Annotated[Path | None, _OPT(help="PSSM JSONL path")] = None,
+  pssm_multi: Annotated[float, _OPT(help="PSSM blend weight in [0, 1]")] = 0.0,
+  pssm_threshold: Annotated[float, _OPT(help="PSSM log-odds threshold")] = 0.0,
+  pssm_log_odds_flag: Annotated[bool, _OPT(help="Apply PSSM log-odds mask")] = False,
+  pssm_bias_flag: Annotated[bool, _OPT(help="Apply PSSM bias probabilities")] = False,
 ) -> None:
   """Emit SamplingSpecification as JSON (non-serializable fields excluded)."""
   if not inputs:
@@ -1403,6 +1418,11 @@ def spec_emit_sample(
       chunk_id=chunk_id,
       sample_start=sample_start,
       sample_count=sample_count,
+      pssm_jsonl=pssm_jsonl,
+      pssm_multi=pssm_multi,
+      pssm_threshold=pssm_threshold,
+      pssm_log_odds_flag=pssm_log_odds_flag,
+      pssm_bias_flag=pssm_bias_flag,
     )
   except (ValueError, TypeError) as exc:
     typer.echo(f"Invalid specification: {exc}", err=True)
@@ -1444,7 +1464,7 @@ def spec_emit_score(
     str,
     _OPT(
       "--output-kind",
-      help="nll, logits, energy, ddg, proofread_unconditional, proofread_conditional, all_muts, or multi",
+      help="nll, logits, conditional_probs, conditional_probs_backbone, unconditional_probs, energy, ddg, proofread_unconditional, proofread_conditional, all_muts, or multi",
     ),
   ] = "nll",
   temperature: Annotated[str, _OPT(help="Comma-separated temperature values")] = "1.0",
@@ -1484,7 +1504,7 @@ def spec_emit_score(
       **_base_spec_kwargs(b),  # type: ignore[arg-type]
       sequences_to_score=sequences_to_score,
       output_kind=cast(
-        "Literal['nll', 'logits', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional', 'all_muts', 'multi']",
+        "Literal['nll', 'logits', 'conditional_probs', 'conditional_probs_backbone', 'unconditional_probs', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional', 'all_muts', 'multi']",
         output_kind,
       ),
       temperature=temperature_parsed[0]

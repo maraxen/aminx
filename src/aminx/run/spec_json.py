@@ -352,6 +352,7 @@ def _coerce_field_value(_cls: type[Any], field_name: str, value: Any) -> Any:
     "preprocessed_index_path",
     "output_h5_path",
     "ligand_context_path",
+    "pssm_jsonl",
     "checkpoint_dir",
     "resume_from_checkpoint",
     "validation_data",

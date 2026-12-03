@@ -178,6 +178,26 @@ OBSERVATIONS: dict[str, Verdict] = {
     param="ligand_coords",
     reason="_prepare_ligand_context loads the npz, _sampling_helper.py:269-277",
   ),
+  "pssm_jsonl": Bundle(
+    param="pssm_bias",
+    reason="_prepare_pssm_controls loads the jsonl in host/_sampling_helper.py and feeds host/kernel_dispatch.py",
+  ),
+  "pssm_multi": Bundle(
+    param="pssm_multi",
+    reason="forwarded to build_inference_bundle at host/kernel_dispatch.py",
+  ),
+  "pssm_threshold": Bundle(
+    param="pssm_log_odds_mask",
+    reason="_prepare_pssm_controls thresholds pssm_log_odds in host/_sampling_helper.py",
+  ),
+  "pssm_log_odds_flag": Bundle(
+    param="pssm_log_odds_flag",
+    reason="forwarded to build_inference_bundle at host/kernel_dispatch.py",
+  ),
+  "pssm_bias_flag": Bundle(
+    param="pssm_bias_flag",
+    reason="forwarded to build_inference_bundle at host/kernel_dispatch.py",
+  ),
   "backbone_noise": Bundle(
     param="backbone_noise",
     reason="per-cell value from the noise axis loop, kernel_dispatch.py:224",

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+import numbers
 from functools import partial
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
@@ -41,9 +43,60 @@ def make_autoregressive_mask(decoding_step_map: jnp.ndarray) -> jnp.ndarray:
   return steps_i >= steps_j
 
 
+def _explicit_tied_position_groups(
+  tied_positions: Sequence[Any],
+  chain_id_arr: np.ndarray,
+  residue_idx_arr: np.ndarray,
+  mask_arr: np.ndarray | None,
+  seq_len: int,
+) -> list[list[int]]:
+  """Resolve explicit ``tied_positions`` specs into 0-based index groups.
+
+  Supports three equivalent explicit shapes:
+  - ``[(pos_a, pos_b), ...]``: sequence of 0-based position pairs (e.g. CLI ``--tied-position A:B``).
+  - ``[[pos_0, pos_1, ...], ...]``: sequence of 0-based position groups (e.g. upstream ``tied_pos``).
+  - ``[[(chain_idx, res_idx), ...], ...]``: sequence of groups of ``(chain_idx, res_idx)`` pairs.
+  """
+  groups: list[list[int]] = []
+  for item in tied_positions:
+    if not isinstance(item, (list, tuple)) or len(item) == 0:
+      continue
+    if isinstance(item[0], (list, tuple)):
+      indices: list[int] = []
+      for pair in item:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+          msg = f"Expected (chain_idx, res_idx) pair in tied_positions group, got {pair!r}"
+          raise ValueError(msg)
+        chain_idx, res_idx = pair
+        hit_mask = (chain_id_arr == chain_idx) & (residue_idx_arr == res_idx)
+        if mask_arr is not None:
+          hit_mask = hit_mask & (mask_arr > 0)
+        hits = np.flatnonzero(hit_mask)
+        if hits.size > 0:
+          indices.append(int(hits[0]))
+      if indices:
+        groups.append(indices)
+    else:
+      indices = []
+      for pos in item:
+        if isinstance(pos, bool) or not isinstance(pos, numbers.Integral):
+          msg = f"tied_positions index must be an integer, got {pos!r}"
+          raise TypeError(msg)
+        pos_int = int(pos)
+        if pos_int < 0 or pos_int >= seq_len:
+          msg = f"tied_positions index {pos_int} is out of bounds for sequence length {seq_len}"
+          raise ValueError(msg)
+        if mask_arr is not None and not (mask_arr[pos_int] > 0):
+          continue
+        indices.append(pos_int)
+      if indices:
+        groups.append(indices)
+  return groups
+
+
 def resolve_tie_groups(
   spec: RunSpecification,
-  combined_protein: Protein,
+  combined_protein: Protein | object,
   structure_mappings: Sequence[dict] | None = None,
   num_structures: int | None = None,
 ) -> jnp.ndarray:
@@ -59,9 +112,11 @@ def resolve_tie_groups(
       tie_group_map: jnp.ndarray of shape (n,) with group ids.
 
   """
-  chain_ids = combined_protein.chain_index[0]
-  residue_indices = combined_protein.residue_index[0]
-  n = chain_ids.shape[0]
+  chain_ids = np.asarray(combined_protein.chain_index[0])
+  residue_indices = np.asarray(combined_protein.residue_index[0])
+  raw_mask = getattr(combined_protein, "mask", None)
+  mask_arr = np.asarray(raw_mask[0]) if raw_mask is not None else None
+  n = int(chain_ids.shape[0])
 
   tie_group_map = jnp.arange(n, dtype=jnp.int32)
   tied_positions = spec.tied_positions
@@ -85,7 +140,7 @@ def resolve_tie_groups(
       num_inputs = num_structures
 
     ll = n // num_inputs
-    if n % ll != 0:
+    if ll == 0 or n % ll != 0:
       msg = (
         f"Inputs must be same length for 'direct' mode. "
         f"Total length {n} is not divisible by {num_inputs} structures."
@@ -105,40 +160,70 @@ def resolve_tie_groups(
     _, tie_group_map = jnp.unique(tie_group_map, return_inverse=True)
     return tie_group_map
 
-  def _collect_group_indices(
-    groups: Sequence[tuple[int, int]],
-    chain_id_arr: jnp.ndarray,
-    residue_idx_arr: jnp.ndarray,
-  ) -> list[tuple[int, list[int]]]:
-    group_map = defaultdict(list)
-    for group_idx, group in enumerate(groups):
-      if isinstance(group[0], (list | tuple)):
-        for tup in group:
-          group_map[group_idx].append(tup)
-      else:
-        group_map[group_idx].append(group)
-    group_indices = []
-    for group_idx, tuples in group_map.items():
-      indices = []
-      for chain_idx, res_idx in tuples:
-        mask = (chain_id_arr == chain_idx) & (residue_idx_arr == res_idx)
-        idx = jnp.where(mask)[0]
-        if idx.size > 0:
-          indices.append(idx[0])
-      group_indices.append((group_idx, indices))
-    return group_indices
-
-  group_indices = _collect_group_indices(
+  groups = _explicit_tied_position_groups(
     tied_positions,
     chain_ids,
     residue_indices,
+    mask_arr,
+    n,
   )
-  for group_idx, indices in group_indices:
-    if indices:
-      group_id = n + group_idx
-      tie_group_map = tie_group_map.at[jnp.array(indices)].set(group_id)
-  _, tie_group_map = jnp.unique(tie_group_map, return_inverse=True)
-  return tie_group_map
+  if not groups:
+    return tie_group_map
+
+  # Union-find merges overlapping pairs (e.g. [(0, 1), (0, 2)] -> {0, 1, 2}) transitively.
+  parent = list(range(n))
+
+  def _find(x: int) -> int:
+    while parent[x] != x:
+      parent[x] = parent[parent[x]]
+      x = parent[x]
+    return x
+
+  def _union(a: int, b: int) -> None:
+    ra, rb = _find(a), _find(b)
+    if ra != rb:
+      if ra < rb:
+        parent[rb] = ra
+      else:
+        parent[ra] = rb
+
+  for indices in groups:
+    first = indices[0]
+    for idx in indices[1:]:
+      _union(first, idx)
+
+  roots = np.asarray([_find(i) for i in range(n)], dtype=np.int32)
+  _, inverse = np.unique(roots, return_inverse=True)
+  return jnp.asarray(inverse, dtype=jnp.int32)
+
+
+def resolve_tie_groups_batch(
+  spec: RunSpecification,
+  batched_protein: Protein | object,
+  structure_mappings: Sequence[dict] | None = None,
+  num_structures: int | None = None,
+) -> jnp.ndarray:
+  """Resolve ``spec.tied_positions`` into a ``(batch_size, seq_len)`` tie-group map."""
+  batch_size = int(np.asarray(batched_protein.chain_index).shape[0])
+  raw_mask = getattr(batched_protein, "mask", None)
+  raw_mapping = getattr(batched_protein, "mapping", None)
+  rows: list[jnp.ndarray] = []
+  for idx in range(batch_size):
+    single = SimpleNamespace(
+      chain_index=batched_protein.chain_index[idx : idx + 1],
+      residue_index=batched_protein.residue_index[idx : idx + 1],
+      mask=raw_mask[idx : idx + 1] if raw_mask is not None else None,
+      mapping=raw_mapping[idx : idx + 1] if raw_mapping is not None else None,
+    )
+    rows.append(
+      resolve_tie_groups(
+        spec,
+        single,
+        structure_mappings=structure_mappings,
+        num_structures=num_structures,
+      ),
+    )
+  return jnp.stack(rows, axis=0)
 
 
 @partial(jax.jit, static_argnames=("dtype",))

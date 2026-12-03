@@ -17,6 +17,7 @@ from aminx.host._sampling_helper import (
   _noop_sampling_structure_batch_io,
   _prepare_fixed_controls,
   _prepare_ligand_context,
+  _prepare_pssm_controls,
 )
 from aminx.host.bucketing import (
   repad_residue_axis,
@@ -43,6 +44,7 @@ from aminx.run.spec import mpnn_temperatures
 from aminx.run.specs import SamplingSpecification
 from aminx.tiling.strategy import ChunkedMap, DedupGather, Scan, Vmap
 from aminx.utils.aa_convert import MPNN_ALPHABET
+from aminx.utils.autoregression import resolve_tie_groups_batch
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
@@ -107,6 +109,7 @@ def _spec_sample_rung(
     pass_mode=getattr(spec, "pass_mode", "intra"),
     bias=getattr(spec.run_spec.sampling, "bias", None),
     tie_group_map=spec.tie_group_map,
+    tied_positions=getattr(spec, "tied_positions", None),
     state_position_map=spec.state_position_map,
     structure_mapping=spec.structure_mapping,
     has_stage_sinks=has_sinks,
@@ -353,6 +356,11 @@ def _sample_batch(  # noqa: PLR0915
     batched_ensemble=batched_ensemble,
     batch_structure_ids=batch_structure_ids,
   )
+  pssm_coef_for_vmap, pssm_bias_for_vmap, pssm_log_odds_mask_for_vmap = _prepare_pssm_controls(
+    spec,
+    batched_ensemble=batched_ensemble,
+    batch_structure_ids=batch_structure_ids,
+  )
   ligand_context = _prepare_ligand_context(
     spec,
     batched_ensemble=batched_ensemble,
@@ -383,11 +391,31 @@ def _sample_batch(  # noqa: PLR0915
     fixed_tokens_for_vmap = trim_residue_axis(
       fixed_tokens_for_vmap, rung, residue_axis("fixed_tokens"),
     )
+    if pssm_coef_for_vmap is not None:
+      pssm_coef_for_vmap = trim_residue_axis(pssm_coef_for_vmap, rung, residue_axis("pssm_coef"))
+    if pssm_bias_for_vmap is not None:
+      pssm_bias_for_vmap = trim_residue_axis(pssm_bias_for_vmap, rung, residue_axis("pssm_bias"))
+    if pssm_log_odds_mask_for_vmap is not None:
+      pssm_log_odds_mask_for_vmap = trim_residue_axis(
+        pssm_log_odds_mask_for_vmap, rung, residue_axis("pssm_log_odds_mask"),
+      )
     ligand_context = {
       key: trim_residue_axis(value, rung, residue_axis(key))
       for key, value in ligand_context.items()
     }
     trimmed_bias = trim_residue_axis(spec.run_spec.sampling.bias, rung, residue_axis("bias"))
+  if tie_map_for_vmap is None and getattr(spec, "tied_positions", None) is not None:
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    tie_map_for_vmap = resolve_tie_groups_batch(
+      spec,
+      SimpleNamespace(
+        chain_index=chain_index_for_vmap,
+        residue_index=residue_index_for_vmap,
+        mask=mask_for_vmap,
+        mapping=mapping_for_vmap,
+      ),
+    )
   state_weights = (
     jnp.asarray(spec.state_weights, dtype=jnp.float32) if spec.state_weights is not None else None
   )
@@ -398,6 +426,9 @@ def _sample_batch(  # noqa: PLR0915
     "chain_index": chain_index_for_vmap,
     "fixed_mask": fixed_mask_for_vmap,
     "fixed_tokens": fixed_tokens_for_vmap,
+    "pssm_coef": pssm_coef_for_vmap,
+    "pssm_bias": pssm_bias_for_vmap,
+    "pssm_log_odds_mask": pssm_log_odds_mask_for_vmap,
     "tie_group_map": tie_map_for_vmap,
     "state_position_map": state_position_map_for_vmap,
     "structure_mapping": mapping_for_vmap,
@@ -407,18 +438,11 @@ def _sample_batch(  # noqa: PLR0915
   # sample key (fold_in), so the decode's own key stream is untouched. Without this, a
   # sample_ar bundle decodes in the fixed N->C order of schedule="fixed_n_to_c".
   custom_order_fn = getattr(spec.run_spec.sampling, "decoding_order_fn", None)
-  if rung is not None:
-    order_num_groups = (
-      int(jnp.max(tie_map_for_vmap)) + 1
-      if custom_order_fn is not None and tie_map_for_vmap is not None
-      else None
-    )
-  else:
-    order_num_groups = (
-      int(jnp.max(jnp.asarray(spec.tie_group_map))) + 1
-      if custom_order_fn is not None and spec.tie_group_map is not None
-      else None
-    )
+  order_num_groups = (
+    int(jnp.max(tie_map_for_vmap)) + 1
+    if custom_order_fn is not None and tie_map_for_vmap is not None
+    else None
+  )
 
   custom_wave = (
     getattr(spec, "wave", None)
@@ -461,6 +485,19 @@ def _sample_batch(  # noqa: PLR0915
         seq_len=rung if rung is not None else seq_len,
       )
     wave = getattr(spec, "wave", None) or getattr(spec.run_spec.sampling, "wave", None)
+    pssm_multi = float(
+      getattr(spec, "pssm_multi", None)
+      if getattr(spec, "pssm_multi", None) is not None
+      else getattr(spec.run_spec.sampling, "pssm_multi", 0.0),
+    )
+    pssm_bias_flag = bool(
+      getattr(spec, "pssm_bias_flag", False)
+      or getattr(spec.run_spec.sampling, "pssm_bias_flag", False),
+    )
+    pssm_log_odds_flag = bool(
+      getattr(spec, "pssm_log_odds_flag", False)
+      or getattr(spec.run_spec.sampling, "pssm_log_odds_flag", False),
+    )
     return _structure_bundle_kwargs(
       structure_idx,
       per_structure=per_structure,
@@ -471,6 +508,9 @@ def _sample_batch(  # noqa: PLR0915
         "mode": "sample_ar",
         "inference": True,
         "wave": wave,
+        "pssm_multi": pssm_multi,
+        "pssm_bias_flag": pssm_bias_flag,
+        "pssm_log_odds_flag": pssm_log_odds_flag,
       },
     )
 

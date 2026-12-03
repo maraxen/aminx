@@ -61,6 +61,7 @@ from aminx.host._sampling_helper import (
   _canonical_structure_ids_for_spec,
   _prepare_fixed_controls,
   _prepare_ligand_context,
+  _prepare_pssm_controls,
   fixed_provenance_outputs,
   ligand_conditioning_mode,
 )
@@ -412,6 +413,11 @@ def sample_multistate_poe_bead(
     canonical_structure_ids=canonical_structure_ids,
     batch_structure_ids=canonical_structure_ids,
   )
+  pssm_coef_per_state, pssm_bias_per_state, pssm_log_odds_mask_per_state = _prepare_pssm_controls(
+    spec,
+    batched_ensemble=batched_ensemble,
+    batch_structure_ids=canonical_structure_ids,
+  )
 
   state_weights = (
     jnp.asarray(spec.state_weights, dtype=jnp.float32) if spec.state_weights is not None else None
@@ -437,7 +443,11 @@ def sample_multistate_poe_bead(
   )
 
   tie_group_map = jnp.asarray(spec.tie_group_map) if spec.tie_group_map is not None else None
-  max_tie_group_size = _max_tie_group_size(spec.tie_group_map)
+  if tie_group_map is None and getattr(spec, "tied_positions", None) is not None:
+    from aminx.utils.autoregression import resolve_tie_groups  # noqa: PLC0415
+
+    tie_group_map = resolve_tie_groups(spec, batched_ensemble)
+  max_tie_group_size = _max_tie_group_size(tie_group_map)
   _log_incremental_fallback_hints(
     state_position_map=spec.state_position_map,
     max_tie_group_size=max_tie_group_size,
@@ -485,6 +495,24 @@ def sample_multistate_poe_bead(
     temperature=temperature,
     mode="sample_ar",
     inference=True,
+    pssm_coef=pssm_coef_per_state[0] if pssm_coef_per_state is not None else None,
+    pssm_bias=pssm_bias_per_state[0] if pssm_bias_per_state is not None else None,
+    pssm_log_odds_mask=(
+      pssm_log_odds_mask_per_state[0] if pssm_log_odds_mask_per_state is not None else None
+    ),
+    pssm_multi=float(
+      getattr(spec, "pssm_multi", None)
+      if getattr(spec, "pssm_multi", None) is not None
+      else getattr(spec.run_spec.sampling, "pssm_multi", 0.0),
+    ),
+    pssm_bias_flag=bool(
+      getattr(spec, "pssm_bias_flag", False)
+      or getattr(spec.run_spec.sampling, "pssm_bias_flag", False),
+    ),
+    pssm_log_odds_flag=bool(
+      getattr(spec, "pssm_log_odds_flag", False)
+      or getattr(spec.run_spec.sampling, "pssm_log_odds_flag", False),
+    ),
   )
 
   stage_set = make_stage_set(

@@ -152,6 +152,118 @@ def test_knob_semantics_conditional_probs_only() -> None:
   np.testing.assert_allclose(np.exp(bb).sum(axis=-1), 1.0, atol=1e-9)
   assert np.array_equal(_logp(rest, ar_mask=zero), bb)
   assert np.max(np.abs(bb - full)) > 1e-3, "backbone-only differs from full-context conditionals"
+  # (5) dedicated output_kind="conditional_probs" mode matches the per-position last-decoded estimand (#3246)
+  cond_out = score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    sequences_to_score=[_NATIVE], output_kind="conditional_probs",
+  )
+  cond_lp = np.asarray(cond_out["log_probs"], dtype=np.float64)[0, 0, :_L]
+  assert cond_lp.shape == (_L, 21)
+  np.testing.assert_allclose(np.exp(cond_lp).sum(axis=-1), 1.0, atol=1e-5)
+  np.testing.assert_allclose(cond_lp[i], row, atol=1e-4)
+  cond_own = np.asarray(score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    sequences_to_score=[own], output_kind="conditional_probs",
+  )["log_probs"], dtype=np.float64)[0, 0, :_L]
+  cond_rest = np.asarray(score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    sequences_to_score=[rest], output_kind="conditional_probs",
+  )["log_probs"], dtype=np.float64)[0, 0, :_L]
+  np.testing.assert_allclose(cond_own[i], cond_lp[i], atol=1e-5)
+  assert np.max(np.abs(cond_rest[i] - cond_lp[i])) > 1e-3
+
+
+@weights
+def test_knob_semantics_conditional_probs_only_backbone() -> None:
+  """conditional_probs_only_backbone -> output_kind='conditional_probs_backbone': p(s_i | backbone) with zero sequence context."""
+  from aminx.host.runner import score
+
+  bb_out = score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    sequences_to_score=[_NATIVE], output_kind="conditional_probs_backbone",
+  )
+  bb_lp = np.asarray(bb_out["log_probs"], dtype=np.float64)[0, 0, :_L]
+  assert bb_lp.shape == (_L, 21)
+  assert np.all(np.isfinite(bb_lp))
+  np.testing.assert_allclose(np.exp(bb_lp).sum(axis=-1), 1.0, atol=1e-5)
+  mutated = "A" * _L
+  bb_mut = np.asarray(score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    sequences_to_score=[mutated], output_kind="conditional_probs_backbone",
+  )["log_probs"], dtype=np.float64)[0, 0, :_L]
+  np.testing.assert_allclose(bb_mut, bb_lp, atol=1e-6)
+  zero = np.zeros((_L, _L), dtype=np.float32)
+  np.testing.assert_allclose(bb_lp, _logp(ar_mask=zero), atol=1e-4)
+
+
+@weights
+def test_knob_semantics_unconditional_probs_only() -> None:
+  """unconditional_probs_only -> output_kind='unconditional_probs': sequence-free p(s_i | backbone) without sequences_to_score."""
+  from aminx.host.runner import score
+
+  unc_out = score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    output_kind="unconditional_probs",
+  )
+  unc_lp = np.asarray(unc_out["log_probs"], dtype=np.float64)[0, :_L]
+  assert unc_lp.shape == (_L, 21)
+  assert np.all(np.isfinite(unc_lp))
+  np.testing.assert_allclose(np.exp(unc_lp).sum(axis=-1), 1.0, atol=1e-5)
+  unc_again = np.asarray(score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    output_kind="unconditional_probs",
+  )["log_probs"], dtype=np.float64)[0, :_L]
+  np.testing.assert_allclose(unc_again, unc_lp, atol=1e-6)
+  cond_lp = np.asarray(score(
+    inputs=[str(_PDB)], checkpoint_id=_CHECKPOINT, max_length=_MAX_LENGTH, random_seed=0,
+    sequences_to_score=[_NATIVE], output_kind="conditional_probs",
+  )["log_probs"], dtype=np.float64)[0, 0, :_L]
+  assert np.max(np.abs(unc_lp - cond_lp)) > 1e-2
+
+
+@weights
+def test_unconditional_probs_return_loss_xy_multi_candidate(tmp_path: Path) -> None:
+  """unconditional_probs + return_loss_xy=True broadcasts shared logits across >=2 candidate sequences."""
+  from aminx.host.runner import score
+
+  ca_center = next(
+    np.array([float(line[30:38]), float(line[38:46]), float(line[46:54])], dtype=np.float32)
+    for line in _PDB.read_text(encoding="utf-8").splitlines()
+    if line.startswith("ATOM") and line[12:16].strip() == "CA"
+  )
+  rng = np.random.default_rng(0)
+  ligand_file = tmp_path / "ligand.npz"
+  n_atoms = 4
+  np.savez(
+    ligand_file,
+    **{
+      "1ubq::Y": (
+        ca_center[None, None, :] + rng.normal(scale=1.0, size=(_MAX_LENGTH, n_atoms, 3))
+      ).astype(np.float32),
+      "1ubq::Y_t": np.full((_MAX_LENGTH, n_atoms), 6, dtype=np.int32),
+      "1ubq::Y_m": np.ones((_MAX_LENGTH, n_atoms), dtype=np.float32),
+    },
+  )
+  out = score(
+    inputs=[str(_PDB)],
+    checkpoint_id="ligandmpnn_v_32_020_25",
+    max_length=_MAX_LENGTH,
+    random_seed=0,
+    sequences_to_score=[_NATIVE, "A" * _L],
+    output_kind="unconditional_probs",
+    ligand_conditioning=True,
+    ligand_context_path=ligand_file,
+    return_loss_xy=True,
+  )
+  loss_xy = np.asarray(out["loss_xy"])
+  conf = np.asarray(out["ligand_confidence"])
+  mask_xy = np.asarray(out["mask_xy"])
+  assert loss_xy.shape == (1, 2)
+  assert conf.shape == (1, 2)
+  assert np.any(mask_xy > 0)
+  assert np.all(np.isfinite(loss_xy))
+  assert np.all(np.isfinite(conf))
+  assert not np.isclose(loss_xy[0, 0], loss_xy[0, 1])
 
 
 @weights
@@ -257,12 +369,9 @@ def test_knob_semantics_omit_aa_per_position() -> None:
 
 @weights
 def test_knob_semantics_tied_positions() -> None:
-  """tied_positions_jsonl -> tie_group_map: positions in one group receive the same letter.
+  """tied_positions_jsonl -> tied_positions / tie_group_map: positions in one group receive the same letter."""
+  from aminx.run.specs import SamplingSpecification
 
-  The ``tied_positions`` spec field is NOT the working channel: ``utils.autoregression.resolve_tie_groups``
-  (which would turn it into a map) has no caller in src/ (verified 261104), so setting it changes nothing
-  (debt 3248). The per-position ``tie_group_map`` array is what reaches the decoder.
-  """
   groups = np.arange(_MAX_LENGTH, dtype=np.int32)
   groups[1] = groups[2] = 0
   groups[10] = 9
@@ -271,6 +380,129 @@ def test_knob_semantics_tied_positions() -> None:
   assert np.all(out[:, 0] == out[:, 2])
   assert np.all(out[:, 9] == out[:, 10])
   assert np.any(out[:, 3] != out[:, 4])
+
+  spec_out = _sample(num_samples=3, temperature=1.0, tied_positions=[(0, 1), (1, 2), (9, 10)])
+  assert np.all(spec_out[:, 0] == spec_out[:, 1])
+  assert np.all(spec_out[:, 0] == spec_out[:, 2])
+  assert np.all(spec_out[:, 9] == spec_out[:, 10])
+  assert np.any(spec_out[:, 3] != spec_out[:, 4])
+
+  with pytest.raises(ValueError, match="Specify either tied_positions or tie_group_map"):
+    SamplingSpecification(inputs=[str(_PDB)], tied_positions=[(0, 1)], tie_group_map=groups)
+
+
+def _write_pssm_jsonl(
+  path: Path,
+  *,
+  coef: np.ndarray,
+  bias: np.ndarray,
+  log_odds: np.ndarray | None = None,
+) -> Path:
+  import json  # noqa: PLC0415
+
+  chain_entry: dict[str, list[float] | list[list[float]]] = {
+    "pssm_coef": coef.tolist(),
+    "pssm_bias": bias.tolist(),
+  }
+  if log_odds is not None:
+    chain_entry["pssm_log_odds"] = log_odds.tolist()
+  path.write_text(json.dumps({"1ubq": {"A": chain_entry}}) + "\n", encoding="utf-8")
+  return path
+
+
+@weights
+def test_knob_semantics_pssm_jsonl(tmp_path: Path) -> None:
+  """pssm_jsonl: loads per-structure/chain PSSM controls from JSONL (and errors cleanly if missing)."""
+  w_idx = MPNN_ALPHABET.index("W")
+  coef = np.zeros(_L, dtype=np.float32)
+  coef[:10] = 1.0
+  bias = np.zeros((_L, 21), dtype=np.float32)
+  bias[:, w_idx] = 1.0
+  pssm_path = _write_pssm_jsonl(tmp_path / "pssm.jsonl", coef=coef, bias=bias)
+  out = _sample(
+    num_samples=2,
+    temperature=1.0,
+    pssm_jsonl=pssm_path,
+    pssm_multi=1.0,
+    pssm_bias_flag=True,
+  )
+  assert set(_letters(out[:, :10].reshape(-1))) == {"W"}
+  assert set(_letters(out[:, 10:].reshape(-1))) != {"W"}
+  with pytest.raises(FileNotFoundError, match="pssm_jsonl"):
+    _sample(num_samples=1, temperature=1.0, pssm_jsonl=tmp_path / "missing.jsonl", pssm_bias_flag=True)
+
+
+@weights
+def test_knob_semantics_pssm_multi(tmp_path: Path) -> None:
+  """pssm_multi: blends model probs with pssm_bias; 0.0 is no-op, 1.0 with coef=1 overrides model probs."""
+  from aminx.run.specs import SamplingSpecification
+
+  w_idx = MPNN_ALPHABET.index("W")
+  coef = np.ones(_L, dtype=np.float32)
+  bias = np.zeros((_L, 21), dtype=np.float32)
+  bias[:, w_idx] = 1.0
+  pssm_path = _write_pssm_jsonl(tmp_path / "pssm.jsonl", coef=coef, bias=bias)
+
+  base = _sample(num_samples=4, temperature=1.0)
+  m0 = _sample(num_samples=4, temperature=1.0, pssm_jsonl=pssm_path, pssm_multi=0.0, pssm_bias_flag=True)
+  m_mid = _sample(num_samples=4, temperature=1.0, pssm_jsonl=pssm_path, pssm_multi=0.5, pssm_bias_flag=True)
+  m1 = _sample(num_samples=4, temperature=1.0, pssm_jsonl=pssm_path, pssm_multi=1.0, pssm_bias_flag=True)
+  assert np.array_equal(m0, base)
+  assert np.all(m1 == w_idx)
+  assert int(np.sum(m_mid == w_idx)) > int(np.sum(m0 == w_idx)) + 20
+  with pytest.raises(ValueError, match="pssm_multi"):
+    SamplingSpecification(inputs=[str(_PDB)], pssm_multi=1.5)
+
+
+@weights
+def test_knob_semantics_pssm_bias_flag(tmp_path: Path) -> None:
+  """pssm_bias_flag: gates blending with pssm_bias (False ignores pssm_bias even when pssm_multi=1.0)."""
+  w_idx = MPNN_ALPHABET.index("W")
+  coef = np.ones(_L, dtype=np.float32)
+  bias = np.zeros((_L, 21), dtype=np.float32)
+  bias[:, w_idx] = 1.0
+  pssm_path = _write_pssm_jsonl(tmp_path / "pssm.jsonl", coef=coef, bias=bias)
+
+  base = _sample(num_samples=2, temperature=1.0)
+  disabled = _sample(num_samples=2, temperature=1.0, pssm_jsonl=pssm_path, pssm_multi=1.0, pssm_bias_flag=False)
+  enabled = _sample(num_samples=2, temperature=1.0, pssm_jsonl=pssm_path, pssm_multi=1.0, pssm_bias_flag=True)
+  assert np.array_equal(disabled, base)
+  assert np.all(enabled == w_idx)
+
+
+@weights
+def test_knob_semantics_pssm_log_odds_flag(tmp_path: Path) -> None:
+  """pssm_log_odds_flag: gates (pssm_log_odds > pssm_threshold) probability masking."""
+  w_idx = MPNN_ALPHABET.index("W")
+  coef = np.zeros(_L, dtype=np.float32)
+  bias = np.zeros((_L, 21), dtype=np.float32)
+  log_odds = np.full((_L, 21), -10.0, dtype=np.float32)
+  log_odds[:, w_idx] = 1.0
+  pssm_path = _write_pssm_jsonl(tmp_path / "pssm.jsonl", coef=coef, bias=bias, log_odds=log_odds)
+
+  base = _sample(num_samples=4, temperature=0.5)
+  disabled = _sample(num_samples=4, temperature=0.5, pssm_jsonl=pssm_path, pssm_threshold=0.0, pssm_log_odds_flag=False)
+  enabled = _sample(num_samples=4, temperature=0.5, pssm_jsonl=pssm_path, pssm_threshold=0.0, pssm_log_odds_flag=True)
+  assert np.array_equal(disabled, base)
+  assert int(np.sum(enabled == w_idx)) > int(np.sum(base == w_idx)) + 50
+
+
+@weights
+def test_knob_semantics_pssm_threshold(tmp_path: Path) -> None:
+  """pssm_threshold: cutoff for (pssm_log_odds > pssm_threshold) mask when pssm_log_odds_flag=True."""
+  w_idx = MPNN_ALPHABET.index("W")
+  a_idx = MPNN_ALPHABET.index("A")
+  coef = np.zeros(_L, dtype=np.float32)
+  bias = np.zeros((_L, 21), dtype=np.float32)
+  log_odds = np.full((_L, 21), -5.0, dtype=np.float32)
+  log_odds[:, w_idx] = 2.0
+  log_odds[:, a_idx] = 0.5
+  pssm_path = _write_pssm_jsonl(tmp_path / "pssm.jsonl", coef=coef, bias=bias, log_odds=log_odds)
+
+  low_thresh = _sample(num_samples=4, temperature=0.5, pssm_jsonl=pssm_path, pssm_threshold=0.0, pssm_log_odds_flag=True)
+  high_thresh = _sample(num_samples=4, temperature=0.5, pssm_jsonl=pssm_path, pssm_threshold=1.0, pssm_log_odds_flag=True)
+  assert int(np.sum(low_thresh == a_idx)) > int(np.sum(high_thresh == a_idx)) + 20
+  assert int(np.sum(high_thresh == w_idx)) > int(np.sum(low_thresh == w_idx)) + 20
 
 
 def test_knob_semantics_descriptor_segment() -> None:

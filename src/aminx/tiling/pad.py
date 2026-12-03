@@ -81,6 +81,24 @@ def pad_bundle(bundle: InferenceBundle, target_length: int) -> InferenceBundle:
       ar_mask,
     ),
   )
+  if cond.pssm_coef is not None:
+    new_cond = eqx.tree_at(
+      lambda c: c.pssm_coef,
+      new_cond,
+      jnp.pad(cond.pssm_coef, (0, pad_amt)),
+    )
+  if cond.pssm_bias is not None:
+    new_cond = eqx.tree_at(
+      lambda c: c.pssm_bias,
+      new_cond,
+      jnp.pad(cond.pssm_bias, ((0, pad_amt), (0, 0))),
+    )
+  if cond.pssm_log_odds_mask is not None:
+    new_cond = eqx.tree_at(
+      lambda c: c.pssm_log_odds_mask,
+      new_cond,
+      jnp.pad(cond.pssm_log_odds_mask, ((0, pad_amt), (0, 0))),
+    )
 
   # Ligand is sparse/scattered or padded similarly. Ligand length is independent of protein length L.
   # It has shape (S, L_lig, A, 3) etc.

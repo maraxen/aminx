@@ -4121,59 +4121,52 @@ note = "Running_AntiBMPNN_run.py:438. Pre-parsed structures from parse_multiple_
 
 [[row]]
 ref = "antibmpnn_run__conditional_probs_only_backbone"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3246"
-parity_test_ids = []
-note = "Running_AntiBMPNN_run.py:426, :278, model.conditional_probs(..., backbone_only) at protein_mpnn_utils.py:1292. UNIMPLEMENTED for the generic ProteinMPNN path: score() allows output_kind 'nll' only for model_family proteinmpnn (specs.py _validate_output_kind) and no spec field requests backbone-only conditionals."
+targets = ["output_kind"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_conditional_probs_only_backbone"]
+note = "Running_AntiBMPNN_run.py:426, :278, model.conditional_probs(..., backbone_only=True) at protein_mpnn_utils.py:1292. Routed via ScoringSpecification(output_kind='conditional_probs_backbone') -> runner._score_prob_modes using all-zeros mask_bw."
 
 [[row]]
 ref = "antibmpnn_run__unconditional_probs_only"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3246"
-parity_test_ids = []
-note = "Running_AntiBMPNN_run.py:427, :283-293, model.unconditional_probs. UNIMPLEMENTED for the generic ProteinMPNN path (same reason as conditional_probs_only_backbone)."
+targets = ["output_kind"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_unconditional_probs_only"]
+note = "Running_AntiBMPNN_run.py:427, :283-293, model.unconditional_probs at protein_mpnn_utils.py:1352. Routed via ScoringSpecification(output_kind='unconditional_probs') -> scoring.score._score_unconditional_from_encoding."
 
 [[row]]
 ref = "antibmpnn_run__pssm_jsonl"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3245"
-parity_test_ids = []
-note = "Running_AntiBMPNN_run.py:446. UNIMPLEMENTED for the generic ProteinMPNN path: SamplingSpecification has no PSSM field (the pssm_* fields exist only on PottsMPNNOptions). Upstream blends probs at protein_mpnn_utils.py:1167-1175."
+targets = ["pssm_jsonl"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_pssm_jsonl"]
+note = "Running_AntiBMPNN_run.py:446, :75-85. Loads per-structure/chain PSSM JSONL entries in host/_sampling_helper.py::_prepare_pssm_controls for generic autoregressive sampling."
 
 [[row]]
 ref = "antibmpnn_run__pssm_multi"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3245"
-parity_test_ids = []
-note = "Running_AntiBMPNN_run.py:447. UNIMPLEMENTED for the generic ProteinMPNN path: SamplingSpecification has no PSSM field (the pssm_* fields exist only on PottsMPNNOptions). Upstream blends probs at protein_mpnn_utils.py:1167-1175."
+targets = ["pssm_multi"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_pssm_multi"]
+note = "Running_AntiBMPNN_run.py:447, protein_mpnn_utils.py:1170,1272. Blend weight in [0, 1] between model probabilities and pssm_bias weighted by pssm_coef in inference/decode/autoregressive.py."
 
 [[row]]
 ref = "antibmpnn_run__pssm_threshold"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3245"
-parity_test_ids = []
-note = "Running_AntiBMPNN_run.py:448. UNIMPLEMENTED for the generic ProteinMPNN path: SamplingSpecification has no PSSM field (the pssm_* fields exist only on PottsMPNNOptions). Upstream blends probs at protein_mpnn_utils.py:1167-1175."
+targets = ["pssm_threshold"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_pssm_threshold"]
+note = "Running_AntiBMPNN_run.py:448, :223. Threshold applied to pssm_log_odds (> pssm_threshold) to build pssm_log_odds_mask in host/_sampling_helper.py::_prepare_pssm_controls."
 
 [[row]]
 ref = "antibmpnn_run__pssm_log_odds_flag"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3245"
-parity_test_ids = []
-note = "Running_AntiBMPNN_run.py:449. UNIMPLEMENTED for the generic ProteinMPNN path: SamplingSpecification has no PSSM field (the pssm_* fields exist only on PottsMPNNOptions). Upstream blends probs at protein_mpnn_utils.py:1167-1175."
+targets = ["pssm_log_odds_flag"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_pssm_log_odds_flag"]
+note = "Running_AntiBMPNN_run.py:449, protein_mpnn_utils.py:1171-1175,1273-1277. Enables multiplicative pssm_log_odds_mask reweighting (probs * mask + probs * 0.001, renormalized) in inference/decode/autoregressive.py."
 
 [[row]]
 ref = "antibmpnn_run__pssm_bias_flag"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3245"
-parity_test_ids = []
-note = "Running_AntiBMPNN_run.py:450. UNIMPLEMENTED for the generic ProteinMPNN path: SamplingSpecification has no PSSM field (the pssm_* fields exist only on PottsMPNNOptions). Upstream blends probs at protein_mpnn_utils.py:1167-1175."
+targets = ["pssm_bias_flag"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_pssm_bias_flag"]
+note = "Running_AntiBMPNN_run.py:450, protein_mpnn_utils.py:1167-1170,1269-1272. Enables blending with pssm_bias weighted by pssm_multi * pssm_coef in inference/decode/autoregressive.py."
 
 [[row]]
 ref = "antibmpnn_run__model_name"
@@ -4198,10 +4191,10 @@ note = "Running_AntiBMPNN_run.py:422, :227-240. Score FASTA sequences of the str
 
 [[row]]
 ref = "antibmpnn_run__conditional_probs_only"
-targets = ["return_logits"]
+targets = ["output_kind", "return_logits"]
 equivalence = "semantic"
 parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_conditional_probs_only"]
-note = "Running_AntiBMPNN_run.py:425, :271-282 -> ProteinMPNN.conditional_probs (protein_mpnn_utils.py:1292), which decodes each probed position LAST. aminx score(return_logits=True) with ar_mask=None is NOT that estimand (verified 261104: all other positions see s_i, so s_i leaks back into row i through later layers; changing s_j moves row j). The faithful aminx form is a per-position ar_mask (probed position last), scored through score(ar_mask=..., return_logits=True); the knob test and antibmpnn_parity_v2 entry_cond_full use it. The default full-context score is a different estimand (spec ar_mask docstring says as much)."
+note = "Running_AntiBMPNN_run.py:425, :271-282 -> ProteinMPNN.conditional_probs(backbone_only=False) (protein_mpnn_utils.py:1292), which decodes each probed position last conditioned on all other residues. Supported directly via ScoringSpecification(output_kind='conditional_probs') as well as explicit per-position ar_mask with return_logits=True."
 
 [[row]]
 ref = "antibmpnn_run__backbone_noise"
@@ -4296,10 +4289,10 @@ note = "Running_AntiBMPNN_run.py:445, :88, protein_mpnn_utils.py:1176-1179. Per-
 
 [[row]]
 ref = "antibmpnn_run__tied_positions_jsonl"
-targets = ["tie_group_map"]
+targets = ["tie_group_map", "tied_positions"]
 equivalence = "semantic"
 parity_test_ids = ["tests/knob_semantics/test_antibmpnn_knobs.py::test_knob_semantics_tied_positions"]
-note = "Running_AntiBMPNN_run.py:452, :112, :313 (tied_sample). Tied positions share one sampled letter. aminx's working channel is the per-position tie_group_map array; the RunSpecification.tied_positions field is accepted and never resolved (utils.autoregression.resolve_tie_groups has no caller in src/, verified 261104), so setting it silently does nothing (debt 3248)."
+note = "Running_AntiBMPNN_run.py:452, :112, :313 (tied_sample). Tied positions share one sampled letter. Supported both via explicit tie_group_map and via RunSpecification.tied_positions resolved into tie_group_map by utils.autoregression.resolve_tie_groups_batch / resolve_tie_groups."
 
 [[row]]
 ref = "antibmpnn_parse__dir"

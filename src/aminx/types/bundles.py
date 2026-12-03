@@ -141,6 +141,12 @@ class ConditioningBundle(eqx.Module):
   sequence_oh: Float[Array, "L V"]  # zeros for unconditional/AR
   ar_mask: Int8[Array, "S L L"] | Float32[Array, "S L L"]  # int8; float32 only for export bundles
   temperature: Float[Array, ""] = eqx.field(default_factory=lambda: jnp.array(1.0))
+  pssm_coef: Float[Array, "L"] | None = None
+  pssm_bias: Float[Array, "L V"] | None = None
+  pssm_log_odds_mask: Float[Array, "L V"] | None = None
+  pssm_multi: Float[Array, ""] = eqx.field(default_factory=lambda: jnp.array(0.0))
+  pssm_bias_flag: bool = eqx.field(static=True, default=False)
+  pssm_log_odds_flag: bool = eqx.field(static=True, default=False)
 
 
 class LigandBundle(eqx.Module):

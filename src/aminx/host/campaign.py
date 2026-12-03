@@ -1056,6 +1056,31 @@ def _checkpoint_identity(payload: Mapping[str, Any]) -> dict[str, Any]:
   }
 
 
+_DEFAULT_INACTIVE_PSSM_VALUES: Mapping[str, Any] = {
+  "pssm_jsonl": None,
+  "pssm_multi": 0.0,
+  "pssm_threshold": 0.0,
+  "pssm_log_odds_flag": False,
+  "pssm_bias_flag": False,
+}
+
+
+def _is_inactive_pssm_default(key: str, value: object) -> bool:
+  if key not in _DEFAULT_INACTIVE_PSSM_VALUES:
+    return False
+  default_val = _DEFAULT_INACTIVE_PSSM_VALUES[key]
+  return (
+    (default_val is None and value is None)
+    or (isinstance(default_val, bool) and value is default_val)
+    or (
+      isinstance(default_val, float)
+      and isinstance(value, (int, float))
+      and not isinstance(value, bool)
+      and float(value) == default_val
+    )
+  )
+
+
 def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
   """Hash everything that determines a unit's output, so reuse can be refused when any of it changed.
 
@@ -1073,6 +1098,7 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
     k: v
     for k, v in sampling_spec_payload.items()
     if k not in ("output_h5_path", "output_path", "output_zarr_path")
+    and not _is_inactive_pssm_default(k, v)
   }
   components: dict[str, Any] = {
     "spec_sha256": hashlib.sha256(canonical_json_bytes(spec_without_output)).hexdigest(),

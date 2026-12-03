@@ -833,3 +833,153 @@ def _prepare_fixed_controls(
     fixed_mask_np = jnp.maximum(jnp.asarray(fixed_mask_np), fm_broadcast)
 
   return jnp.asarray(fixed_mask_np), jnp.asarray(fixed_tokens_np)
+
+
+def _load_pssm_jsonl(pssm_jsonl: str | Path) -> dict[str, Any]:
+  """Load and merge JSONL entries from an AntiBMPNN/ProteinMPNN ``pssm_jsonl`` file."""
+  import json  # noqa: PLC0415
+
+  pssm_path = Path(pssm_jsonl)
+  if not pssm_path.exists():
+    msg = f"pssm_jsonl path does not exist: {pssm_path}"
+    raise FileNotFoundError(msg)
+  pssm_dict: dict[str, Any] = {}
+  with pssm_path.open(encoding="utf-8") as handle:
+    for line in handle:
+      stripped = line.strip()
+      if not stripped:
+        continue
+      payload = json.loads(stripped)
+      if not isinstance(payload, dict):
+        msg = f"pssm_jsonl entries must be JSON objects; got {type(payload).__name__}"
+        raise TypeError(msg)
+      pssm_dict.update(payload)
+  return pssm_dict
+
+
+def _fill_chain_pssm(
+  *,
+  struct_id: str,
+  letter: str,
+  entry: dict[str, Any],
+  positions: np.ndarray,
+  batch_idx: int,
+  pssm_coef_np: np.ndarray,
+  pssm_bias_np: np.ndarray,
+  pssm_log_odds_np: np.ndarray,
+) -> None:
+  """Validate and write one chain's PSSM arrays into batch output buffers."""
+  chain_len = int(positions.size)
+  if "pssm_coef" in entry and entry["pssm_coef"] is not None:
+    coef_arr = np.asarray(entry["pssm_coef"], dtype=np.float32)
+    if coef_arr.shape != (chain_len,):
+      msg = (
+        f"pssm_coef for {struct_id!r} chain {letter!r} has shape {coef_arr.shape}, "
+        f"expected ({chain_len},)"
+      )
+      raise ValueError(msg)
+    pssm_coef_np[batch_idx, positions] = coef_arr
+  if "pssm_bias" in entry and entry["pssm_bias"] is not None:
+    bias_arr = np.asarray(entry["pssm_bias"], dtype=np.float32)
+    if bias_arr.shape != (chain_len, AMINO_ACID_VOCAB_SIZE):
+      msg = (
+        f"pssm_bias for {struct_id!r} chain {letter!r} has shape {bias_arr.shape}, "
+        f"expected ({chain_len}, {AMINO_ACID_VOCAB_SIZE})"
+      )
+      raise ValueError(msg)
+    pssm_bias_np[batch_idx, positions] = bias_arr
+  if "pssm_log_odds" in entry and entry["pssm_log_odds"] is not None:
+    log_odds_arr = np.asarray(entry["pssm_log_odds"], dtype=np.float32)
+    if log_odds_arr.shape != (chain_len, AMINO_ACID_VOCAB_SIZE):
+      msg = (
+        f"pssm_log_odds for {struct_id!r} chain {letter!r} has shape {log_odds_arr.shape}, "
+        f"expected ({chain_len}, {AMINO_ACID_VOCAB_SIZE})"
+      )
+      raise ValueError(msg)
+    pssm_log_odds_np[batch_idx, positions] = log_odds_arr
+
+
+def _prepare_pssm_controls(
+  spec: SamplingSpecification,
+  *,
+  batched_ensemble: Protein,
+  batch_structure_ids: Sequence[str] | None = None,
+) -> tuple[jax.Array | None, jax.Array | None, jax.Array | None]:
+  """Build per-structure PSSM coefficient, bias, and log-odds mask arrays for sampling."""
+  sampling = getattr(getattr(spec, "run_spec", None), "sampling", None)
+  pssm_jsonl = getattr(spec, "pssm_jsonl", None)
+  if pssm_jsonl is None and sampling is not None:
+    pssm_jsonl = getattr(sampling, "pssm_jsonl", None)
+  pssm_bias_flag = bool(
+    getattr(spec, "pssm_bias_flag", False)
+    or (sampling is not None and getattr(sampling, "pssm_bias_flag", False)),
+  )
+  pssm_log_odds_flag = bool(
+    getattr(spec, "pssm_log_odds_flag", False)
+    or (sampling is not None and getattr(sampling, "pssm_log_odds_flag", False)),
+  )
+  raw_threshold = getattr(spec, "pssm_threshold", None)
+  if raw_threshold is None and sampling is not None:
+    raw_threshold = getattr(sampling, "pssm_threshold", 0.0)
+  pssm_threshold = float(0.0 if raw_threshold is None else raw_threshold)
+
+  pssm_dict = _load_pssm_jsonl(pssm_jsonl) if pssm_jsonl is not None else None
+  if not pssm_bias_flag and not pssm_log_odds_flag:
+    return None, None, None
+
+  batch_size, seq_len = batched_ensemble.coordinates.shape[:2]
+  pssm_coef_np = np.zeros((batch_size, seq_len), dtype=np.float32)
+  pssm_bias_np = np.zeros((batch_size, seq_len, AMINO_ACID_VOCAB_SIZE), dtype=np.float32)
+  pssm_log_odds_np = np.full(
+    (batch_size, seq_len, AMINO_ACID_VOCAB_SIZE),
+    10000.0,
+    dtype=np.float32,
+  )
+
+  if pssm_dict:
+    structure_ids = (
+      list(batch_structure_ids)
+      if batch_structure_ids is not None
+      else _canonical_structure_ids_for_spec(spec)
+    )
+    chain_index_all = np.asarray(batched_ensemble.chain_index)
+    mask_all = np.asarray(batched_ensemble.mask)
+    batch_chain_ids = getattr(batched_ensemble, "chain_ids", None)
+
+    for b in range(batch_size):
+      struct_id = structure_ids[b] if b < len(structure_ids) else f"structure_{b}"
+      struct_pssm = pssm_dict.get(struct_id)
+      if not struct_pssm:
+        continue
+      valid_b = mask_all[b] > 0
+      chain_idx_b = chain_index_all[b]
+      if batch_chain_ids is not None and b < len(batch_chain_ids):
+        idx_to_letter = list(enumerate(batch_chain_ids[b]))
+      else:
+        unique_c = sorted({int(c) for c in chain_idx_b[valid_b].tolist()})
+        idx_to_letter = [(c, chr(ord("A") + c)) for c in unique_c]
+
+      for c_idx, letter in idx_to_letter:
+        entry = struct_pssm.get(letter)
+        if not entry:
+          continue
+        positions = np.where((chain_idx_b == c_idx) & valid_b)[0]
+        if positions.size == 0:
+          continue
+        _fill_chain_pssm(
+          struct_id=struct_id,
+          letter=letter,
+          entry=entry,
+          positions=positions,
+          batch_idx=b,
+          pssm_coef_np=pssm_coef_np,
+          pssm_bias_np=pssm_bias_np,
+          pssm_log_odds_np=pssm_log_odds_np,
+        )
+
+  pssm_log_odds_mask_np = (pssm_log_odds_np > pssm_threshold).astype(np.float32)
+  return (
+    jnp.asarray(pssm_coef_np),
+    jnp.asarray(pssm_bias_np),
+    jnp.asarray(pssm_log_odds_mask_np),
+  )
