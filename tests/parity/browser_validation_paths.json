@@ -8,6 +8,7 @@
   "aminx.run::SamplingDriver": "P26",
   "aminx.run::SamplingSpecification": "P26",
   "aminx.run::ScoringSpecification": "P26",
+  "aminx.run::SidechainPackSpecification": "P26",
   "aminx.run::SpecJSONDecodeError": "P26",
   "aminx.run::SpecJSONEncodeError": "P26",
   "aminx.run::build_run_spec": "P26",
@@ -19,6 +20,7 @@
   "aminx.run::run_specification_to_json_dict": "P26",
   "aminx.run::sample": "P26",
   "aminx.run::score": "P26",
+  "aminx.run::sidechain_pack": "P26",
   "aminx.run::topology_hash": "P26",
   "src/aminx/ebm/checkpoint.py::CheckpointPortReport": "P24",
   "src/aminx/ebm/checkpoint.py::load_pytorch_checkpoint": "P24",
@@ -279,6 +281,7 @@
   "src/aminx/host/runner.py::jacobian": "P17",
   "src/aminx/host/runner.py::sample": "P26",
   "src/aminx/host/runner.py::score": "P26",
+  "src/aminx/host/runner.py::sidechain_pack": "P26",
   "src/aminx/host/sampling_driver.py::SamplingDriver": {
     "internal": "SamplingDriver orchestration class for host runner, covered through P26"
   },
