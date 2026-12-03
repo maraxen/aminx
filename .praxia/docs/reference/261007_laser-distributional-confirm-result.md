@@ -92,6 +92,21 @@ not to be narrowed now to manufacture a firing control: that would be choosing a
 the numbers in view. What it means in practice is that the χ1 result should be cited as
 "within the pre-registered band" and not as "a control-verified equivalence".
 
+## Owner decision (#2481 — Option 1)
+
+- **Accepted on sequence TV only**: `min_p0@0.3` (`35584fbc`) and `min_p0@1.0` (`2a50b92f`) are
+  accepted as **control-verified on sequence TV only**.
+- **χ1 explicitly disclosed as unvalidated**: across the pilot grid (`9d621aee`,
+  `m ∈ {1.10, 1.25, 1.50}` on `min_p0@0.3`, see `261005_laser-confirm-run-readiness.md`),
+  `mean_d_controls <= 0.041489` and `Δ <= 0.0278 < delta_chi = 0.05`; in the confirm, neither
+  cell fired the χ1 negative control (`CTRL_m` χ1 90 % lower bound `+0.008930` at `min_p0@1.0` and
+  `+0.008939` at `min_p0@0.3`, both `< delta_chi = 0.05`). The χ1 arm is within the pre-registered
+  `±0.05` band without a firing negative control and must not be cited as control-verified
+  equivalence.
+- **Follow-up queued**: adding `chi1_control_possible` in
+  `scripts/parity/laser_sample_dist_confirm.py` is queued for the next scoped parity re-wave (no
+  `scripts/parity/` edit is made here so sealed parity hashes remain intact).
+
 ## Scope, stated rather than left to be assumed
 
 - Five structures: `4jnj-1_prot` plus `103m_1`, `104m_1`, `105m_1`, `106m_1`, each pinned by

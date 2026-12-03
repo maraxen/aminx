@@ -791,13 +791,15 @@ maps it back to rows before `argsort(u + tier)`. Padding rows (aminx shape-bucke
 structure's residue count; upstream `curr_batch_mask`, `pdb_dataset.py:1625-1633`, selects only real
 rows) belong to no tier: sort key `+inf`, they fill `order[n_real:]`, are excluded from the injected
 stream (length `n_real`) and are never decoded; parity compares `order[:n_real]`. Gap rows
-(`present==0`) are real rows and keep their tier. (ii) χ: `chi[i,k] = input_chi[i,k]` iff `aa_to_chi_angle_mask[cand_i
-(X→G)][k]` ∧ input non-NaN, else NaN. (iii) Outputs: `seq_log_prob (N,L) =
+(`present==0`) are real rows and keep their tier. (ii) χ (**amended `#2460`**): whole-row NaN on
+candidate/native AA mismatch (`_chi_for_candidate`, `driver.py:303-313`): `chi[i,:] = input_chi[i,:]`
+iff `cand_i == native_i` (keeping featurizer's `input_chi`, including its NaN slots), else all-NaN
+(`K→R` included: a mismatched candidate must not be scored with native's rotamer). (iii) Outputs: `seq_log_prob (N,L) =
 log_softmax(sequence_logits)[cand]` (no disabled mask, bias/omit, temperature or min-p); `chi_log_prob (N,L,4) =
 log_softmax(chi_logits_k)[bin(chi)]`, NaN where χ is NaN (T0.2 transcribes `bin`); `scores (N,) =
 −mean_{prot_mask} seq_log_prob` (nats); `chi_nll (N,) = −nanmean chi_log_prob`; opt-in `seq_logits`,
 `chi_logits`. Tests: `test_knob_semantics_laser_score_order` (seeds differ; injected oracle order
-matches); `test_laser_score_chi_candidate_mismatch` (native A→K, native K→G); negative control:
+matches); `test_laser_score_chi_candidate_mismatch` (native A→K, native K→G, native K→R); negative control:
 native χ for a mismatched candidate → fail.
 
 ### 5.5 Host featurizer (B0)
@@ -841,7 +843,7 @@ PDB (hydrogens per checkpoint `build_hydrogens`); FASTA (`output_fasta`, `output
 `PottsMPNNOptions`: `optimization_mode: Literal["none","potts","potts_converge","nodes"]="potts"`,
 `optimization_temperature=0.0`, `binding_energy_optimization: Literal["none","both","only"]="none"`,
 `binding_energy_json`, `binding_energy_cutoff=8.0`, `mean_norm=False`,
-`filter_nan=False` (no-op quirk), `mutant_fasta`, `mutant_csv`, `exclude_chains`, `pssm_json`,
+~~`filter_nan=False`~~ **(STRUCK `#2433`, removed from `PottsMPNNOptions`: `pottsmpnn_cfg__inference__filter` is resolved as `exclusion` / `reason = "no_op"` in `tests/knob_gate/alias_map.toml` — upstream `etab_utils.py:311` checks `nrgs != torch.nan`, always True under IEEE 754; `binding_energy_cutoff` and `write_pdb` remain deferred)**, `mutant_fasta`, `mutant_csv`, `exclude_chains`, `pssm_json`,
 `pssm_threshold`, `pssm_multi`, `pssm_log_odds_flag`, `pssm_bias_flag`, `bias_by_res_json`,
 ~~`tied_beta`~~ **(DELETED 261003, not plumbed: upstream never takes it as config — `potts_mpnn_utils.py:444` inits `np.ones(L_max)`, `:456` fills it from the tied_positions JSON weights — and `featurize._tied_groups` already reproduces that derivation; a scalar option would invent semantics upstream lacks)**, `tied_epistasis`, `skip_gaps`, `optimize_pdb`, `optimize_fasta`, `write_pdb=True`,
 `emit_etab=False`, `emit_dense_hJ=False`, `chain_design_mask_json`. Path-valued fields are
@@ -907,7 +909,7 @@ per §2.3, and `run_inference*__sequence_temp` is a *string* flag, `'0'` truthy,
 `designs_per_batch`/`max_tokens`/`inputs_processed_simultaneously` → `[batch_size]` semantic
 (output-invariance test); `model_weights`/`check_path` → `[checkpoint_id, model_local_path]`;
 `device` → exclusion `device`; `verbose`/`disable_pbar`/`silent` → `io_only`; `model.*`,
-`graph_structure.*`, `build_hydrogens` → `checkpoint_derived`; `filter` → `[filter_nan]` (no-op);
+`graph_structure.*`, `build_hydrogens` → `checkpoint_derived`; `filter` → `exclusion`/`no_op` (struck `filter_nan`, §6.1);
 `optimize_fasta` → `[optimize_fasta]` divergence (§6.5b); `*__ddG` → `[output_kind]` semantic
 (True ≡ `ddg`, False ≡ `energy`).
 
