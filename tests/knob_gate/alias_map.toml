@@ -3658,19 +3658,17 @@ note = "Upstream --out csv prefix (v2_ssm.py:554-555, written at :533); aminx wr
 
 [[row]]
 ref = "thermo_model__chains"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3221"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; tracked by debt #3221 (ThermoMPNN knobs chains, threshold, ss_penalty unimplemented). Upstream --chains restricts load_pdb to the listed chains (v2_ssm.py:479, :556-560); no ThermoMPNNOptions field."
+targets = ["chains"]
+equivalence = "identical"
+parity_test_ids = ["tests/knob_semantics/test_thermo_mpnn_knobs.py::test_knob_semantics_chains"]
+note = "Upstream --chains restricts load_pdb to the listed chains in order and fails on missing chains (v2_ssm.py:479, :556-560; ssm_utils.py:29-45); aminx ThermoMPNNOptions.chains (default None = all chains) applies the same restriction in prepare_structure/batches and score."
 
 [[row]]
 ref = "thermo_model__threshold"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3221"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; tracked by debt #3221 (ThermoMPNN knobs chains, threshold, ss_penalty unimplemented). Upstream --threshold (default -0.5) filters the output rows (v2_ssm.py:487-495, :512, :561-566); no aminx-side filter was found (unverified: not traced through the driver)."
+targets = ["threshold"]
+equivalence = "divergence"
+parity_test_ids = ["tests/knob_semantics/test_thermo_mpnn_knobs.py::test_knob_semantics_threshold"]
+note = "Upstream --threshold (default -0.5) filters CSV output rows to ddG <= threshold (v2_ssm.py:322, :348, :383, :561-566). aminx ThermoMPNNOptions.threshold defaults to None (unfiltered dense arrays) and when set masks entries strictly above threshold (ddg > threshold) to NaN while preserving dense sink shapes."
 
 [[row]]
 ref = "thermo_model__distance"
@@ -3681,11 +3679,10 @@ note = "Upstream flag is --distance (default 5.0 A, CA-CA pair filter in double 
 
 [[row]]
 ref = "thermo_model__ss_penalty"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3221"
-parity_test_ids = []
-note = "UNIMPLEMENTED in aminx; tracked by debt #3221 (ThermoMPNN knobs chains, threshold, ss_penalty unimplemented). Upstream --ss_penalty adds a disulfide-breakage penalty (v2_ssm.py:508-509, :573-577); no ThermoMPNNOptions field."
+targets = ["ss_penalty"]
+equivalence = "identical"
+parity_test_ids = ["tests/knob_semantics/test_thermo_mpnn_knobs.py::test_knob_semantics_ss_penalty"]
+note = "Upstream --ss_penalty (default False; v2_ssm.py:508-509, :573-577; ssm_utils.py:459-507) detects disulfide-engaged cysteines via SG-SG distance 0 < d < 3.0 A and adds +2.0 kcal/mol to non-WT mutations at disulfide sites (applied once per double mutant via logical OR across both sites); aminx ThermoMPNNOptions.ss_penalty implements the exact same rule."
 
 # --- AMINX-ONLY ROWS (upstream = false): upstream has no such flag. ---
 [[row]]

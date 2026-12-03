@@ -5,24 +5,34 @@ and 3-member v2 ensembles (``thermo_mpnn_v2_ensemble`` for single-mutant SSM and
 ``thermo_mpnn_d_ensemble`` for epistatic double-mutant ΔΔG).
 
 Precision: ``dtype="float32"`` is the default. ``dtype="float16"`` is available but NOT
-validated. The precision-based parity gate (``scripts/parity/thermo_mpnn_driver_f16_v2.bth.toml``,
-run 18c1d29c) failed on a 496-residue structure, with ddg errors up to ~0.4 against float32
-while correlation stayed >= 0.9997. The error was observed to grow with system size: ddg
-max-abs difference rose from about 0.03-0.05 on a 76-residue structure to about 0.4 on a
-496-residue one (three structures; mechanism not established), so larger systems are less
-reliable. A follow-up diagnostic (run 611e5c8c) found the worst error concentrated in a few
-entries (top 1% of pairs held ~65% of the squared error at 496 residues; rms error rose only
-~2.5x), so individual predictions can be far off even when the average error is small.
-Selecting float16 raises ``ValueError`` unless ``allow_float16=True`` is passed (``ThermoMPNNOptions.allow_float16``
-or the ``allow_float16`` argument of :meth:`ThermoMPNNDriver.score`); a bypassed call still emits a
-``UserWarning`` from :meth:`ThermoMPNNDriver.score`. Use float16 for
-screening or ranking only. The cause of the large error has not been identified.
+validated. Evidence across the three parity vehicles:
+- ``thermo_mpnn_parity`` (PyTorch vs JAX on ``1ubq.pdb``, v1 runs ``0d1a8493``/``b5486e8d``):
+  ``v1_f16_max_abs_diff = 0.0278`` (> ``1.5e-2`` band); owner signed off ``thermo_mpnn_parity_v2``
+  with ``float16_policy == "reported_not_graded"`` and zero ``[outcomes]`` changes.
+- ``thermo_mpnn_driver_f16`` (driver float16 vs float32 on ``1ubq.pdb``, v1 run ``f12f3209``):
+  missed the ``1.5e-2`` bar with ``0.048`` max-abs.
+- ``thermo_mpnn_driver_f16_v2`` (driver float16 vs float32, run ``18c1d29c``): failed on the
+  496-residue held-out ``ho1`` (``1SMD.pdb``) with ``d_ddg`` max-abs ``0.3995`` vs tolerance
+  ``0.1499`` while correlation stayed ``>= 0.9997``.
+
+The error was observed to grow with system size: ddg max-abs difference rose from about
+0.03-0.05 on a 76-residue structure to about 0.4 on a 496-residue one (three structures;
+mechanism not established), so larger systems are less reliable. A follow-up diagnostic
+(run 611e5c8c) found the worst error concentrated in a few entries (top 1% of pairs held
+~65% of the squared error at 496 residues; rms error rose only ~2.5x), so individual
+predictions can be far off even when the average error is small.
+Selecting float16 raises ``ValueError`` unless ``allow_float16=True`` is passed
+(``ThermoMPNNOptions.allow_float16`` or the ``allow_float16`` argument of
+:meth:`ThermoMPNNDriver.score`); a bypassed call still emits a ``UserWarning`` from
+:meth:`ThermoMPNNDriver.score`. Use float16 for screening or ranking only. The cause of the
+large error has not been identified.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -69,6 +79,11 @@ V2_DOUBLE_ENSEMBLE_IDS: tuple[str, str, str] = (
 )
 
 DEFAULT_CHECKPOINT_ID: str = "thermo_mpnn_v1_default"
+# Upstream ThermoMPNN-D disulfide penalty constants (thermompnn/ssm_utils.py:471, :477).
+DISULFIDE_SG_CUTOFF_ANGSTROM: float = 3.0
+DISULFIDE_PENALTY_KCAL_MOL: float = 2.0
+# Atom37 index of cysteine sulfur SG (proxide.chem.residues.atom_order["SG"]).
+_ATOM37_SG_INDEX: int = 10
 _VALID_SCORE_MODES: frozenset[str] = frozenset(
   {"score:ddg", "score:ddg_double", "single", "double"},
 )
@@ -138,6 +153,153 @@ def _is_double_checkpoint(checkpoint_id: str) -> bool:
 def _calc_dtype(name: str) -> Any:  # noqa: ANN401
   """Map an options dtype name to the JAX compute dtype."""
   return jnp.float16 if name == "float16" else jnp.float32
+
+
+def _normalize_chains(chains: Sequence[str] | None) -> tuple[str, ...] | None:
+  """Normalize optional chain list to a tuple of stripped chain IDs."""
+  if chains is None:
+    return None
+  if isinstance(chains, (str, bytes)) or not isinstance(chains, Sequence):
+    msg = (
+      "chains must be a sequence of chain ID strings (e.g. ('A',)) or None, "
+      f"got {type(chains).__name__}"
+    )
+    raise TypeError(msg)
+  out: list[str] = []
+  for item in chains:
+    if not isinstance(item, str):
+      msg = f"chains entries must be str, got {type(item).__name__}"
+      raise TypeError(msg)
+    stripped = item.strip()
+    if not stripped:
+      msg = "chains entries must be non-empty chain IDs"
+      raise ValueError(msg)
+    out.append(stripped)
+  return tuple(out)
+
+
+def _resolve_per_residue_chain_ids(
+  chain_ids: Sequence[str],
+  chain_index: np.ndarray,
+) -> tuple[str, ...]:
+  """Map either per-residue or per-chain ``chain_ids`` to one chain string per residue."""
+  c_idx = np.asarray(chain_index, dtype=np.int32).reshape(-1)
+  if len(chain_ids) == c_idx.shape[0]:
+    return tuple(str(c) for c in chain_ids)
+  resolved: list[str] = []
+  for ci in c_idx:
+    idx = int(ci)
+    if idx < 0 or idx >= len(chain_ids):
+      msg = f"chain_index {idx} out of range for chain_ids of length {len(chain_ids)}"
+      raise ValueError(msg)
+    resolved.append(str(chain_ids[idx]))
+  return tuple(resolved)
+
+
+def _select_chain_indices(
+  per_res_chains: Sequence[str],
+  chains: Sequence[str],
+) -> tuple[np.ndarray, np.ndarray, tuple[str, ...]]:
+  """Return ``(keep_indices, new_chain_index, kept_chain_ids)`` for requested ``chains``.
+
+  Matches upstream ``ssm_utils.get_chains`` + ``custom_parse_PDB``: validates that every
+  requested chain exists in the structure and concatenates chains in requested order.
+  """
+  requested = list(dict.fromkeys(str(c).strip() for c in chains))
+  available = list(dict.fromkeys(per_res_chains))
+  for ch in requested:
+    if ch not in available:
+      msg = f"Chain {ch!r} not found in structure with chains {available}"
+      raise ValueError(msg)
+  keep_idx: list[int] = []
+  new_ci: list[int] = []
+  for ci_out, ch in enumerate(requested):
+    for pos, res_ch in enumerate(per_res_chains):
+      if res_ch == ch:
+        keep_idx.append(pos)
+        new_ci.append(ci_out)
+  return (
+    np.asarray(keep_idx, dtype=np.int64),
+    np.asarray(new_ci, dtype=np.int32),
+    tuple(requested),
+  )
+
+
+def _detect_disulfide_mask(sg_coords: np.ndarray, mask: np.ndarray) -> np.ndarray:
+  """Detect disulfide-engaged residues by SG-SG distance ``0 < d < 3.0`` Å.
+
+  Mirrors upstream ``ThermoMPNN-D/thermompnn/ssm_utils.py:disulfide_penalty`` (:469-476):
+  pairwise Euclidean distance over SG atoms with non-finite entries ignored (replaced by
+  10000 Å), flagging any residue that has a partner strictly within ``(0.0, 3.0)`` Å.
+  """
+  sg = np.asarray(sg_coords, dtype=np.float64)
+  if sg.ndim != 2 or sg.shape[1] != 3:
+    msg = f"sg_coords must have shape (L, 3), got {sg.shape}"
+    raise ValueError(msg)
+  valid_res = np.asarray(mask, dtype=np.float64).reshape(-1) > 0.0
+  if valid_res.shape[0] != sg.shape[0]:
+    msg = f"sg_coords length {sg.shape[0]} does not match mask length {valid_res.shape[0]}"
+    raise ValueError(msg)
+  has_sg = valid_res & np.all(np.isfinite(sg), axis=-1)
+  engaged = np.zeros((sg.shape[0],), dtype=bool)
+  idx = np.flatnonzero(has_sg)
+  if idx.size < 2:
+    return engaged
+  pts = sg[idx]
+  diff = pts[:, None, :] - pts[None, :, :]
+  dist = np.sqrt(np.sum(diff * diff, axis=-1))
+  hits = (dist > 0.0) & (dist < DISULFIDE_SG_CUTOFF_ANGSTROM)
+  engaged[idx] = np.any(hits, axis=-1)
+  return engaged
+
+
+def _apply_disulfide_penalty_single(
+  ddg: jax.Array,
+  sequence: jax.Array,
+  disulfide_mask: np.ndarray,
+) -> jax.Array:
+  """Add ``+2.0`` kcal/mol to non-wild-type single mutations at disulfide-engaged sites."""
+  if not np.any(disulfide_mask):
+    return ddg
+  ss = jnp.asarray(disulfide_mask, dtype=jnp.bool_)[:, None]
+  aa_idx = jnp.arange(ddg.shape[-1], dtype=jnp.int32)[None, :]
+  is_mut = aa_idx != jnp.asarray(sequence, dtype=jnp.int32)[:, None]
+  penalty = jnp.asarray(DISULFIDE_PENALTY_KCAL_MOL, dtype=ddg.dtype)
+  zero = jnp.asarray(0.0, dtype=ddg.dtype)
+  return ddg + jnp.where(ss & is_mut, penalty, zero)
+
+
+def _apply_disulfide_penalty_double(
+  ddg_double: jax.Array,
+  pair_indices: jax.Array,
+  sequence: jax.Array,
+  disulfide_mask: np.ndarray,
+) -> jax.Array:
+  """Add ``+2.0`` kcal/mol once to double mutations breaking a disulfide at either position.
+
+  Matches upstream ``ssm_utils.py:499-503``: logical OR across ``pos1`` and ``pos2``
+  (mutating both cysteines of a disulfide adds ``+2.0`` once, not ``+4.0``).
+  """
+  if int(pair_indices.shape[0]) == 0 or not np.any(disulfide_mask):
+    return ddg_double
+  ss = jnp.asarray(disulfide_mask, dtype=jnp.bool_)
+  seq_i32 = jnp.asarray(sequence, dtype=jnp.int32)
+  p1 = pair_indices[:, 0]
+  p2 = pair_indices[:, 1]
+  aa_idx = jnp.arange(ddg_double.shape[-1], dtype=jnp.int32)
+  m1 = ss[p1][:, None, None] & (aa_idx[None, :, None] != seq_i32[p1][:, None, None])
+  m2 = ss[p2][:, None, None] & (aa_idx[None, None, :] != seq_i32[p2][:, None, None])
+  penalty = jnp.asarray(DISULFIDE_PENALTY_KCAL_MOL, dtype=ddg_double.dtype)
+  zero = jnp.asarray(0.0, dtype=ddg_double.dtype)
+  return ddg_double + jnp.where(m1 | m2, penalty, zero)
+
+
+def _apply_threshold(arr: jax.Array, threshold: float | None) -> jax.Array:
+  """Mask entries strictly above ``threshold`` (``ddg > threshold``) to ``NaN``."""
+  if threshold is None:
+    return arr
+  cutoff = jnp.asarray(threshold, dtype=arr.dtype)
+  return jnp.where(arr <= cutoff, arr, jnp.asarray(jnp.nan, dtype=arr.dtype))
 
 
 def _ensure_dtype(model: eqx.Module, dtype: Any) -> eqx.Module:  # noqa: ANN401
@@ -401,6 +563,11 @@ class _ThermoScoreStages:
         dtype=self._opts.dtype,
         ensemble=self._opts.ensemble,
         allow_float16=self._opts.allow_float16,
+        chains=self._opts.chains,
+        chain_ids=batch.arrays.get("chain_ids"),
+        threshold=self._opts.threshold,
+        ss_penalty=self._opts.ss_penalty,
+        sg_coords=batch.arrays.get("sg_coords"),
       )
 
     ddg_rows: list[jax.Array] = []
@@ -421,6 +588,11 @@ class _ThermoScoreStages:
         dtype=self._opts.dtype,
         ensemble=self._opts.ensemble,
         allow_float16=self._opts.allow_float16,
+        chains=self._opts.chains,
+        chain_ids=item.get("chain_ids"),
+        threshold=self._opts.threshold,
+        ss_penalty=self._opts.ss_penalty,
+        sg_coords=item.get("sg_coords"),
       )
       ddg_rows.append(res["ddg"])
       if "ddg_double" in res:
@@ -460,6 +632,8 @@ class ThermoMPNNDriver:
   def prepare_structure(  # noqa: PLR0915
     self,
     pdb_path: str | Path | Mapping[str, Any],
+    *,
+    chains: Sequence[str] | None = None,
   ) -> dict[str, Any]:
     """Parse a structure path or feature mapping into ThermoMPNN backbone arrays.
 
@@ -467,41 +641,97 @@ class ThermoMPNNDriver:
     ----------
     pdb_path : str | Path | Mapping[str, Any]
       Path to a PDB/mmCIF file or pre-parsed dictionary of structure arrays.
+    chains : Sequence[str] | None, optional
+      Optional chain IDs to restrict loading/scoring to (upstream ``--chains``).
+      ``None`` (or empty) retains all chains; requesting an absent chain raises ``ValueError``.
 
     Returns
     -------
     dict[str, Any]
       Dictionary with ``coords`` ``(L, 4, 3)``, ``mask`` ``(L,)``,
       ``residue_index`` ``(L,)``, ``chain_index`` ``(L,)``, ``sequence`` ``(L,)``,
+      ``sg_coords`` ``(L, 3)`` (NaN where SG is absent), ``chain_ids``,
       ``structure_id``, and ``length``.
     """
+    selected_chains = _normalize_chains(chains)
+
     if isinstance(pdb_path, Mapping):
-      coords_arr = np.asarray(pdb_path["coords"], dtype=np.float32)
-      if coords_arr.ndim == 3 and coords_arr.shape[1] == 37:
-        coords_arr = coords_arr[:, (0, 1, 2, 4), :]
-      num_l = int(coords_arr.shape[0])
-      return {
+      raw_coords = np.asarray(pdb_path["coords"], dtype=np.float32)
+      num_l = int(raw_coords.shape[0])
+      seq_arr = np.clip(
+        np.asarray(pdb_path.get("sequence", np.zeros((num_l,), dtype=np.int32)), dtype=np.int32),
+        0,
+        20,
+      )
+      sg_coords: np.ndarray | None
+      if "sg_coords" in pdb_path and pdb_path["sg_coords"] is not None:
+        sg_coords = np.asarray(pdb_path["sg_coords"], dtype=np.float32)
+      elif raw_coords.ndim == 3 and raw_coords.shape[1] > _ATOM37_SG_INDEX:
+        sg_coords = np.full((num_l, 3), np.nan, dtype=np.float32)
+        if "atom_mask" in pdb_path and pdb_path["atom_mask"] is not None:
+          amask = np.asarray(pdb_path["atom_mask"], dtype=np.float32)
+          if amask.ndim == 3:
+            amask = amask[0]
+          sg_valid = amask[:, _ATOM37_SG_INDEX] > 0.0
+        else:
+          sg_valid = (
+            np.all(np.isfinite(raw_coords[:, _ATOM37_SG_INDEX, :]), axis=-1)
+            & (seq_arr == THERMO_ALPHABET.index("C"))
+          )
+        sg_coords[sg_valid] = raw_coords[sg_valid, _ATOM37_SG_INDEX, :]
+      else:
+        sg_coords = None
+      coords_arr = (
+        raw_coords[:, (0, 1, 2, 4), :]
+        if raw_coords.ndim == 3 and raw_coords.shape[1] == 37
+        else raw_coords
+      )
+      mask_arr = np.asarray(
+        pdb_path.get("mask", np.ones((num_l,), dtype=np.float32)),
+        dtype=np.float32,
+      )
+      res_idx = np.asarray(
+        pdb_path.get("residue_index", np.arange(num_l, dtype=np.int32)),
+        dtype=np.int32,
+      )
+      chain_idx = np.asarray(
+        pdb_path.get("chain_index", np.zeros((num_l,), dtype=np.int32)),
+        dtype=np.int32,
+      )
+      raw_chain_ids = pdb_path.get("chain_ids")
+      chain_ids_tuple: tuple[str, ...] | None = (
+        tuple(str(c) for c in raw_chain_ids) if raw_chain_ids is not None else None
+      )
+      if selected_chains:
+        if chain_ids_tuple is None:
+          msg = (
+            "ThermoMPNN chains filtering on a pre-parsed mapping requires 'chain_ids' "
+            "to identify residue chains."
+          )
+          raise ValueError(msg)
+        per_res = _resolve_per_residue_chain_ids(chain_ids_tuple, chain_idx)
+        keep_idx, chain_idx, chain_ids_tuple = _select_chain_indices(per_res, selected_chains)
+        coords_arr = coords_arr[keep_idx]
+        mask_arr = mask_arr[keep_idx]
+        res_idx = res_idx[keep_idx]
+        seq_arr = seq_arr[keep_idx]
+        if sg_coords is not None:
+          sg_coords = sg_coords[keep_idx]
+        num_l = int(coords_arr.shape[0])
+      out_dict: dict[str, Any] = {
         "coords": coords_arr,
-        "mask": np.asarray(
-          pdb_path.get("mask", np.ones((num_l,), dtype=np.float32)),
-          dtype=np.float32,
-        ),
-        "residue_index": np.asarray(
-          pdb_path.get("residue_index", np.arange(num_l, dtype=np.int32)),
-          dtype=np.int32,
-        ),
-        "chain_index": np.asarray(
-          pdb_path.get("chain_index", np.zeros((num_l,), dtype=np.int32)),
-          dtype=np.int32,
-        ),
-        "sequence": np.clip(
-          np.asarray(pdb_path.get("sequence", np.zeros((num_l,), dtype=np.int32)), dtype=np.int32),
-          0,
-          20,
-        ),
+        "mask": mask_arr,
+        "residue_index": res_idx,
+        "chain_index": chain_idx,
+        "sequence": seq_arr,
         "structure_id": str(pdb_path.get("structure_id", "structure_0")),
         "length": num_l,
       }
+      if sg_coords is not None:
+        out_dict["sg_coords"] = sg_coords
+      if chain_ids_tuple is not None:
+        out_dict["chain_ids"] = chain_ids_tuple
+      return out_dict
 
     path = Path(pdb_path)
     try:
@@ -516,15 +746,26 @@ class ThermoMPNNDriver:
       res_idx = np.asarray(prot.residue_index, dtype=np.int32).reshape(-1)
       chain_idx = np.asarray(prot.chain_index, dtype=np.int32).reshape(-1)
       seq_arr = np.clip(np.asarray(prot.aatype, dtype=np.int32).reshape(-1), 0, 20)
-      return {
-        "coords": coords4,
-        "mask": mask_arr,
-        "residue_index": res_idx,
-        "chain_index": chain_idx,
-        "sequence": seq_arr,
-        "structure_id": path.stem,
-        "length": int(coords4.shape[0]),
-      }
+      sg_coords = np.full((int(coords4.shape[0]), 3), np.nan, dtype=np.float32)
+      if coords37.shape[1] > _ATOM37_SG_INDEX:
+        raw_amask = getattr(prot, "atom_mask", None)
+        if raw_amask is not None:
+          amask = np.asarray(raw_amask, dtype=np.float32)
+          if amask.ndim == 3:
+            amask = amask[0]
+          sg_valid = amask[:, _ATOM37_SG_INDEX] > 0.0
+        else:
+          sg_valid = (
+            np.all(np.isfinite(coords37[:, _ATOM37_SG_INDEX, :]), axis=-1)
+            & (seq_arr == THERMO_ALPHABET.index("C"))
+          )
+        sg_coords[sg_valid] = coords37[sg_valid, _ATOM37_SG_INDEX, :]
+      prot_chain_ids = getattr(prot, "chain_ids", None)
+      if prot_chain_ids is not None:
+        chain_ids_parsed = tuple(str(c) for c in prot_chain_ids)
+      else:
+        n_chains = int(np.max(chain_idx)) + 1 if chain_idx.size else 0
+        chain_ids_parsed = tuple(chr(ord("A") + i) for i in range(n_chains))
     except Exception:  # noqa: BLE001
       residues: dict[tuple[str, int], dict[str, Any]] = {}
       chain_order: list[str] = []
@@ -534,7 +775,7 @@ class ThermoMPNNDriver:
             if not line.startswith("ATOM  "):
               continue
             atom_name = line[12:16].strip()
-            if atom_name not in ("N", "CA", "C", "O"):
+            if atom_name not in ("N", "CA", "C", "O", "SG"):
               continue
             alt_loc = line[16].strip()
             if alt_loc not in ("", "A"):
@@ -563,6 +804,7 @@ class ThermoMPNNDriver:
       res_idx = np.zeros((num_res,), dtype=np.int32)
       chain_idx = np.zeros((num_res,), dtype=np.int32)
       seq_arr = np.zeros((num_res,), dtype=np.int32)
+      sg_coords = np.full((num_res, 3), np.nan, dtype=np.float32)
       for idx, (chain_id, res_seq) in enumerate(keys):
         entry = residues[(chain_id, res_seq)]
         atoms = entry["atoms"]
@@ -572,19 +814,34 @@ class ThermoMPNNDriver:
           coords4[idx, 2] = atoms["C"]
           coords4[idx, 3] = atoms["O"]
           mask_arr[idx] = 1.0
+        if "SG" in atoms:
+          sg_coords[idx] = atoms["SG"]
         res_idx[idx] = res_seq
         chain_idx[idx] = chain_order.index(chain_id)
         aa1 = _AA3_TO_1.get(entry["res_name"], "X")
         seq_arr[idx] = THERMO_ALPHABET.index(aa1)
-      return {
-        "coords": coords4,
-        "mask": mask_arr,
-        "residue_index": res_idx,
-        "chain_index": chain_idx,
-        "sequence": seq_arr,
-        "structure_id": path.stem,
-        "length": num_res,
-      }
+      chain_ids_parsed = tuple(chain_order)
+
+    if selected_chains:
+      per_res = _resolve_per_residue_chain_ids(chain_ids_parsed, chain_idx)
+      keep_idx, chain_idx, chain_ids_parsed = _select_chain_indices(per_res, selected_chains)
+      coords4 = coords4[keep_idx]
+      mask_arr = mask_arr[keep_idx]
+      res_idx = res_idx[keep_idx]
+      seq_arr = seq_arr[keep_idx]
+      sg_coords = sg_coords[keep_idx]
+
+    return {
+      "coords": coords4,
+      "mask": mask_arr,
+      "residue_index": res_idx,
+      "chain_index": chain_idx,
+      "sequence": seq_arr,
+      "sg_coords": sg_coords,
+      "chain_ids": chain_ids_parsed,
+      "structure_id": path.stem,
+      "length": int(coords4.shape[0]),
+    }
 
   def collate_batch(
     self,
@@ -727,12 +984,13 @@ class ThermoMPNNDriver:
     Iterator[FamilyBatch]
         Iterator of collated single-structure batches.
     """
+    opts = _options_for(spec)
     raw_inputs = getattr(spec, "inputs", ())
     inputs_list = [raw_inputs] if isinstance(raw_inputs, (str, Path, Mapping)) else list(raw_inputs)
     pending: list[tuple[int, str]] = []
     for index, item in enumerate(inputs_list):
       try:
-        prepared = self.prepare_structure(item)
+        prepared = self.prepare_structure(item, chains=opts.chains)
       except Exception as exc:  # noqa: BLE001
         pending.append((index, str(exc)))
         continue
@@ -973,6 +1231,11 @@ class ThermoMPNNDriver:
     dtype: str = "float32",
     ensemble: bool = True,
     allow_float16: bool = False,
+    chains: Sequence[str] | None = None,
+    chain_ids: Sequence[str] | None = None,
+    threshold: float | None = None,
+    ss_penalty: bool = False,
+    sg_coords: Float[Array, "L 3"] | None = None,
     options: ThermoMPNNOptions | None = None,
   ) -> dict[str, jax.Array]:
     """Compute ΔΔG predictions for a single model or a 3-model ensemble.
@@ -1013,6 +1276,22 @@ class ThermoMPNNDriver:
       (``options.allow_float16`` decides).
     ensemble : bool, default=True
       Whether to average across all ensemble members when using an ensemble.
+    chains : Sequence[str] | None, optional
+      Chain IDs to restrict scoring to (upstream ``--chains``). Requires ``chain_ids`` when
+      non-empty. Ignored when ``options`` is given (``options.chains`` decides).
+    chain_ids : Sequence[str] | None, optional
+      Chain ID labels corresponding to ``chain_index`` (either one label per unique chain index
+      or one per residue). Produced automatically by :meth:`prepare_structure`.
+    threshold : float | None, optional
+      Optional ΔΔG cutoff in kcal/mol. Entries strictly greater than ``threshold`` are masked
+      to ``NaN`` (``None`` keeps all predictions). Ignored when ``options`` is given.
+    ss_penalty : bool, default=False
+      When ``True``, add ``+2.0`` kcal/mol to mutations disrupting disulfide-engaged cysteines
+      (SG-SG distance ``0 < d < 3.0`` Å). Requires ``sg_coords`` (or 37-atom ``coords``).
+      Ignored when ``options`` is given.
+    sg_coords : Float[Array, "L 3"] | None, optional
+      Optional per-residue cysteine ``SG`` coordinates (``NaN`` where absent). Produced
+      automatically by :meth:`prepare_structure`.
     options : ThermoMPNNOptions | None, optional
       Optional ThermoMPNNOptions instance overriding individual knobs.
 
@@ -1037,6 +1316,9 @@ class ThermoMPNNDriver:
       dtype = opts.dtype
       ensemble = opts.ensemble
       allow_float16 = opts.allow_float16
+      chains = opts.chains
+      threshold = opts.threshold
+      ss_penalty = opts.ss_penalty
     if dtype not in _VALID_DTYPES:
       msg = f"Unsupported ThermoMPNN dtype: {dtype!r}; expected 'float32' or 'float16'."
       raise ValueError(msg)
@@ -1044,6 +1326,18 @@ class ThermoMPNNDriver:
       if not allow_float16:
         raise ValueError(_FLOAT16_REFUSAL)
       warnings.warn(_FLOAT16_WARNING, UserWarning, stacklevel=2)
+    selected_chains = _normalize_chains(chains)
+    if threshold is not None:
+      if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        msg = f"threshold must be a float or None, got {type(threshold).__name__}"
+        raise TypeError(msg)
+      threshold = float(threshold)
+      if math.isnan(threshold):
+        msg = "threshold must not be NaN"
+        raise ValueError(msg)
+    if not isinstance(ss_penalty, bool):
+      msg = f"ss_penalty must be a bool, got {type(ss_penalty).__name__}"
+      raise TypeError(msg)
 
     if mode in ("double", "score:ddg_double"):
       double_mutant = True
@@ -1063,6 +1357,59 @@ class ThermoMPNNDriver:
 
     if not ensemble and len(models) > 1:
       models = (models[0],)
+
+    raw_coords_np = np.asarray(coords)
+    sg_arr_np: np.ndarray | None = (
+      np.asarray(sg_coords, dtype=np.float32) if sg_coords is not None else None
+    )
+    if raw_coords_np.ndim == 3 and raw_coords_np.shape[1] > _ATOM37_SG_INDEX:
+      if sg_arr_np is None:
+        seq_np = np.asarray(sequence, dtype=np.int32).reshape(-1)
+        sg_arr_np = np.full((raw_coords_np.shape[0], 3), np.nan, dtype=np.float32)
+        sg_valid = (
+          np.all(np.isfinite(raw_coords_np[:, _ATOM37_SG_INDEX, :]), axis=-1)
+          & (seq_np == THERMO_ALPHABET.index("C"))
+        )
+        sg_arr_np[sg_valid] = raw_coords_np[sg_valid, _ATOM37_SG_INDEX, :]
+      coords = jnp.asarray(raw_coords_np[:, (0, 1, 2, 4), :])
+
+    if selected_chains:
+      if chain_ids is None:
+        msg = (
+          "ThermoMPNN chains filtering in score() requires chain_ids "
+          "(pass chain_ids or load structures via prepare_structure/batches)."
+        )
+        raise ValueError(msg)
+      chain_idx_np = np.asarray(chain_index, dtype=np.int32).reshape(-1)
+      per_res = _resolve_per_residue_chain_ids(chain_ids, chain_idx_np)
+      keep_idx, new_chain_idx, _ = _select_chain_indices(per_res, selected_chains)
+      identity_keep = (
+        keep_idx.shape[0] == chain_idx_np.shape[0]
+        and bool(np.array_equal(keep_idx, np.arange(chain_idx_np.shape[0])))
+        and bool(np.array_equal(new_chain_idx, chain_idx_np))
+      )
+      if not identity_keep:
+        if pair_indices is not None:
+          msg = "Cannot combine explicit pair_indices with chains subsetting in score()."
+          raise ValueError(msg)
+        keep_j = jnp.asarray(keep_idx, dtype=jnp.int32)
+        coords = jnp.asarray(coords)[keep_j]
+        mask = jnp.asarray(mask)[keep_j]
+        residue_index = jnp.asarray(residue_index)[keep_j]
+        chain_index = jnp.asarray(new_chain_idx, dtype=jnp.int32)
+        sequence = jnp.asarray(sequence)[keep_j]
+        if sg_arr_np is not None:
+          sg_arr_np = sg_arr_np[keep_idx]
+
+    disulfide_mask: np.ndarray | None = None
+    if ss_penalty:
+      if sg_arr_np is None:
+        msg = (
+          "ThermoMPNN ss_penalty=True requires sg_coords "
+          "(pass sg_coords or prepare structures via prepare_structure/batches)."
+        )
+        raise ValueError(msg)
+      disulfide_mask = _detect_disulfide_mask(sg_arr_np, np.asarray(mask))
 
     calc_dtype = _calc_dtype(dtype)
     coords = jnp.asarray(coords, dtype=calc_dtype)
@@ -1140,9 +1487,16 @@ class ThermoMPNNDriver:
         ddg_single = s_avg
         # Additive approximation s_i + s_j (not epistatic); see ddg_double_method in the schema.
         ddg_double = s_avg[p_idx[:, 0], :, None] + s_avg[p_idx[:, 1], None, :]
+      ddg_single = ddg_single.astype(jnp.float32)
+      ddg_double = ddg_double.astype(jnp.float32)
+      if disulfide_mask is not None:
+        ddg_single = _apply_disulfide_penalty_single(ddg_single, sequence, disulfide_mask)
+        ddg_double = _apply_disulfide_penalty_double(ddg_double, p_idx, sequence, disulfide_mask)
+      ddg_single = _apply_threshold(ddg_single, threshold)
+      ddg_double = _apply_threshold(ddg_double, threshold)
       return {
-        "ddg": ddg_single.astype(jnp.float32),
-        "ddg_double": ddg_double.astype(jnp.float32),
+        "ddg": ddg_single,
+        "ddg_double": ddg_double,
         "pair_indices": p_idx.astype(jnp.int32),
       }
 
@@ -1188,7 +1542,11 @@ class ThermoMPNNDriver:
           chain_index,
           sequence,
         )
-    return {"ddg": (sum_ddg * inv_n).astype(jnp.float32)}
+    ddg_out = (sum_ddg * inv_n).astype(jnp.float32)
+    if disulfide_mask is not None:
+      ddg_out = _apply_disulfide_penalty_single(ddg_out, sequence, disulfide_mask)
+    ddg_out = _apply_threshold(ddg_out, threshold)
+    return {"ddg": ddg_out}
 
 
 def get_driver(*, family: str = "thermompnn") -> ThermoMPNNDriver:

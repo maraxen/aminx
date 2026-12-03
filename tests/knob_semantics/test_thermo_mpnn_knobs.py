@@ -1,13 +1,16 @@
 # ruff: noqa: S101, SLF001
 """ThermoMPNN and ThermoMPNN-D knob semantics tests.
 
-Tests the semantic behavior and plumbing of all 6 ThermoMPNNOptions knobs:
+Tests the semantic behavior and plumbing of all ThermoMPNNOptions knobs:
 1. `mode`: "single" vs "double" output structure.
 2. `distance_threshold`: CA-CA distance thresholding for epistatic candidate pairs.
 3. `ensemble`: averaging predictions across ensemble members vs single model.
-4. `dtype`: float32 vs float16 execution and precision band.
+4. `dtype` / `allow_float16`: float32 default, float16 refusal and explicit bypass warning.
 5. `batch_size`: chunking of double-mutant pairs produces identical predictions.
 6. `checkpoint_id`: architecture routing and distinct outputs between v1 and v2 models.
+7. `chains`: restricting loaded/scored structure to listed chain IDs in requested order.
+8. `threshold`: masking ddG predictions strictly above cutoff to NaN.
+9. `ss_penalty`: upstream disulfide-breakage penalty (+2.0 kcal/mol for SG-SG in (0, 3.0) A).
 """
 
 from __future__ import annotations
@@ -635,3 +638,354 @@ def test_knob_semantics_float32_and_float64_do_not_warn() -> None:
   assert _float_warnings(record) == []
   with pytest.raises(ValueError, match="dtype"):
     driver.score(model, coords, mask, residue_index, chain_index, sequence, dtype="float64")
+
+
+def _write_two_chain_disulfide_pdb(path: Path) -> Path:
+  """Write a compact two-chain PDB with one intra-chain disulfide (SG-SG = 2.05 A) and one free CYS."""
+  lines: list[str] = []
+  serial = 1
+
+  def _add_atom(atom: str, resname: str, chain: str, resseq: int, xyz: tuple[float, float, float]) -> None:
+    nonlocal serial
+    x, y, z = xyz
+    elem = atom[0]
+    lines.append(
+      f"ATOM  {serial:5d}  {atom:<3s} {resname:>3s} {chain:1s}{resseq:4d}    "
+      f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00 20.00           {elem:>1s}"
+    )
+    serial += 1
+
+  # Chain A: 5 residues. Res 1 (CYS) and Res 2 (CYS) form a disulfide (SG-SG = 2.05 A).
+  # Res 4 (CYS) is a free cysteine (SG > 10 A from any other SG).
+  chain_a_spec = [
+    ("CYS", 1, (0.0, 0.0, 0.0), (1.0, 2.0, 0.0)),
+    ("CYS", 2, (3.8, 0.0, 0.0), (3.05, 2.0, 0.0)),
+    ("ALA", 3, (7.6, 0.0, 0.0), None),
+    ("CYS", 4, (11.4, 0.0, 0.0), (14.5, 4.0, 0.0)),
+    ("GLY", 5, (15.2, 0.0, 0.0), None),
+  ]
+  for resname, resseq, (bx, by, bz), sg in chain_a_spec:
+    _add_atom("N", resname, "A", resseq, (bx, by, bz))
+    _add_atom("CA", resname, "A", resseq, (bx + 1.46, by, bz))
+    _add_atom("C", resname, "A", resseq, (bx + 2.01, by + 1.42, bz))
+    _add_atom("O", resname, "A", resseq, (bx + 1.25, by + 2.39, bz))
+    if sg is not None:
+      _add_atom("CB", resname, "A", resseq, (bx + 1.46, by + 1.2, bz + 0.8))
+      _add_atom("SG", resname, "A", resseq, sg)
+  lines.append("TER")
+
+  # Chain B: 4 residues positioned close enough to interact with chain A in full-complex scoring.
+  chain_b_spec = [
+    ("VAL", 1, (0.0, 0.0, 5.0)),
+    ("LEU", 2, (3.8, 0.0, 5.0)),
+    ("ILE", 3, (7.6, 0.0, 5.0)),
+    ("SER", 4, (11.4, 0.0, 5.0)),
+  ]
+  for resname, resseq, (bx, by, bz) in chain_b_spec:
+    _add_atom("N", resname, "B", resseq, (bx, by, bz))
+    _add_atom("CA", resname, "B", resseq, (bx + 1.46, by, bz))
+    _add_atom("C", resname, "B", resseq, (bx + 2.01, by + 1.42, bz))
+    _add_atom("O", resname, "B", resseq, (bx + 1.25, by + 2.39, bz))
+  lines.append("TER")
+  lines.append("END")
+  path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+  return path
+
+
+def test_knob_semantics_chains(tmp_path: Path) -> None:
+  """chains restricts loaded/scored residues to the requested chains in order and rejects unknown chains."""
+  pdb = _write_two_chain_disulfide_pdb(tmp_path / "two_chain.pdb")
+  driver = ThermoMPNNDriver()
+  model = convert_thermo_mpnn_state_dict(_build_synthetic_v1_state_dict())
+
+  assert ThermoMPNNOptions().chains is None
+  assert ThermoMPNNOptions(chains=["B", "A"]).chains == ("B", "A")
+  with pytest.raises(TypeError, match="chains"):
+    ThermoMPNNOptions(chains="A")  # type: ignore[arg-type]
+
+  full = driver.prepare_structure(pdb)
+  assert full["length"] == 9
+  assert full["chain_ids"] == ("A", "B")
+
+  only_a = driver.prepare_structure(pdb, chains=("A",))
+  assert only_a["length"] == 5
+  assert only_a["chain_ids"] == ("A",)
+  assert np.all(only_a["chain_index"] == 0)
+
+  only_b = driver.prepare_structure(pdb, chains=("B",))
+  assert only_b["length"] == 4
+  assert only_b["chain_ids"] == ("B",)
+  assert np.all(only_b["chain_index"] == 0)
+
+  reordered = driver.prepare_structure(pdb, chains=("B", "A"))
+  assert reordered["length"] == 9
+  assert reordered["chain_ids"] == ("B", "A")
+  np.testing.assert_array_equal(reordered["chain_index"][:4], 0)
+  np.testing.assert_array_equal(reordered["chain_index"][4:], 1)
+
+  with pytest.raises(ValueError, match="Chain 'Z' not found"):
+    driver.prepare_structure(pdb, chains=("Z",))
+
+  # End-to-end batches() -> stages() with options.chains=("B",) matches direct score() chain filtering
+  # and differs from slicing the full two-chain complex (because chain A is removed from the graph).
+  spec_b = SimpleNamespace(
+    inputs=str(pdb),
+    checkpoint_id="thermo_mpnn_v1_default",
+    thermompnn=ThermoMPNNOptions(chains=("B",)),
+    model_local_path=None,
+  )
+  batch_b = next(driver.batches(spec_b))
+  assert batch_b.lengths == (4,)
+  stages_b = driver.stages(spec_b, "score:ddg", model)
+  out_stages_b = stages_b(
+    batch_b,
+    chunk_start=0,
+    chunk_count=1,
+    scalar_dropout=False,
+    dropout_key=jax.random.PRNGKey(0),
+  )
+  out_score_b = driver.score(
+    model,
+    full["coords"],
+    full["mask"],
+    full["residue_index"],
+    full["chain_index"],
+    full["sequence"],
+    chain_ids=full["chain_ids"],
+    options=ThermoMPNNOptions(chains=("B",)),
+  )
+  assert out_stages_b["ddg"].shape == (4, 21)
+  np.testing.assert_allclose(out_stages_b["ddg"], out_score_b["ddg"], atol=1e-6)
+
+  out_full = driver.score(
+    model,
+    full["coords"],
+    full["mask"],
+    full["residue_index"],
+    full["chain_index"],
+    full["sequence"],
+  )
+  assert out_full["ddg"].shape == (9, 21)
+  assert not np.allclose(out_stages_b["ddg"], out_full["ddg"][5:], atol=1e-4)
+
+  # Direct score() with chains but no chain_ids must fail loudly instead of silently ignoring chains.
+  with pytest.raises(ValueError, match="chain_ids"):
+    driver.score(
+      model,
+      full["coords"],
+      full["mask"],
+      full["residue_index"],
+      full["chain_index"],
+      full["sequence"],
+      options=ThermoMPNNOptions(chains=("A",)),
+    )
+
+
+def test_knob_semantics_threshold() -> None:
+  """threshold masks ddG entries strictly greater than the cutoff to NaN while preserving shapes."""
+  driver = ThermoMPNNDriver()
+  coords, mask, residue_index, chain_index, sequence = _parse_pdb_backbone(_UBQ_PDB)
+  model_single = convert_thermo_mpnn_state_dict(_build_synthetic_v1_state_dict())
+  model_double = convert_thermo_mpnn_double_state_dict(_build_synthetic_v2_double_state_dict())
+
+  assert ThermoMPNNOptions().threshold is None
+  with pytest.raises(ValueError, match="NaN"):
+    ThermoMPNNOptions(threshold=float("nan"))
+
+  raw_single = np.asarray(
+    driver.score(
+      model_single,
+      coords,
+      mask,
+      residue_index,
+      chain_index,
+      sequence,
+      options=ThermoMPNNOptions(threshold=None),
+    )["ddg"]
+  )
+  assert np.all(np.isfinite(raw_single))
+
+  cutoff = float(np.median(raw_single))
+  filt_single = np.asarray(
+    driver.score(
+      model_single,
+      coords,
+      mask,
+      residue_index,
+      chain_index,
+      sequence,
+      options=ThermoMPNNOptions(threshold=cutoff),
+    )["ddg"]
+  )
+  assert filt_single.shape == raw_single.shape
+  assert filt_single.dtype == np.float32
+  keep = raw_single <= cutoff
+  drop = raw_single > cutoff
+  assert int(np.sum(keep)) > 0
+  assert int(np.sum(drop)) > 0
+  np.testing.assert_allclose(filt_single[keep], raw_single[keep], atol=1e-6)
+  assert np.all(np.isnan(filt_single[drop]))
+
+  # Double mode: both ddg and ddg_double honor threshold.
+  raw_double = driver.score(
+    model_double,
+    coords,
+    mask,
+    residue_index,
+    chain_index,
+    sequence,
+    options=ThermoMPNNOptions(mode="double", distance_threshold=6.0, threshold=None),
+  )
+  raw_d = np.asarray(raw_double["ddg_double"])
+  d_cutoff = float(np.median(raw_d))
+  filt_double = driver.score(
+    model_double,
+    coords,
+    mask,
+    residue_index,
+    chain_index,
+    sequence,
+    options=ThermoMPNNOptions(mode="double", distance_threshold=6.0, threshold=d_cutoff),
+  )
+  filt_d = np.asarray(filt_double["ddg_double"])
+  assert filt_d.shape == raw_d.shape
+  d_keep = raw_d <= d_cutoff
+  d_drop = raw_d > d_cutoff
+  assert int(np.sum(d_keep)) > 0
+  assert int(np.sum(d_drop)) > 0
+  np.testing.assert_allclose(filt_d[d_keep], raw_d[d_keep], atol=1e-6)
+  assert np.all(np.isnan(filt_d[d_drop]))
+
+
+def test_knob_semantics_ss_penalty(tmp_path: Path) -> None:
+  """ss_penalty adds +2.0 kcal/mol to non-WT mutations at SG-SG < 3.0 A disulfide sites (OR in double mode)."""
+  pdb = _write_two_chain_disulfide_pdb(tmp_path / "disulfide.pdb")
+  driver = ThermoMPNNDriver()
+  prepared = driver.prepare_structure(pdb, chains=("A",))
+  model_single = convert_thermo_mpnn_state_dict(_build_synthetic_v1_state_dict())
+  model_double = convert_thermo_mpnn_double_state_dict(_build_synthetic_v2_double_state_dict())
+
+  assert ThermoMPNNOptions().ss_penalty is False
+  with pytest.raises(TypeError, match="ss_penalty"):
+    ThermoMPNNOptions(ss_penalty="yes")  # type: ignore[arg-type]
+
+  # Residues 0 and 1 are disulfide CYS (SG-SG = 2.05 A); residue 3 is a free CYS (SG > 10 A away).
+  detected = thermo_driver_module._detect_disulfide_mask(prepared["sg_coords"], prepared["mask"])
+  np.testing.assert_array_equal(detected, np.array([True, True, False, False, False]))
+
+  # Boundary check: SG-SG == 3.0 A is NOT strictly < 3.0 A (upstream: (dist < 3) & (dist > 0)).
+  boundary_sg = np.full((3, 3), np.nan, dtype=np.float32)
+  boundary_sg[0] = (0.0, 0.0, 0.0)
+  boundary_sg[1] = (3.0, 0.0, 0.0)
+  np.testing.assert_array_equal(
+    thermo_driver_module._detect_disulfide_mask(boundary_sg, np.ones(3)),
+    np.array([False, False, False]),
+  )
+
+  # Single mode: +2.0 for non-WT mutations at positions 0 and 1, 0.0 for WT self-mutation and non-SS sites.
+  base_s = np.asarray(
+    driver.score(
+      model_single,
+      prepared["coords"],
+      prepared["mask"],
+      prepared["residue_index"],
+      prepared["chain_index"],
+      prepared["sequence"],
+      sg_coords=prepared["sg_coords"],
+      options=ThermoMPNNOptions(ss_penalty=False),
+    )["ddg"]
+  )
+  pen_s = np.asarray(
+    driver.score(
+      model_single,
+      prepared["coords"],
+      prepared["mask"],
+      prepared["residue_index"],
+      prepared["chain_index"],
+      prepared["sequence"],
+      sg_coords=prepared["sg_coords"],
+      options=ThermoMPNNOptions(ss_penalty=True),
+    )["ddg"]
+  )
+  diff_s = pen_s - base_s
+  cys_idx = int(prepared["sequence"][0])
+  for pos in (0, 1):
+    assert pen_s[pos, cys_idx] == pytest.approx(0.0, abs=1e-6)
+    for aa in range(21):
+      expected = 0.0 if aa == cys_idx else 2.0
+      assert diff_s[pos, aa] == pytest.approx(expected, abs=1e-5)
+  for pos in (2, 3, 4):
+    np.testing.assert_allclose(diff_s[pos], 0.0, atol=1e-6)
+
+  # Double mode (both epistatic ThermoMPNNDouble and additive single model):
+  # Logical OR across pos1 and pos2 -> mutating both disulfide cysteines adds +2.0 ONCE, not +4.0.
+  explicit_pairs = jnp.asarray([[0, 1], [0, 2], [2, 3]], dtype=jnp.int32)
+  for mdl in (model_double, model_single):
+    base_d = np.asarray(
+      driver.score(
+        mdl,
+        prepared["coords"],
+        prepared["mask"],
+        prepared["residue_index"],
+        prepared["chain_index"],
+        prepared["sequence"],
+        pair_indices=explicit_pairs,
+        sg_coords=prepared["sg_coords"],
+        options=ThermoMPNNOptions(mode="double", ss_penalty=False),
+      )["ddg_double"]
+    )
+    pen_d = np.asarray(
+      driver.score(
+        mdl,
+        prepared["coords"],
+        prepared["mask"],
+        prepared["residue_index"],
+        prepared["chain_index"],
+        prepared["sequence"],
+        pair_indices=explicit_pairs,
+        sg_coords=prepared["sg_coords"],
+        options=ThermoMPNNOptions(mode="double", ss_penalty=True),
+      )["ddg_double"]
+    )
+    diff_d = pen_d - base_d
+    non_cys_aa = (cys_idx + 1) % 20
+    # Pair (0, 1): both disulfide CYS.
+    assert diff_d[0, cys_idx, cys_idx] == pytest.approx(0.0, abs=1e-5)
+    assert diff_d[0, non_cys_aa, cys_idx] == pytest.approx(2.0, abs=1e-5)
+    assert diff_d[0, cys_idx, non_cys_aa] == pytest.approx(2.0, abs=1e-5)
+    assert diff_d[0, non_cys_aa, non_cys_aa] == pytest.approx(2.0, abs=1e-5)
+    # Pair (0, 2): pos 0 disulfide, pos 2 non-disulfide.
+    assert diff_d[1, cys_idx, non_cys_aa] == pytest.approx(0.0, abs=1e-5)
+    assert diff_d[1, non_cys_aa, non_cys_aa] == pytest.approx(2.0, abs=1e-5)
+    # Pair (2, 3): non-disulfide + free CYS -> no penalty anywhere.
+    np.testing.assert_allclose(diff_d[2], 0.0, atol=1e-6)
+
+  # Passing ss_penalty=True with 4-atom coords and no sg_coords must fail loudly.
+  with pytest.raises(ValueError, match="sg_coords"):
+    driver.score(
+      model_single,
+      prepared["coords"],
+      prepared["mask"],
+      prepared["residue_index"],
+      prepared["chain_index"],
+      prepared["sequence"],
+      options=ThermoMPNNOptions(ss_penalty=True),
+    )
+
+  # End-to-end batches() -> stages() threads sg_coords automatically.
+  spec_ss = SimpleNamespace(
+    inputs=str(pdb),
+    checkpoint_id="thermo_mpnn_v1_default",
+    thermompnn=ThermoMPNNOptions(chains=("A",), ss_penalty=True),
+    model_local_path=None,
+  )
+  batch_ss = next(driver.batches(spec_ss))
+  stages_ss = driver.stages(spec_ss, "score:ddg", model_single)
+  out_stages_ss = stages_ss(
+    batch_ss,
+    chunk_start=0,
+    chunk_count=1,
+    scalar_dropout=False,
+    dropout_key=jax.random.PRNGKey(0),
+  )
+  np.testing.assert_allclose(out_stages_ss["ddg"], pen_s, atol=1e-6)
