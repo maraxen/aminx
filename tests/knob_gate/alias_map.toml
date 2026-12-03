@@ -3668,7 +3668,7 @@ ref = "thermo_model__threshold"
 targets = ["threshold"]
 equivalence = "divergence"
 parity_test_ids = ["tests/knob_semantics/test_thermo_mpnn_knobs.py::test_knob_semantics_threshold"]
-note = "Upstream --threshold (default -0.5) filters CSV output rows to ddG <= threshold (v2_ssm.py:322, :348, :383, :561-566). aminx ThermoMPNNOptions.threshold defaults to None (unfiltered dense arrays) and when set masks entries strictly above threshold (ddg > threshold) to NaN while preserving dense sink shapes."
+note = "Upstream --threshold (default -0.5) filters raw ddG <= threshold before disulfide_penalty (v2_ssm.py:322, :348, :383, :508-509, :561-566). aminx ThermoMPNNOptions.threshold defaults to None (unfiltered dense arrays) and when set masks raw entries strictly above threshold (raw_ddg > threshold) to NaN before ss_penalty is applied while preserving dense sink shapes."
 
 [[row]]
 ref = "thermo_model__distance"
@@ -3682,7 +3682,7 @@ ref = "thermo_model__ss_penalty"
 targets = ["ss_penalty"]
 equivalence = "identical"
 parity_test_ids = ["tests/knob_semantics/test_thermo_mpnn_knobs.py::test_knob_semantics_ss_penalty"]
-note = "Upstream --ss_penalty (default False; v2_ssm.py:508-509, :573-577; ssm_utils.py:459-507) detects disulfide-engaged cysteines via SG-SG distance 0 < d < 3.0 A and adds +2.0 kcal/mol to non-WT mutations at disulfide sites (applied once per double mutant via logical OR across both sites); aminx ThermoMPNNOptions.ss_penalty implements the exact same rule."
+note = "Upstream --ss_penalty (default False; v2_ssm.py:508-509, :573-577; ssm_utils.py:459-507) detects disulfide-engaged cysteines via SG-SG distance 0 < d < 3.0 A and adds +2.0 kcal/mol to non-WT mutations at disulfide sites after raw threshold filtering without re-thresholding (applied once per double mutant via logical OR across both sites); aminx ThermoMPNNOptions.ss_penalty implements the exact same rule and composition order."
 
 # --- AMINX-ONLY ROWS (upstream = false): upstream has no such flag. ---
 [[row]]

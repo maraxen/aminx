@@ -90,16 +90,16 @@ _VALID_SCORE_MODES: frozenset[str] = frozenset(
 _VALID_DTYPES: frozenset[str] = frozenset({"float32", "float16"})
 _FLOAT16_WARNING: str = (
   "float16 is not validated for ThermoMPNN: the precision-based parity gate "
-  "(scripts/parity/thermo_mpnn_driver_f16_v2.bth.toml, run 18c1d29c) failed on a "
-  "496-residue structure (ddg errors up to ~0.4 vs float32; correlation >= 0.9997). "
-  "The error was observed to grow with system size: ddg max-abs difference rose from about "
-  "0.03-0.05 on a 76-residue structure to about 0.4 on a 496-residue one (three structures; "
-  "mechanism not established), so larger systems are less reliable. "
-  "A follow-up diagnostic (run 611e5c8c) found the worst error concentrated in a few entries "
-  "(the top 1% of pairs held ~65% of the squared error at 496 residues, while the rms error "
-  "rose only ~2.5x, 0.005 to 0.012), so individual predictions can be far off even when "
-  "the average error is small. "
-  "Use float16 for screening or ranking only."
+  "(scripts/parity/thermo_mpnn_driver_f16_v2.bth.toml, run 18c1d29c) failed on the "
+  "496-residue held-out structure ho1 (1SMD.pdb, d_ddg max-abs 0.3995 vs tolerance 0.1499; "
+  "correlation >= 0.9997). The error was observed to grow with system size: max-abs difference "
+  "rose from 0.0278 on 76-residue 1ubq.pdb (thermo_mpnn_parity v1 runs 0d1a8493/b5486e8d) and "
+  "0.048 on 76-residue 1ubq.pdb (thermo_mpnn_driver_f16 v1 run f12f3209) to 0.3995 on "
+  "496-residue ho1 (three structures; mechanism not established), so larger systems are less "
+  "reliable. A follow-up diagnostic (run 611e5c8c) found the worst error concentrated in a few "
+  "entries (the top 1% of pairs held ~65% of the squared error at 496 residues, while the rms "
+  "error rose only ~2.5x, 0.005 to 0.012), so individual predictions can be far off even when "
+  "the average error is small. Use float16 for screening or ranking only."
 )
 
 log = logging.getLogger(__name__)
@@ -1489,11 +1489,13 @@ class ThermoMPNNDriver:
         ddg_double = s_avg[p_idx[:, 0], :, None] + s_avg[p_idx[:, 1], None, :]
       ddg_single = ddg_single.astype(jnp.float32)
       ddg_double = ddg_double.astype(jnp.float32)
+      # Match upstream v2_ssm.py (:322/:348/:383 -> :508-509): apply threshold on raw ddG first,
+      # then add ss_penalty without re-thresholding (masked NaNs remain NaN).
+      ddg_single = _apply_threshold(ddg_single, threshold)
+      ddg_double = _apply_threshold(ddg_double, threshold)
       if disulfide_mask is not None:
         ddg_single = _apply_disulfide_penalty_single(ddg_single, sequence, disulfide_mask)
         ddg_double = _apply_disulfide_penalty_double(ddg_double, p_idx, sequence, disulfide_mask)
-      ddg_single = _apply_threshold(ddg_single, threshold)
-      ddg_double = _apply_threshold(ddg_double, threshold)
       return {
         "ddg": ddg_single,
         "ddg_double": ddg_double,
@@ -1543,9 +1545,11 @@ class ThermoMPNNDriver:
           sequence,
         )
     ddg_out = (sum_ddg * inv_n).astype(jnp.float32)
+    # Match upstream v2_ssm.py (:322 -> :508-509): apply threshold on raw ddG first,
+    # then add ss_penalty without re-thresholding (masked NaNs remain NaN).
+    ddg_out = _apply_threshold(ddg_out, threshold)
     if disulfide_mask is not None:
       ddg_out = _apply_disulfide_penalty_single(ddg_out, sequence, disulfide_mask)
-    ddg_out = _apply_threshold(ddg_out, threshold)
     return {"ddg": ddg_out}
 
 

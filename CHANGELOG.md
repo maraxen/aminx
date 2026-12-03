@@ -6,8 +6,8 @@
 
 - **ThermoMPNN upstream SSM knobs `chains`, `threshold`, and `ss_penalty`** (#3221):
   - `ThermoMPNNOptions.chains: tuple[str, ...] | None = None` restricts loaded and scored chains to the listed chain IDs in requested order (upstream `v2_ssm.py --chains`), raising `ValueError` if any requested chain is absent.
-  - `ThermoMPNNOptions.threshold: float | None = None` masks ΔΔG predictions strictly above `threshold` (`ddg > threshold`) to `NaN` across single and double outputs while keeping dense sink array shapes intact (`None` leaves all predictions unfiltered; upstream CLI defaults to `-0.5`).
-  - `ThermoMPNNOptions.ss_penalty: bool = False` applies the upstream disulfide-breakage penalty (`v2_ssm.py --ss_penalty`, `thermompnn/ssm_utils.py:disulfide_penalty`): detects disulfide-engaged cysteines via pairwise `SG`–`SG` distance `0 < d < 3.0` Å and adds `+2.0` kcal/mol to any non-wild-type mutation disrupting a disulfide site (once per double mutant via logical OR across both sites).
+  - `ThermoMPNNOptions.threshold: float | None = None` masks raw ΔΔG predictions strictly above `threshold` (`raw_ddg > threshold`) to `NaN` across single and double outputs before `ss_penalty` is added (matching upstream `v2_ssm.py:322,348,383,508-509`) while keeping dense sink array shapes intact (`None` leaves all predictions unfiltered; upstream CLI defaults to `-0.5`).
+  - `ThermoMPNNOptions.ss_penalty: bool = False` applies the upstream disulfide-breakage penalty (`v2_ssm.py --ss_penalty`, `thermompnn/ssm_utils.py:disulfide_penalty`): detects disulfide-engaged cysteines via pairwise `SG`–`SG` distance `0 < d < 3.0` Å and adds `+2.0` kcal/mol to any non-wild-type mutation disrupting a disulfide site (once per double mutant via logical OR across both sites), applied after raw `threshold` filtering without re-thresholding so masked `NaN` entries stay `NaN` while surviving disulfide mutations shift by `+2.0` kcal/mol.
   - Full `spec_json` round-trip serialization (`list[str]` <-> `tuple[str, ...]`) and knob-semantics coverage in `tests/knob_semantics/test_thermo_mpnn_knobs.py`.
 - **Descriptive migration errors for removed `FAMPNNOptions` and `AntiBMPNNOptions` keys** (#3427): `options_from_json_value` (`aminx.run.spec_json`) now raises `SpecJSONDecodeError` (a `ValueError` subclass) naming each removed legacy field and its replacement/removal guidance instead of a generic unknown-field error.
 
@@ -34,6 +34,8 @@ The Phase 4 real-oracle parity update (`4e788906`, PR #269) aligned `FAMPNNOptio
 Pass `num_seq_steps=8, num_scn_steps=18` explicitly if you need the earlier fast-step counts.
 
 **`AntiBMPNNOptions` — removed keys (none had an upstream AntiBMPNN counterpart):**
+
+Note: `AntiBMPNNOptions` and these keys were never shipped on `RunSpecification` on `main`; the descriptive `SpecJSONDecodeError` (`ValueError`) migration errors guard direct `options_from_json_value(AntiBMPNNOptions, ...)` API calls.
 
 | Removed key | Previous default | Migration |
 | :--- | :--- | :--- |

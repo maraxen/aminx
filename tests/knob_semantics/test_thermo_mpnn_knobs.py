@@ -989,3 +989,97 @@ def test_knob_semantics_ss_penalty(tmp_path: Path) -> None:
     dropout_key=jax.random.PRNGKey(0),
   )
   np.testing.assert_allclose(out_stages_ss["ddg"], pen_s, atol=1e-6)
+
+
+def test_knob_semantics_ss_penalty_and_threshold_upstream_order(tmp_path: Path) -> None:
+  """Combined ss_penalty + threshold applies threshold on raw ddG first, then adds +2.0 without re-thresholding."""
+  pdb = _write_two_chain_disulfide_pdb(tmp_path / "disulfide_thresh.pdb")
+  driver = ThermoMPNNDriver()
+  prepared = driver.prepare_structure(pdb, chains=("A",))
+  model_single = convert_thermo_mpnn_state_dict(_build_synthetic_v1_state_dict())
+  model_double = convert_thermo_mpnn_double_state_dict(_build_synthetic_v2_double_state_dict())
+  cys_idx = int(prepared["sequence"][0])
+
+  # Single mode: pick a cutoff strictly between the min and max non-WT raw ddG at disulfide pos 0
+  # such that raw_min <= cutoff < raw_min + 2.0 (so raw passes threshold, penalized exceeds threshold).
+  raw_s = np.asarray(
+    driver.score(
+      model_single,
+      prepared["coords"],
+      prepared["mask"],
+      prepared["residue_index"],
+      prepared["chain_index"],
+      prepared["sequence"],
+      sg_coords=prepared["sg_coords"],
+      options=ThermoMPNNOptions(ss_penalty=False, threshold=None),
+    )["ddg"]
+  )
+  non_wt_aas = [aa for aa in range(20) if aa != cys_idx]
+  pos0_raw = raw_s[0, non_wt_aas]
+  min_aa = non_wt_aas[int(np.argmin(pos0_raw))]
+  max_aa = non_wt_aas[int(np.argmax(pos0_raw))]
+  assert raw_s[0, min_aa] < raw_s[0, max_aa]
+  cutoff_s = float(0.5 * (raw_s[0, min_aa] + raw_s[0, max_aa]))
+  assert raw_s[0, min_aa] <= cutoff_s < raw_s[0, max_aa]
+  assert raw_s[0, min_aa] + 2.0 > cutoff_s
+
+  comb_s = np.asarray(
+    driver.score(
+      model_single,
+      prepared["coords"],
+      prepared["mask"],
+      prepared["residue_index"],
+      prepared["chain_index"],
+      prepared["sequence"],
+      sg_coords=prepared["sg_coords"],
+      options=ThermoMPNNOptions(ss_penalty=True, threshold=cutoff_s),
+    )["ddg"]
+  )
+  # Surviving disulfide mutation stays finite at raw_ddg + 2.0 even though raw_ddg + 2.0 > cutoff.
+  assert np.isfinite(comb_s[0, min_aa])
+  assert comb_s[0, min_aa] == pytest.approx(raw_s[0, min_aa] + 2.0, abs=1e-5)
+  assert comb_s[0, min_aa] > cutoff_s
+  # Filtered disulfide mutation (raw_ddg > cutoff) stays NaN.
+  assert np.isnan(comb_s[0, max_aa])
+
+  # Double mode: same upstream raw-threshold-then-penalty order on ddg_double.
+  explicit_pairs = jnp.asarray([[0, 1]], dtype=jnp.int32)
+  raw_d = np.asarray(
+    driver.score(
+      model_double,
+      prepared["coords"],
+      prepared["mask"],
+      prepared["residue_index"],
+      prepared["chain_index"],
+      prepared["sequence"],
+      pair_indices=explicit_pairs,
+      sg_coords=prepared["sg_coords"],
+      options=ThermoMPNNOptions(mode="double", ss_penalty=False, threshold=None),
+    )["ddg_double"]
+  )
+  grid = raw_d[0, non_wt_aas, :][:, non_wt_aas]
+  flat_min = int(np.argmin(grid))
+  flat_max = int(np.argmax(grid))
+  min_a1, min_a2 = non_wt_aas[flat_min // len(non_wt_aas)], non_wt_aas[flat_min % len(non_wt_aas)]
+  max_a1, max_a2 = non_wt_aas[flat_max // len(non_wt_aas)], non_wt_aas[flat_max % len(non_wt_aas)]
+  assert raw_d[0, min_a1, min_a2] < raw_d[0, max_a1, max_a2]
+  cutoff_d = float(0.5 * (raw_d[0, min_a1, min_a2] + raw_d[0, max_a1, max_a2]))
+  assert raw_d[0, min_a1, min_a2] + 2.0 > cutoff_d
+
+  comb_d = np.asarray(
+    driver.score(
+      model_double,
+      prepared["coords"],
+      prepared["mask"],
+      prepared["residue_index"],
+      prepared["chain_index"],
+      prepared["sequence"],
+      pair_indices=explicit_pairs,
+      sg_coords=prepared["sg_coords"],
+      options=ThermoMPNNOptions(mode="double", ss_penalty=True, threshold=cutoff_d),
+    )["ddg_double"]
+  )
+  assert np.isfinite(comb_d[0, min_a1, min_a2])
+  assert comb_d[0, min_a1, min_a2] == pytest.approx(raw_d[0, min_a1, min_a2] + 2.0, abs=1e-5)
+  assert comb_d[0, min_a1, min_a2] > cutoff_d
+  assert np.isnan(comb_d[0, max_a1, max_a2])

@@ -481,15 +481,18 @@ class ThermoMPNNOptions:
       for hashability and JSON round-trip.
   threshold : float | None
       Optional ΔΔG cutoff in kcal/mol (upstream ``v2_ssm.py --threshold``, whose CLI default is
-      ``-0.5``). ``None`` (aminx default) returns all predictions unfiltered; when set, entries
-      strictly greater than ``threshold`` (``ddg > threshold``) are masked to ``NaN`` while
-      keeping dense output shapes intact.
+      ``-0.5``). ``None`` (aminx default) returns all predictions unfiltered; when set, raw
+      predictions strictly greater than ``threshold`` (``raw_ddg > threshold``) are masked to
+      ``NaN`` before ``ss_penalty`` is added (matching upstream ``v2_ssm.py:322,348,383,508-509``)
+      while keeping dense output shapes intact.
   ss_penalty : bool
       When ``True``, apply the upstream disulfide-breakage penalty (``v2_ssm.py --ss_penalty``,
       ``ssm_utils.py:disulfide_penalty``): detect disulfide-engaged cysteines via pairwise
       SG-SG distance ``0 < d < 3.0`` Å and add ``+2.0`` kcal/mol to any non-wild-type mutation
       disrupting a disulfide residue (applied once per double mutant via logical OR across both
-      mutated positions).
+      mutated positions). Applied after ``threshold`` filtering on raw predictions without
+      re-thresholding (so entries already masked to ``NaN`` remain ``NaN``, while surviving
+      disulfide mutations shift by ``+2.0`` kcal/mol).
   """
 
   checkpoint_id: str | None = None
