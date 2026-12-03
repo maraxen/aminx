@@ -663,6 +663,60 @@ class TestJITCompilation:
 
         assert result.shape == (L, V)
 
+    def test_geometric_mean_temperature_is_dynamic_and_compiles_once_across_sweep(self):
+        """#2127: GeometricMeanLogits.temperature is a dynamic leaf; sweeping T compiles once."""
+        import equinox as eqx
+        from xtrax.profiling import count_backend_compiles
+
+        from aminx.inference.logits import make_stage_set
+
+        weights = jnp.array([0.6, 0.4], dtype=jnp.float32)
+        default_fuser = GeometricMeanLogits(weights=weights)
+        dynamic_part, static_part = eqx.partition(default_fuser, eqx.is_array)
+        assert eqx.is_array(default_fuser.temperature)
+        assert dynamic_part.temperature is not None
+        assert static_part.temperature is None
+
+        @eqx.filter_jit
+        def _apply(stage_set, per_state):
+            return stage_set.logit_transform(per_state)
+
+        S, L, V = 2, 6, 21
+        per_state = jnp.arange(S * L * V, dtype=jnp.float32).reshape(S, L, V)
+        base_avg = (weights[0] * per_state[0] + weights[1] * per_state[1]) / jnp.sum(weights)
+
+        per_call_compiles: list[int] = []
+        for temp in [0.1, 0.5, 1.0, 2.0, jnp.array(3.0, dtype=jnp.float32), 5]:
+            stage_set = make_stage_set(
+                strategy="geometric_mean",
+                strategy_temperature=temp,
+                state_weights=weights,
+            )
+            with count_backend_compiles() as compiles:
+                out = _apply(stage_set, per_state)
+                out.block_until_ready()
+            per_call_compiles.append(compiles.count)
+            assert jnp.allclose(out, base_avg / float(temp), atol=1e-5)
+
+        assert per_call_compiles[0] == 1
+        assert sum(per_call_compiles) == 1
+        assert all(c == 0 for c in per_call_compiles[1:])
+
+    def test_geometric_mean_temperature_python_scalars_consistent_under_x64(self):
+        """#2127: Python int and float temperatures both stay float32 under jax_enable_x64=True."""
+        prev_x64 = bool(jax.config.jax_enable_x64)
+        jax.config.update("jax_enable_x64", True)
+        try:
+            weights = jnp.array([0.5, 0.5], dtype=jnp.float32)
+            per_state = jnp.ones((2, 4, 21), dtype=jnp.float32)
+            for temp in (1, 1.0, 2, 0.5):
+                fuser = GeometricMeanLogits(weights=weights, temperature=temp)
+                assert fuser.temperature.dtype == jnp.float32
+                out = fuser(per_state)
+                assert out.dtype == jnp.float32
+        finally:
+            jax.config.update("jax_enable_x64", prev_x64)
+
     def test_product_jit(self):
         """ProductOfProbabilities works under jit."""
         strategy = ProductOfProbabilities(weights=jnp.array([0.7, 0.3]))

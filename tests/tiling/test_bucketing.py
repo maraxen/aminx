@@ -137,3 +137,44 @@ class TestBucketAssignment:
 
         assert assignment.bucket_boundaries == (64, 256)
         assert set(assignment.bucket_groups.keys()) == {64, 256}
+
+
+class TestPadBundleStatePositionMap:
+    """#2480: pad_bundle must pad ConditioningBundle.state_position_map to target_length."""
+
+    def test_identity_state_position_map_extends_identity(self) -> None:
+        import jax.numpy as jnp
+
+        from aminx.inference.bundle_builder import build_inference_bundle
+
+        S, L, target = 1, 5, 8
+        bundle, _ = build_inference_bundle(
+            coords=jnp.zeros((S, L, 4, 3), dtype=jnp.float32),
+            mask=jnp.ones((S, L), dtype=jnp.float32),
+            residue_index=jnp.arange(L, dtype=jnp.int32)[None, :],
+            chain_index=jnp.zeros((S, L), dtype=jnp.int32),
+            bucket_config=BucketingConfig(buckets=(target,)),
+        )
+        spm = bundle.conditioning.state_position_map
+        assert spm.shape == (S, target)
+        assert jnp.array_equal(spm, jnp.arange(target, dtype=spm.dtype)[None, :])
+
+    def test_gapped_state_position_map_pads_with_minus_one(self) -> None:
+        import jax.numpy as jnp
+
+        from aminx.inference.bundle_builder import build_inference_bundle
+
+        S, L, target = 2, 4, 8
+        gapped = jnp.array([[0, 1, 2, 3], [0, -1, 1, 2]], dtype=jnp.int32)
+        bundle, _ = build_inference_bundle(
+            coords=jnp.zeros((S, L, 4, 3), dtype=jnp.float32),
+            mask=jnp.ones((S, L), dtype=jnp.float32),
+            residue_index=jnp.broadcast_to(jnp.arange(L, dtype=jnp.int32)[None, :], (S, L)),
+            chain_index=jnp.zeros((S, L), dtype=jnp.int32),
+            state_position_map=gapped,
+            bucket_config=BucketingConfig(buckets=(target,)),
+        )
+        spm = bundle.conditioning.state_position_map
+        assert spm.shape == (S, target)
+        assert jnp.array_equal(spm[:, :L], gapped)
+        assert jnp.all(spm[:, L:] == -1)

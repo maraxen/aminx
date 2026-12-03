@@ -43,15 +43,43 @@ def pad_bundle(bundle: InferenceBundle, target_length: int) -> InferenceBundle:
   fixed_tokens = jnp.pad(cond.fixed_tokens, (0, pad_amt))
   bias = jnp.pad(cond.bias, ((0, pad_amt), (0, 0)))
   tie_group_map = jnp.pad(cond.tie_group_map, ((0, 0), (0, pad_amt)))
+  # Preserve an identity state_position_map across the padded suffix so incremental
+  # AR decoding remains eligible; pad non-identity/gapped maps with -1 (neutral gap).
+  spm_dtype = cond.state_position_map.dtype
+  identity_prefix = jnp.arange(L, dtype=spm_dtype)[None, :]
+  is_identity_spm = jnp.all(cond.state_position_map == identity_prefix)
+  identity_tail = jnp.broadcast_to(
+    jnp.arange(L, target_length, dtype=spm_dtype)[None, :],
+    (cond.state_position_map.shape[0], pad_amt),
+  )
+  identity_spm = jnp.concatenate([cond.state_position_map, identity_tail], axis=1)
+  gapped_spm = jnp.pad(cond.state_position_map, ((0, 0), (0, pad_amt)), constant_values=-1)
+  state_position_map = jnp.where(is_identity_spm, identity_spm, gapped_spm)
   sequence_oh = jnp.pad(cond.sequence_oh, ((0, pad_amt), (0, 0)))
 
   # For AR mask, pad the 2D grid
   ar_mask = jnp.pad(cond.ar_mask, ((0, 0), (0, pad_amt), (0, pad_amt)))
 
   new_cond = eqx.tree_at(
-    lambda c: (c.fixed_mask, c.fixed_tokens, c.bias, c.tie_group_map, c.sequence_oh, c.ar_mask),
+    lambda c: (
+      c.fixed_mask,
+      c.fixed_tokens,
+      c.bias,
+      c.tie_group_map,
+      c.state_position_map,
+      c.sequence_oh,
+      c.ar_mask,
+    ),
     cond,
-    (fixed_mask, fixed_tokens, bias, tie_group_map, sequence_oh, ar_mask),
+    (
+      fixed_mask,
+      fixed_tokens,
+      bias,
+      tie_group_map,
+      state_position_map,
+      sequence_oh,
+      ar_mask,
+    ),
   )
   if cond.pssm_coef is not None:
     new_cond = eqx.tree_at(

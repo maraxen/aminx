@@ -1,16 +1,14 @@
 # ruff: noqa: S101, SLF001
-"""Spec §5.4b: a candidate residue is not scored with the native's side chain.
+"""Spec §5.4a(ii) (#2460): a candidate residue is not scored with native's side chain.
 
-``_chi_for_candidate`` (``driver.py:287``) is what stops ``score:nll`` from
-handing a mutated position the rotamer that belonged to the residue it
-replaced. It had no test at all -- grepping the name returns its definition and
-its one call site at ``:318``.
+``_chi_for_candidate`` (``driver.py:303``) enforces the whole-row NaN rule when
+a candidate AA mismatches the native AA, stopping ``score:nll`` from handing a
+mutated position the rotamer that belonged to the residue it replaced.
 
-READ THE SPEC AND THE CODE AGAINST EACH OTHER AND THEY DISAGREE; see
-``test_chi_candidate_spec_and_implementation_disagree`` at the bottom, which
-documents the one case that separates them and is NOT asserted as correct here.
-The three cases below are the ones both rules agree on, so they pin real
-behaviour without taking a side in that conflict.
+Per the amended spec rule (#2460), any letter mismatch (including same-mask
+substitutions such as ``K->R``) yields an all-NaN chi row because a mutated
+candidate must not be scored with native's rotamer; unchanged positions keep
+the featurizer's chi, including its NaN slots.
 """
 
 from __future__ import annotations
@@ -76,9 +74,9 @@ def features(tmp_path: Path):  # noqa: ANN201
 
 
 def test_laser_score_chi_candidate_mismatch(features) -> None:  # noqa: ANN001
-  """The two cases spec :800 names, plus the control that makes them mean something."""
-  # Position 0 A->K, position 1 K->G, position 2 K->K (unchanged).
-  candidate = np.asarray([_K, _G, _K, _K], dtype=np.int64)
+  """Spec §5.4a(ii) cases (A->K, K->G, K->R) plus the unchanged control."""
+  # Position 0 A->K, position 1 K->G, position 2 K->K (unchanged), position 3 K->R.
+  candidate = np.asarray([_K, _G, _K, _R], dtype=np.int64)
   chi = _chi_for_candidate(features, candidate)
 
   # A->K: the native ALA has no side chain, so a lysine candidate cannot
@@ -94,6 +92,10 @@ def test_laser_score_chi_candidate_mismatch(features) -> None:  # noqa: ANN001
   # silently discard every native rotamer and make teacher-forced chi scoring
   # meaningless rather than merely wrong at mutated positions.
   np.testing.assert_array_equal(np.asarray(chi[2]), np.asarray(_CHI))
+
+  # K->R: both LYS and ARG carry four chi slots, yet the candidate mutated,
+  # so the whole row is NaN (must not score a mutated candidate with native's rotamer).
+  assert np.isnan(chi[3]).all(), chi[3]
 
 
 def test_chi_candidate_mismatch_does_not_depend_on_other_rows(features) -> None:  # noqa: ANN001
@@ -119,44 +121,17 @@ def test_chi_candidate_mismatch_does_not_depend_on_other_rows(features) -> None:
     np.testing.assert_array_equal(np.asarray(kept[row]), np.asarray(_CHI))
 
 
-def test_chi_candidate_spec_and_implementation_disagree(features) -> None:  # noqa: ANN001
-  """DIVERGENCE MARKER -- not an endorsement of either rule. See debt.
+def test_chi_candidate_same_mask_mismatch_returns_nan(features) -> None:  # noqa: ANN001
+  """Amended Spec §5.4a(ii) (#2460): K->R returns all-NaN despite matching 4-slot chi mask.
 
-  Spec :800 (ii) states the rule per SLOT and keyed on the CANDIDATE's mask::
-
-      chi[i,k] = input_chi[i,k]  iff  aa_to_chi_angle_mask[cand_i (X->G)][k]
-                                      AND input_chi[i,k] is not NaN
-                                 else NaN
-
-  ``_chi_for_candidate`` instead keys on whether the LETTER CHANGED, and NaNs
-  the whole row when it did. Its docstring gives the reason: "a mismatched
-  candidate must not be scored with the native rotamer (that is a different
-  sequence's side chain)", which is a sound argument.
-
-  The two rules agree on every case the spec names, which is why this went
-  unnoticed. Native A->K: ALA's chi is NaN, so both give NaN. Native K->G:
-  glycine's mask is all False, so both give NaN.
-
-  THEY DIVERGE when the candidate's mask allows the slot and the native's chi
-  is real -- native K -> candidate R. Measured: both LYS and ARG carry
-  ``[True, True, True, True]``. The spec rule would KEEP lysine's four angles
-  and score arginine with them; the implementation returns NaN.
-
-  This test asserts WHAT THE CODE DOES so the conflict is visible and a silent
-  change to either side breaks a test rather than a wave. It is deliberately
-  not named ``test_divergence_*``: that prefix is for aminx-vs-upstream
-  divergences, and this is aminx-vs-its-own-spec. Resolve it by deciding which
-  rule is right, then delete this test and fix whichever side loses.
+  Both LYS and ARG carry four chi slots in ``aa_to_chi_angle_mask``, and the
+  native LYS row holds four real angles. Because a mutated candidate must not be
+  scored with native's rotamer, ``_chi_for_candidate`` returns all-NaN for K->R
+  while leaving unchanged K->K positions intact.
   """
   candidate = np.asarray([_A, _R, _K, _K], dtype=np.int64)
   chi = _chi_for_candidate(features, candidate)
 
-  # Current behaviour: the row is NaN because the letter changed, even though
-  # ARG has four chi slots and the native LYS angles are real.
-  assert np.isnan(chi[1]).all(), (
-    "implementation changed: K->R now keeps the native chi, which is the SPEC "
-    "rule. If that was deliberate, update spec :800 or delete this marker."
-  )
-  # The spec rule would have produced this instead:
-  spec_rule_would_give = np.asarray(_CHI)
-  assert not np.array_equal(np.asarray(chi[1]), spec_rule_would_give)
+  assert np.isnan(chi[1]).all(), chi[1]
+  np.testing.assert_array_equal(np.asarray(chi[2]), np.asarray(_CHI))
+  np.testing.assert_array_equal(np.asarray(chi[3]), np.asarray(_CHI))
