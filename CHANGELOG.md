@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.6 (2026-12-03)
+
+### Fixed
+
+- **LigandMPNN cross-chain relative-position encoding.** `aminx.model.ligand_features.PositionalEncodings` now delegates to a shared `aminx.model.features.encode_relative_positions` helper (also used by `ProteinFeatures._encode_and_project_edges`), mapping all cross-chain pairs (`same_chain == 0`) to the dedicated final bin `2 * num_embeddings + 1` (bin 65 for `num_embeddings=32`) regardless of residue index offset. Previously, `PositionalEncodings.__call__` kept the clipped relative residue offset active across chains and appended `1 - same_chain` as the last channel, diverging from the Dauparas reference on multi-chain structures.
+  - Trained `w_pos` weights and bias layout (`Linear(2 * num_embeddings + 2, 16, use_bias=True)`) are unchanged; `ProteinFeatures` and `Packer` already encoded cross-chain edges correctly.
+  - **Impact notice:** **Every multi-chain LigandMPNN score or sample from earlier versions (`<=0.5.5`) is affected (absolute NLL shifts 0.5–1.6 nats/seq; within-arm rankings barely change).**
+  - **Parity evidence:** Pre-registered Bathos parity gates against `aminx 0.5.6` passed on both Titanix GPU 0 (`c24907f4-0326-44fb-90e6-bc6d26cb7c2f`: `ligand_reac1_reac` max `|Δ log p| = 1.25e-5` all/fixed, `8.82e-6` designable; `ligand_1LVB_A` max `|Δ log p| = 1.60e-5` all/fixed, `1.29e-5` designable; `protein_reac1_reac` max `|Δ log p| = 3.12e-5`) and Titanix CPU (`6c760395-a2da-4714-ae8a-534c9807c839`: `ligand_reac1_reac` max `|Δ log p| = 1.98e-5` all/fixed, `7.87e-6` designable; `ligand_1LVB_A` max `|Δ log p| = 1.68e-5` all/fixed, `1.29e-5` designable; `protein_reac1_reac` max `|Δ log p| = 3.39e-5`); `ctl_ligand_off_detected = 2/2`, `order_null_median_min = 0.0948`, `Pearson = 0.999999999998`, `median = 8.34e-7` on both.
+
+### Changed
+
+- `SAMPLING_NUMERICS_EPOCH` remains `3` (ProteinMPNN/SolubleMPNN units are unaffected, and epoch `4` is already used by `0.6.0`). Re-run multi-chain LigandMPNN campaigns into fresh output directories rather than resuming over `<=0.5.5` stamps.
+
+### Tests
+
+- Added `tests/model/test_ligand_positional_encoding.py` covering Dauparas reference equivalence and cross-chain offset invariance (`-100`, `0`, `+100`), protein/ligand/packer alignment under shared `w_pos`, and full `ProteinFeaturesLigand` edge-tensor invariance to shifting the other chain's residue numbers.
+
 ## 0.5.5 (2026-11-20)
 
 ### Fixed
