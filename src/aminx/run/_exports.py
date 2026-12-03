@@ -97,3 +97,10 @@ def score(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
     runner_fn=runner_score,
     tensor_fn=tensor_score,
   )
+
+
+def sidechain_pack(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+  """Pack sidechains via :func:`~aminx.host.runner.sidechain_pack` (spec-driven)."""
+  from aminx.host.runner import sidechain_pack as runner_sidechain_pack  # noqa: PLC0415
+
+  return runner_sidechain_pack(*args, **kwargs)

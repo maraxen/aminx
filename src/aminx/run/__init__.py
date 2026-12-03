@@ -4,7 +4,7 @@
 # Will be re-enabled after refactoring conditional_logits module
 from aminx.host.sampling_driver import SamplingDriver
 
-from ._exports import sample, score
+from ._exports import sample, score, sidechain_pack
 from .run_spec_portable_json import (
   PORTABLE_RUN_SPEC_VERSION,
   run_spec_portable_from_dict,
@@ -26,6 +26,7 @@ from .specs import (
   RunSpecification,
   SamplingSpecification,
   ScoringSpecification,
+  SidechainPackSpecification,
 )
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
   "SamplingDriver",
   "SamplingSpecification",
   "ScoringSpecification",
+  "SidechainPackSpecification",
   "SpecJSONDecodeError",
   "SpecJSONEncodeError",
   "build_run_spec",
@@ -49,5 +51,6 @@ __all__ = [
   "run_specification_to_json_dict",
   "sample",
   "score",
+  "sidechain_pack",
   "topology_hash",
 ]

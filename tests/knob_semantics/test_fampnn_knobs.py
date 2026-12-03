@@ -12,17 +12,24 @@ question: change the array, see whether the output moves.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from aminx.families.fampnn import sampler
+from aminx.families.fampnn.constants import AMINX_ALPHABET
 from aminx.families.fampnn.driver import FAMPNNPrepared, _checkpoint_id, _FAMPNNStages
 from aminx.families.fampnn.model import FAMPNNModel
 from aminx.host.family_driver import FamilyBatch
 from aminx.run.options import FAMPNNOptions
-from aminx.run.specs import SamplingSpecification
+from aminx.run.specs import (
+  SamplingSpecification,
+  ScoringSpecification,
+  SidechainPackSpecification,
+)
 
 NUM_L = 8
 S_STEPS = 3
@@ -403,3 +410,107 @@ def test_knob_semantics_s_t_max() -> None:
   window_closed = _scn_loop(noise, s_churn=30.0, s_t_max=1.0e-6)
   np.testing.assert_allclose(np.asarray(window_closed), np.asarray(off), atol=1e-3)
   assert _differs(_scn_loop(noise, s_churn=30.0, s_t_max=50.0), off, 1e-2)
+
+
+def _prepared_batch() -> FamilyBatch:
+  prep = FAMPNNPrepared(
+    atom37_xyz=np.asarray(FX.x),
+    atom37_mask=np.asarray(FX.atom_mask),
+    mask=np.ones(NUM_L, np.float32),
+    residue_idx=np.asarray(FX.ridx),
+    chain_idx=np.asarray(FX.cidx),
+    aatype_aminx=np.asarray([AMINX_ALPHABET.index(ch) for ch in "ARNDCQEG"], dtype=np.int32),
+    aatype_fampnn=np.asarray(FX.aatype),
+    missing_atom_mask=np.zeros((NUM_L, 37), np.float32),
+    chain_id_mapping={"A": 0},
+  )
+  return FamilyBatch(input_indices=(0,), arrays={"prepared": (prep,)}, skipped=(), lengths=(NUM_L,))
+
+
+def test_knob_semantics_num_samples_per_pdb() -> None:
+  """``num_samples_per_pdb`` (pack.yaml:9): draws that many independent sidechain packs per PDB."""
+  batch = _prepared_batch()
+  spec = SidechainPackSpecification(
+    inputs="x.pdb",
+    model_family="fampnn",
+    num_samples_per_pdb=3,
+    fampnn=FAMPNNOptions(num_scn_steps=SCN_STEPS),
+  )
+  out = dict(
+    _FAMPNNStages(_MODEL, spec, "sidechain_pack")(
+      batch,
+      chunk_start=0,
+      chunk_count=1,
+      scalar_dropout=False,
+      dropout_key=jax.random.PRNGKey(0),
+    ),
+  )
+  assert out["sequences"].shape == (1, 3, NUM_L)
+  assert out["packed_atom37_xyz"].shape == (1, 3, NUM_L, 37, 3)
+  xyz = np.asarray(out["packed_atom37_xyz"])[0]
+  assert not np.allclose(xyz[0], xyz[1], atol=1e-4)
+  assert not np.allclose(xyz[1], xyz[2], atol=1e-4)
+
+
+def test_knob_semantics_mutations_path(tmp_path: Path) -> None:
+  """``mutations_path`` (score.yaml:10): scores mutations CSV under ``output_kind='multi'``."""
+  csv_path = tmp_path / "muts.csv"
+  csv_path.write_text("mutations\nwt\nA0G\nA0G:R1K\n", encoding="utf-8")
+  spec = ScoringSpecification(
+    inputs="x.pdb",
+    model_family="fampnn",
+    output_kind="multi",
+    fampnn=FAMPNNOptions(num_scn_steps=SCN_STEPS, mutations_path=csv_path),
+  )
+  out = dict(
+    _FAMPNNStages(_MODEL, spec, "score:multi")(
+      _prepared_batch(),
+      chunk_start=0,
+      chunk_count=1,
+      scalar_dropout=False,
+      dropout_key=jax.random.PRNGKey(0),
+    ),
+  )
+  scores = np.asarray(out["scores"])[0]
+  assert scores.shape == (3,)
+  assert scores[0] == pytest.approx(0.0, abs=1e-6)
+  assert scores[1] != 0.0
+
+
+def test_knob_semantics_mutations() -> None:
+  """``FAMPNNOptions.mutations``: scores explicit mutation strings under ``output_kind='multi'``."""
+  spec = ScoringSpecification(
+    inputs="x.pdb",
+    model_family="fampnn",
+    output_kind="multi",
+    fampnn=FAMPNNOptions(num_scn_steps=SCN_STEPS, mutations=("wt", "A0W", "R1K:N2D")),
+  )
+  out = dict(
+    _FAMPNNStages(_MODEL, spec, "score:multi")(
+      _prepared_batch(),
+      chunk_start=0,
+      chunk_count=1,
+      scalar_dropout=False,
+      dropout_key=jax.random.PRNGKey(0),
+    ),
+  )
+  scores = np.asarray(out["scores"])[0]
+  assert scores.shape == (3,)
+  assert scores[0] == pytest.approx(0.0, abs=1e-6)
+  assert scores[1] != 0.0
+
+
+def test_knob_semantics_restrict_pos_aatype() -> None:
+  """``restrict_pos_aatype`` (sd_model.py:162): restricts per-position allowed residues during sampling."""
+  out = _stage(
+    _spec(
+      num_samples=2,
+      temperature=1.0,
+      repack_last=False,
+      psce_threshold=None,
+      restrict_pos_aatype={1: "W", 4: "DE"},
+    ),
+  )
+  seqs = np.asarray(out["sequences"])[0, :, 0]
+  assert np.all(seqs[:, 1] == AMINX_ALPHABET.index("W"))
+  assert np.all(np.isin(seqs[:, 4], [AMINX_ALPHABET.index("D"), AMINX_ALPHABET.index("E")]))

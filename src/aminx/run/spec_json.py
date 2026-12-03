@@ -35,6 +35,7 @@ from aminx.run.specs import (
   RunSpecification,
   SamplingSpecification,
   ScoringSpecification,
+  SidechainPackSpecification,
 )
 
 _OPTIONS_FIELDS: dict[str, type[Any]] = {
@@ -51,6 +52,7 @@ _SPEC_CLASS_BY_NAME: dict[str, type[RunSpecification]] = {
   "RunSpecification": RunSpecification,
   "ScoringSpecification": ScoringSpecification,
   "SamplingSpecification": SamplingSpecification,
+  "SidechainPackSpecification": SidechainPackSpecification,
   "JacobianSpecification": JacobianSpecification,
   "InspectionSpecification": InspectionSpecification,
 }

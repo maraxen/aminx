@@ -895,7 +895,7 @@ def run_score(
     str,
     _OPT(
       "--output-kind",
-      help="nll, logits, conditional_probs, conditional_probs_backbone, unconditional_probs, energy, ddg, proofread_unconditional, or proofread_conditional",
+      help="nll, logits, conditional_probs, conditional_probs_backbone, unconditional_probs, energy, ddg, proofread_unconditional, proofread_conditional, all_muts, or multi",
     ),
   ] = "nll",
   temperature: Annotated[str, _OPT(help="Comma-separated temperature values")] = "1.0",
@@ -935,7 +935,7 @@ def run_score(
       **_base_spec_kwargs(b),  # type: ignore[arg-type]
       sequences_to_score=sequences_to_score,
       output_kind=cast(
-        "Literal['nll', 'logits', 'conditional_probs', 'conditional_probs_backbone', 'unconditional_probs', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional']",
+        "Literal['nll', 'logits', 'conditional_probs', 'conditional_probs_backbone', 'unconditional_probs', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional', 'all_muts', 'multi']",
         output_kind,
       ),
       temperature=temperature_parsed[0]
@@ -1464,7 +1464,7 @@ def spec_emit_score(
     str,
     _OPT(
       "--output-kind",
-      help="nll, logits, conditional_probs, conditional_probs_backbone, unconditional_probs, energy, ddg, proofread_unconditional, or proofread_conditional",
+      help="nll, logits, conditional_probs, conditional_probs_backbone, unconditional_probs, energy, ddg, proofread_unconditional, proofread_conditional, all_muts, or multi",
     ),
   ] = "nll",
   temperature: Annotated[str, _OPT(help="Comma-separated temperature values")] = "1.0",
@@ -1504,7 +1504,7 @@ def spec_emit_score(
       **_base_spec_kwargs(b),  # type: ignore[arg-type]
       sequences_to_score=sequences_to_score,
       output_kind=cast(
-        "Literal['nll', 'logits', 'conditional_probs', 'conditional_probs_backbone', 'unconditional_probs', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional']",
+        "Literal['nll', 'logits', 'conditional_probs', 'conditional_probs_backbone', 'unconditional_probs', 'energy', 'ddg', 'proofread_unconditional', 'proofread_conditional', 'all_muts', 'multi']",
         output_kind,
       ),
       temperature=temperature_parsed[0]

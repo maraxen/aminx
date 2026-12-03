@@ -437,8 +437,28 @@ def _pack_num_samples(spec: Any) -> int:  # noqa: ANN401
 
 
 def _resolve_mutations(spec: Any) -> list[str]:  # noqa: ANN401
-  raw_muts = getattr(spec, "mutations", None)
-  mut_path = getattr(spec, "mutations_path", None)
+  opt = _options(spec)
+  spec_muts = getattr(spec, "mutations", None)
+  spec_path = getattr(spec, "mutations_path", None)
+  opt_muts = opt.mutations
+  opt_path = opt.mutations_path
+  if spec_muts is not None and opt_muts is not None:
+    spec_norm = (spec_muts,) if isinstance(spec_muts, str) else tuple(str(m) for m in spec_muts)
+    opt_norm = (opt_muts,) if isinstance(opt_muts, str) else tuple(str(m) for m in opt_muts)
+    if spec_norm != opt_norm:
+      msg = (
+        f"conflicting FAMPNN mutations: spec.mutations={spec_muts!r} but "
+        f"spec.fampnn.mutations={opt_muts!r}; set one of them, or make them equal"
+      )
+      raise ValueError(msg)
+  if spec_path is not None and opt_path is not None and str(spec_path) != str(opt_path):
+    msg = (
+      f"conflicting FAMPNN mutations_path: spec.mutations_path={spec_path!r} but "
+      f"spec.fampnn.mutations_path={opt_path!r}; set one of them, or make them equal"
+    )
+    raise ValueError(msg)
+  raw_muts = spec_muts if spec_muts is not None else opt_muts
+  mut_path = spec_path if spec_path is not None else opt_path
   if raw_muts is not None and mut_path is not None:
     msg = "fampnn score:multi: set either 'mutations' or 'mutations_path', not both"
     raise ValueError(msg)
@@ -452,11 +472,40 @@ def _resolve_mutations(spec: Any) -> list[str]:  # noqa: ANN401
   raise ValueError(msg)
 
 
+def _restrict_values_equal(a: Any, b: Any) -> bool:  # noqa: ANN401
+  if isinstance(a, Mapping) and isinstance(b, Mapping):
+    return {
+      int(k): str(v) if isinstance(v, str) else tuple(str(ch) for ch in v)
+      for k, v in a.items()
+    } == {
+      int(k): str(v) if isinstance(v, str) else tuple(str(ch) for ch in v)
+      for k, v in b.items()
+    }
+  if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)) and len(a) == 2 and len(b) == 2:
+    return bool(
+      np.array_equal(np.asarray(a[0], dtype=np.float32), np.asarray(b[0], dtype=np.float32))
+      and np.array_equal(np.asarray(a[1], dtype=np.float32), np.asarray(b[1], dtype=np.float32)),
+    )
+  return False
+
+
 def _resolve_restrict_pos_aatype(
   spec: Any,  # noqa: ANN401
   num_l: int,
 ) -> tuple[jax.Array, jax.Array] | None:
-  raw = getattr(spec, "restrict_pos_aatype", None)
+  spec_raw = getattr(spec, "restrict_pos_aatype", None)
+  opt_raw = _options(spec).restrict_pos_aatype
+  if (
+    spec_raw is not None
+    and opt_raw is not None
+    and not _restrict_values_equal(spec_raw, opt_raw)
+  ):
+    msg = (
+      "conflicting FAMPNN restrict_pos_aatype on spec and spec.fampnn; "
+      "set one of them, or make them equal"
+    )
+    raise ValueError(msg)
+  raw = spec_raw if spec_raw is not None else opt_raw
   if raw is None:
     return None
   if isinstance(raw, Mapping):
@@ -888,6 +937,28 @@ class FAMPNNDriver:
         "sequences_to_score; unset sequences_to_score for fampnn"
       )
       raise ValueError(msg)
+    opt = _options(spec)
+    if purpose != "sample" and (
+      getattr(spec, "restrict_pos_aatype", None) is not None or opt.restrict_pos_aatype is not None
+    ):
+      msg = (
+        f"fampnn {purpose} does not apply restrict_pos_aatype; "
+        f"unset restrict_pos_aatype for {purpose}"
+      )
+      raise ValueError(msg)
+    if purpose != "score:multi" and (
+      getattr(spec, "mutations", None) is not None
+      or getattr(spec, "mutations_path", None) is not None
+      or opt.mutations is not None
+      or opt.mutations_path is not None
+    ):
+      msg = (
+        f"fampnn {purpose} does not apply mutations or mutations_path; "
+        f"unset them for {purpose}"
+      )
+      raise ValueError(msg)
+    if purpose == "score:multi":
+      _resolve_mutations(spec)
     return _FAMPNNStages(cast("FAMPNNModel", model), spec, purpose)
 
   def result_schema(self, spec: Any, purpose: str) -> Mapping[str, SinkArraySpec]:  # noqa: ANN401
