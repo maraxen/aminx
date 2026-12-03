@@ -13,12 +13,14 @@ Implements the reference LigandMPNN multi-order score averaging protocol (clause
     NLL = -sum(log(P_mean[i, s_i]) * mask[i]) / (sum(mask) + 1e-8)
   as well as individual sample NLLs and order arrays.
 
-Library-only: not wired into any run path (``runner.score`` does not call it). Wiring it is
-tracked under Praxia debt `debt-multi-order-scoring-average` (debt #3214).
+Wired into ``aminx.host.runner.score`` via ``ScoringSpecification.multi_order_num_orders``
+(lazy-imported inside the runner branch so top-level runner import isolation is preserved;
+debt #3214).
 """
 
 from __future__ import annotations
 
+import numbers
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import equinox as eqx
@@ -31,7 +33,7 @@ from aminx.inference.bundle_builder import build_inference_bundle
 from aminx.inference.logits import make_stage_set  # noqa: TID251
 from aminx.scoring.score import _nll_from_logits
 from aminx.utils.autoregression import ar_mask_from_decoding_order
-from aminx.utils.decoding_order import random_decoding_order
+from aminx.utils.decoding_order import fixed_first_decoding_order, random_decoding_order
 
 if TYPE_CHECKING:
   from aminx.types.protocols import ModelProtocol
@@ -66,6 +68,40 @@ def _resolve_num_groups(tie_group_map: jax.Array | None, num_groups: int | None)
     raise ValueError(msg) from exc
 
 
+def _validate_num_orders(num_orders: int) -> int:
+  """Validate ``num_orders`` as a positive integer."""
+  if isinstance(num_orders, bool) or not isinstance(num_orders, numbers.Integral):
+    msg = f"score_multi_order_average: num_orders must be an int, got {type(num_orders).__name__}."
+    raise TypeError(msg)
+  num_orders_int = int(num_orders)
+  if num_orders_int < 1:
+    msg = f"score_multi_order_average: num_orders must be >= 1, got {num_orders_int}."
+    raise ValueError(msg)
+  return num_orders_int
+
+
+def _normalize_fixed_mask(fixed_mask: jax.Array | None, seq_len: int) -> jax.Array | None:
+  """Validate and normalize an optional ``(L,)`` or ``(S, L)`` fixed-position mask to ``(L,)``."""
+  if fixed_mask is None:
+    return None
+  fixed_arr = jnp.asarray(fixed_mask)
+  if fixed_arr.ndim == 2:
+    fixed_arr = fixed_arr[0]
+  elif fixed_arr.ndim != 1:
+    msg = (
+      f"score_multi_order_average: fixed_mask must be 1D (L,) or 2D (S, L), "
+      f"got shape {fixed_arr.shape}."
+    )
+    raise ValueError(msg)
+  if fixed_arr.shape[0] != seq_len:
+    msg = (
+      f"score_multi_order_average: fixed_mask length {fixed_arr.shape[0]} "
+      f"does not match sequence length {seq_len}."
+    )
+    raise ValueError(msg)
+  return fixed_arr
+
+
 def score_multi_order_average(
   model: ModelProtocol,
   prng_key: PRNGKeyArray,
@@ -76,9 +112,11 @@ def score_multi_order_average(
   chain_index: jax.Array,
   num_orders: int = 16,
   *,
-  backbone_noise: float = 0.0,
+  backbone_noise: float | jax.Array = 0.0,
+  noise_key: PRNGKeyArray | None = None,
   tie_group_map: jax.Array | None = None,
   num_groups: int | None = None,
+  fixed_mask: jax.Array | None = None,
   ligand_coords: jax.Array | None = None,
   ligand_atom_types: jax.Array | None = None,
   ligand_mask: jax.Array | None = None,
@@ -89,11 +127,14 @@ def score_multi_order_average(
 ) -> MultiOrderScoreResult:
   """Score sequence by averaging predicted probabilities over M causal orders.
 
-  Matches reference score.py:280-327 behavior:
+  Matches reference score.py:280-327 and model_utils.py:581-584 behavior:
   For each order:
     1. Fresh random decoding order over positions. Tied positions (``tie_group_map``) are drawn
        as units and decode at one step, the same draw the sampler uses, so the causal mask built
-       from the order is tie-aware.
+       from the order is tie-aware. When ``fixed_mask`` marks any fixed positions (> 0.5),
+       fixed positions (and any tie group containing a fixed position) always decode strictly
+       before designable positions in every draw, matching upstream LigandMPNN's fixed-first
+       order (``argsort((chain_mask + 1e-4) * |randn|)``).
     2. Causal order mask (no future positions visible, zero diagonal).
     3. Forward decoder pass yielding logits and log_probs.
     4. Probabilities P^(m) = exp(log_probs).
@@ -112,11 +153,17 @@ def score_multi_order_average(
     chain_index: Chain indices (L,).
     num_orders: Number of random causal permutation draws M (default: 16).
     backbone_noise: Backbone coordinate perturbation standard deviation.
+    noise_key: Optional PRNG key for backbone coordinate perturbation during encoding.
+      When ``None`` (default), derived from ``order_keys[0]``.
     tie_group_map: Optional (L,) tie group id per position, ids in ``[0, num_groups)``. Tied
       positions decode together and are mutually visible in each order's mask.
     num_groups: Number of tie groups (static). Required when ``tie_group_map`` is traced, that
       is, when this function runs under ``jax.jit``/``jax.vmap`` over the map. If omitted, it is
       derived as ``max(tie_group_map) + 1``, which needs a concrete map.
+    fixed_mask: Optional (L,) or (S, L) mask where values ``> 0.5`` mark fixed (context)
+      positions that decode before designable positions in every order draw (tie-aware: a
+      tie group with any fixed member decodes as a fixed unit). When ``None`` or all-zero,
+      preserves the legacy ``random_decoding_order`` draw bit for bit.
     ligand_coords: Optional ligand coordinates.
     ligand_atom_types: Optional ligand atom types.
     ligand_mask: Optional ligand atom validity mask.
@@ -130,15 +177,18 @@ def score_multi_order_average(
     sample_nlls, decoding_orders, and mean_sample_nll.
 
   Raises:
-    ValueError: If ``tie_group_map`` is traced and ``num_groups`` is not given.
+    TypeError: If ``num_orders`` is not an integer.
+    ValueError: If ``num_orders < 1``, if ``fixed_mask`` has an incompatible shape, or if
+      ``tie_group_map`` is traced and ``num_groups`` is not given.
 
   JIT: ``num_groups`` is the only static input the tie draw needs. With ``num_groups`` given,
-  ``tie_group_map`` may be a traced array. Without it, the map must be concrete, because
-  ``num_groups`` is then read from its values.
+  ``tie_group_map`` and ``fixed_mask`` may both be traced arrays. Without ``num_groups``, the
+  tie map must be concrete, because ``num_groups`` is then read from its values.
   """
   if inference and isinstance(model, eqx.Module):
     model = eqx.nn.inference_mode(model, value=True)
 
+  num_orders_int = _validate_num_orders(num_orders)
   l_len = sequence.shape[0]
   vocab_size = sequence.shape[-1] if sequence.ndim == 2 else 21
 
@@ -149,14 +199,19 @@ def score_multi_order_average(
     seq_one_hot = sequence
     seq_tokens = jnp.argmax(sequence, axis=-1).astype(jnp.int32)
 
+  fixed_arr = _normalize_fixed_mask(fixed_mask, l_len)
   res_mask = mask.astype(jnp.float32)
 
   # Generate M random causal decoding orders with the same draw the sampler uses, so the
   # order and the mask built from it agree on ties. num_groups is static and must bound the ids.
-  order_keys = jax.random.split(prng_key, num_orders)
+  # When fixed_mask is provided with fixed positions (> 0.5), fixed positions (and any tie group
+  # containing a fixed position) always decode before designable positions in every draw.
+  order_keys = jax.random.split(prng_key, num_orders_int)
   resolved_num_groups = _resolve_num_groups(tie_group_map, num_groups)
 
   def _draw_order(k: PRNGKeyArray) -> jax.Array:
+    if fixed_arr is not None:
+      return fixed_first_decoding_order(k, l_len, tie_group_map, resolved_num_groups, fixed_arr)
     order, _ = random_decoding_order(k, l_len, tie_group_map, resolved_num_groups)
     return order
 
@@ -168,7 +223,8 @@ def score_multi_order_average(
   )
 
   # Pre-encode structure once (structure coordinates and ligand condition the encoder)
-  enc_key, decode_base_key = jax.random.split(order_keys[0])
+  default_enc_key, decode_base_key = jax.random.split(order_keys[0])
+  enc_key = default_enc_key if noise_key is None else noise_key
   init_bundle, config = build_inference_bundle(
     coords=structure_coordinates,
     mask=mask,
@@ -214,7 +270,7 @@ def score_multi_order_average(
     probs = jax.nn.softmax(logits, axis=-1)
     return order_nll, probs
 
-  decode_keys = jax.random.split(decode_base_key, num_orders)
+  decode_keys = jax.random.split(decode_base_key, num_orders_int)
   sample_nlls, probs_stack = jax.vmap(_eval_single_order)(decoding_orders, decode_keys)
 
   # Probability-space mean and std over the M draws

@@ -1417,6 +1417,324 @@ def _score_prob_modes(  # noqa: PLR0915
   return results
 
 
+def _score_multi_order(  # noqa: PLR0915
+  spec: ScoringSpecification,
+  model: Any,  # noqa: ANN401
+  protein_iterator: Any,  # noqa: ANN401
+  sequence_indices_list: list[jax.Array],
+  *,
+  noise_levels: tuple[float, ...],
+  ligand_requested: bool,
+) -> dict[str, Any]:
+  """Run opt-in multi-order causal probability-averaged scoring (#3214).
+
+  Imports ``aminx.scoring.multi_order`` lazily so top-level ``aminx.host.runner``
+  imports stay isolated (guarded by ``tests/test_import_isolation.py``).
+  """
+  from aminx.scoring.multi_order import score_multi_order_average  # noqa: PLC0415
+
+  num_orders = int(cast("int", spec.multi_order_num_orders))
+
+  raw_fixed_mask: np.ndarray | None = None
+  if spec.fixed_mask is not None:
+    raw_fixed_mask = np.asarray(spec.fixed_mask, dtype=np.float32)
+    if raw_fixed_mask.ndim != 1:
+      msg = (
+        "score runner: fixed_mask must be a 1-D array with multi_order_num_orders, "
+        f"got shape {raw_fixed_mask.shape}."
+      )
+      raise ValueError(msg)
+
+  raw_tie_group_map: np.ndarray | None = None
+  if spec.tie_group_map is not None:
+    raw_tie_group_map = np.asarray(spec.tie_group_map, dtype=np.int32)
+    if raw_tie_group_map.ndim != 1:
+      msg = (
+        "score runner: tie_group_map must be a 1-D array with multi_order_num_orders, "
+        f"got shape {raw_tie_group_map.shape}."
+      )
+      raise ValueError(msg)
+
+  canonical_structure_ids = _canonical_structure_ids_for_spec(spec)
+  resolved_structure_ids: list[str] = []
+  structure_offset = 0
+  prng_key = jax.random.PRNGKey(spec.run_spec.sampling.random_seed)
+
+  longest_sequence = max((int(seq.shape[0]) for seq in sequence_indices_list), default=0)
+  longest_needed = max(
+    longest_sequence,
+    int(raw_fixed_mask.shape[0]) if raw_fixed_mask is not None else 0,
+  )
+  has_ties = raw_tie_group_map is not None or spec.tied_positions is not None
+
+  def _score_rung_of(batch: Any) -> int | None:  # noqa: ANN401
+    if has_ties:
+      return None
+    return score_rung(
+      batch.mask,
+      batch.coordinates.shape[1],
+      max_length=spec.max_length,
+      enabled=spec.length_bucketing,
+      pass_mode=spec.pass_mode,
+      longest_sequence=longest_needed,
+      average_node_features=False,
+      multistate=False,
+    )
+
+  padding_check = _PaddingCheck("score", rung_fn=_score_rung_of)
+  all_scores: list[jax.Array] = []
+  all_mean_probs: list[jax.Array] = []
+  all_std_probs: list[jax.Array] = []
+  all_sample_nlls: list[jax.Array] = []
+  all_mean_sample_nlls: list[jax.Array] = []
+  all_logits: list[jax.Array] = []
+  all_decoding_orders: list[jax.Array] = []
+
+  for _batch_idx, batched_ensemble in enumerate(protein_iterator):
+    padding_check(batched_ensemble)
+    batch_size = batched_ensemble.coordinates.shape[0]
+    batch_structure_ids = _structure_ids_for_batch(
+      canonical_structure_ids,
+      structure_offset=structure_offset,
+      batch_size=batch_size,
+    )
+    struct_len = batched_ensemble.coordinates.shape[1]
+
+    if ligand_requested:
+      ligand_context = _prepare_ligand_context(
+        spec,  # type: ignore[arg-type]
+        batched_ensemble,
+        batch_size,
+        struct_len,
+        canonical_structure_ids=canonical_structure_ids,
+        batch_structure_ids=batch_structure_ids,
+        ablate_ligand=False,
+      )
+      batch_ligand: tuple[jax.Array | None, jax.Array | None, jax.Array | None] = (
+        ligand_context["Y"],
+        ligand_context["Y_t"],
+        ligand_context["Y_m"],
+      )
+    else:
+      batch_ligand = (None, None, None)
+
+    rung = _score_rung_of(batched_ensemble)
+    score_coords = batched_ensemble.coordinates
+    score_mask = batched_ensemble.mask
+    score_residue_index = batched_ensemble.residue_index
+    score_chain_index = batched_ensemble.chain_index
+    score_ligand = batch_ligand
+    if rung is not None:
+      score_coords = trim_residue_axis(score_coords, rung, 1)
+      score_mask = trim_residue_axis(score_mask, rung, 1)
+      score_residue_index = trim_residue_axis(score_residue_index, rung, 1)
+      score_chain_index = trim_residue_axis(score_chain_index, rung, 1)
+      score_ligand = tuple(trim_residue_axis(part, rung, 1) for part in score_ligand)
+    work_len = int(score_coords.shape[1])
+
+    padded_seqs = []
+    for seq_idx in sequence_indices_list:
+      if seq_idx.shape[0] > struct_len:
+        msg = (
+          f"Sequence too long for batch starting at structure {batch_structure_ids[0]}: "
+          f"structure has {struct_len} residues, but sequence has {seq_idx.shape[0]} residues"
+        )
+        raise ValueError(msg)
+      if seq_idx.shape[0] < work_len:
+        pad = jnp.full((work_len - seq_idx.shape[0],), 20, dtype=seq_idx.dtype)
+        seq_idx = jnp.concatenate([seq_idx, pad])  # noqa: PLW2901
+      padded_seqs.append(seq_idx)
+    stacked_sequences = jnp.stack(padded_seqs, axis=0)  # (C, work_len)
+    n_candidates = int(stacked_sequences.shape[0])
+
+    batch_fixed_mask: jax.Array | None = None
+    if raw_fixed_mask is not None:
+      if raw_fixed_mask.shape[0] > struct_len:
+        msg = (
+          f"score runner: fixed_mask has {raw_fixed_mask.shape[0]} positions, exceeding "
+          f"structure length {struct_len}."
+        )
+        raise ValueError(msg)
+      if raw_fixed_mask.shape[0] < work_len:
+        padded_fixed = np.pad(raw_fixed_mask, (0, work_len - raw_fixed_mask.shape[0]))
+      else:
+        padded_fixed = raw_fixed_mask[:work_len]
+      batch_fixed_mask = jnp.asarray(padded_fixed, dtype=jnp.float32)
+
+    batch_tie_maps: jax.Array | None = None
+    batch_num_groups: int | None = None
+    if raw_tie_group_map is not None:
+      if raw_tie_group_map.shape[0] > struct_len:
+        msg = (
+          f"score runner: tie_group_map has {raw_tie_group_map.shape[0]} positions, exceeding "
+          f"structure length {struct_len}."
+        )
+        raise ValueError(msg)
+      if raw_tie_group_map.shape[0] < work_len:
+        next_gid = int(np.max(raw_tie_group_map)) + 1 if raw_tie_group_map.size else 0
+        tail_tie = np.arange(
+          next_gid,
+          next_gid + (work_len - raw_tie_group_map.shape[0]),
+          dtype=np.int32,
+        )
+        padded_tie = np.concatenate([raw_tie_group_map, tail_tie])
+      else:
+        padded_tie = raw_tie_group_map[:work_len]
+      _, inv_tie = np.unique(padded_tie, return_inverse=True)
+      norm_tie = jnp.asarray(inv_tie, dtype=jnp.int32)
+      batch_tie_maps = jnp.broadcast_to(norm_tie[None, :], (batch_size, work_len))
+      batch_num_groups = int(inv_tie.max()) + 1 if inv_tie.size else 0
+    elif spec.tied_positions is not None:
+      from aminx.utils.autoregression import resolve_tie_groups_batch  # noqa: PLC0415
+
+      batch_tie_maps = resolve_tie_groups_batch(spec, batched_ensemble)
+      batch_num_groups = int(jnp.max(batch_tie_maps)) + 1 if batch_tie_maps.size else 0
+
+    flat_keys = []
+    for _ in range(batch_size * n_candidates):
+      prng_key, subkey = jax.random.split(prng_key)
+      flat_keys.append(subkey)
+    batch_keys = jnp.stack(flat_keys, axis=0).reshape(batch_size, n_candidates, -1)
+    batch_noise_keys = jax.vmap(lambda idx: _score_noise_key(spec, idx))(jnp.arange(batch_size))
+
+    def _run_structure_multi_order(
+      struct_coords: jax.Array,
+      struct_mask: jax.Array,
+      struct_residue_index: jax.Array,
+      struct_chain_index: jax.Array,
+      struct_keys: jax.Array,
+      struct_ligand: tuple[jax.Array | None, jax.Array | None, jax.Array | None],
+      struct_noise_key: jax.Array,
+      struct_tie: jax.Array | None,
+      *,
+      _stacked_sequences: jax.Array = stacked_sequences,
+      _fixed_mask: jax.Array | None = batch_fixed_mask,
+      _num_groups: int | None = batch_num_groups,
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+      ligand_kwargs = (
+        {}
+        if struct_ligand[0] is None
+        else {
+          "ligand_coords": struct_ligand[0],
+          "ligand_atom_types": struct_ligand[1],
+          "ligand_mask": struct_ligand[2],
+        }
+      )
+
+      def _run_level(
+        noise: float | jax.Array | None,
+        noise_key: jax.Array | None,
+      ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        noise_val: float | jax.Array = 0.0 if noise is None else noise
+
+        def _score_one_candidate(
+          cand_key: jax.Array,
+          cand_seq: jax.Array,
+        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+          res = score_multi_order_average(
+            model=model,
+            prng_key=cand_key,
+            sequence=cand_seq,
+            structure_coordinates=struct_coords,
+            mask=struct_mask,
+            residue_index=struct_residue_index,
+            chain_index=struct_chain_index,
+            num_orders=num_orders,
+            backbone_noise=noise_val,
+            noise_key=noise_key,
+            tie_group_map=struct_tie,
+            num_groups=_num_groups,
+            fixed_mask=_fixed_mask,
+            multi_state_strategy=spec.multi_state_strategy,
+            multi_state_temperature=spec.multi_state_temperature,
+            inference=True,
+            **ligand_kwargs,
+          )
+          return (
+            res.ensemble_nll,
+            res.mean_probs,
+            res.std_probs,
+            res.sample_nlls,
+            res.mean_sample_nll,
+            res.decoding_orders,
+          )
+
+        return jax.vmap(_score_one_candidate)(struct_keys, _stacked_sequences)
+
+      return _over_noise_levels(_run_level, noise_levels, struct_noise_key)
+
+    (
+      b_scores,
+      b_mean_probs,
+      b_std_probs,
+      b_sample_nlls,
+      b_mean_sample_nll,
+      b_decoding_orders,
+    ) = jax.vmap(_run_structure_multi_order)(
+      score_coords,
+      score_mask,
+      score_residue_index,
+      score_chain_index,
+      batch_keys,
+      score_ligand,
+      batch_noise_keys,
+      batch_tie_maps,
+    )
+
+    b_logits = (
+      jnp.log(jnp.maximum(b_mean_probs, 1e-12)) if spec.run_spec.sampling.return_logits else None
+    )
+    if rung is not None:
+      b_mean_probs = repad_residue_axis(b_mean_probs, struct_len, -2)
+      b_std_probs = repad_residue_axis(b_std_probs, struct_len, -2)
+      if b_logits is not None:
+        b_logits = repad_residue_axis(b_logits, struct_len, -2)
+      if spec.run_spec.sampling.return_decoding_orders:
+        tail_indices = jnp.arange(rung, struct_len, dtype=jnp.int32)
+        tail_b = jnp.broadcast_to(
+          tail_indices,
+          (*b_decoding_orders.shape[:-1], struct_len - rung),
+        )
+        b_decoding_orders = jnp.concatenate([b_decoding_orders, tail_b], axis=-1)
+
+    all_scores.append(b_scores)
+    all_mean_probs.append(b_mean_probs)
+    all_std_probs.append(b_std_probs)
+    all_sample_nlls.append(b_sample_nlls)
+    all_mean_sample_nlls.append(b_mean_sample_nll)
+    if b_logits is not None:
+      all_logits.append(b_logits)
+    if spec.run_spec.sampling.return_decoding_orders:
+      all_decoding_orders.append(b_decoding_orders)
+
+    resolved_structure_ids.extend(batch_structure_ids)
+    structure_offset += batch_size
+
+  scores_array = jnp.concatenate(all_scores, axis=0)
+  results: dict[str, Any] = {
+    "scores": scores_array,
+    "mean_probs": jnp.concatenate(all_mean_probs, axis=0),
+    "std_probs": jnp.concatenate(all_std_probs, axis=0),
+    "sample_nlls": jnp.concatenate(all_sample_nlls, axis=0),
+    "mean_sample_nll": jnp.concatenate(all_mean_sample_nlls, axis=0),
+    "mask": jnp.ones(scores_array.shape[0], dtype=jnp.int32),
+    "schema_version": SCORING_SCHEMA_VERSION,
+    "noise_levels": noise_levels,
+    "metadata": {
+      "specification": spec,
+      "skipped_inputs": getattr(protein_iterator, "skipped_frames", []),
+      "structure_ids": resolved_structure_ids,
+      "noise_levels": noise_levels,
+      "multi_order_num_orders": num_orders,
+    },
+  }
+  if spec.run_spec.sampling.return_logits and all_logits:
+    results["logits"] = jnp.concatenate(all_logits, axis=0)
+  if spec.run_spec.sampling.return_decoding_orders and all_decoding_orders:
+    results["decoding_orders"] = jnp.concatenate(all_decoding_orders, axis=0)
+  return results
+
+
 def score(  # noqa: PLR0915
   spec: ScoringSpecification | None = None,
   **kwargs: Any,  # noqa: ANN401
@@ -1474,12 +1792,17 @@ def score(  # noqa: PLR0915
         mask_xy : jax.Array, optional
             Per-residue mask (1.0 within ``ligand_cutoff_for_score`` of a valid ligand atom),
             shape (num_structures, L). It depends only on the structure.
-        decoding_orders : None, optional
-            Present (and always ``None``) if return_decoding_orders=True. Every score()
-            path is full-context teacher forcing (``1 - I`` mask, no waves), so there is no
-            decoding order to report. This key used to carry a random permutation that the
-            computation never used (debt #1717); it is kept, as ``None``, so callers that
-            index it get an explicit "not applicable" rather than a KeyError or noise.
+        decoding_orders : jax.Array | None, optional
+            Present if return_decoding_orders=True. Always ``None`` on full-context scoring
+            paths (``1 - I`` mask, no waves; debt #1717), and ``(S, C, M, L)`` (or
+            ``(S, C, D, M, L)`` with ``D >= 2`` noise levels) when
+            ``spec.multi_order_num_orders`` is set, carrying the actual causal decoding orders
+            drawn per sequence.
+        mean_probs, std_probs, sample_nlls, mean_sample_nll : jax.Array, optional
+            Present when ``spec.multi_order_num_orders`` is set: probability-space ensemble mean
+            and standard deviation ``(S, C, [D,] L, 21)``, per-order NLLs ``(S, C, [D,] M)``,
+            and mean per-order NLL ``(S, C, [D])``. ``scores`` holds the ensemble NLL computed
+            from ``mean_probs``.
 
   Notes
   -----
@@ -1510,6 +1833,12 @@ def score(  # noqa: PLR0915
       # (S, C) scores for a caller who asked for K mask-conditioned ones (review 261118).
       msg = f"score runner: {d.name} does not support ar_masks; it would score under its own visibility rule."
       raise NotImplementedError(msg)
+    if d.handles(spec, purpose) and spec.multi_order_num_orders is not None:
+      msg = (
+        f"score runner: {d.name} does not support multi_order_num_orders; "
+        "multi-order causal probability averaging is supported on the stock MPNN path only."
+      )
+      raise NotImplementedError(msg)
     if d.handles(spec, purpose):
       # Family drivers return before the per-structure loop, and none of them computes
       # loss_xy / mask_xy / ligand_confidence. Refuse rather than return scores without them.
@@ -1537,15 +1866,23 @@ def score(  # noqa: PLR0915
   # accounts for the positions they marked fixed, when it does not -- score() already
   # deliberately scores every position under full context (see score_sequence's ar_mask
   # comment), so there is no established semantics here to guess at silently.
+  # Multi-order scoring (#3214) DOES honour 1-D fixed_mask via fixed-first decoding orders.
   if spec.fixed_mask is not None and _fixed_mask_has_fixed_positions(spec.fixed_mask):
-    msg = (
-      "score runner: spec.fixed_mask has one or more fixed positions set, but "
-      "aminx.scoring.score.score_sequence has no parameter for it and never reads it. "
-      "runner.sample honours fixed_mask (via host/_sampling_helper.py's "
-      "_prepare_fixed_controls); this surface does not yet. Omit fixed_mask when calling "
-      "score(), or use runner.sample if you need fixed-position-aware behavior."
-    )
-    raise NotImplementedError(msg)
+    if spec.multi_order_num_orders is None:
+      msg = (
+        "score runner: spec.fixed_mask has one or more fixed positions set, but "
+        "aminx.scoring.score.score_sequence has no parameter for it and never reads it. "
+        "runner.sample honours fixed_mask (via host/_sampling_helper.py's "
+        "_prepare_fixed_controls); this surface does not yet. Omit fixed_mask when calling "
+        "score(), or use runner.sample if you need fixed-position-aware behavior."
+      )
+      raise NotImplementedError(msg)
+    if isinstance(spec.fixed_mask, MappedBy):
+      msg = (
+        "score runner: MappedBy fixed_mask is not supported with multi_order_num_orders; "
+        "pass a 1-D array fixed_mask."
+      )
+      raise NotImplementedError(msg)
 
   # spec.ar_mask: a caller-chosen visibility pattern, honoured on the plain per-structure path
   # only (the encode-once split scorer). The averaged-feature and fused multi-state scorers build
@@ -1555,6 +1892,26 @@ def score(  # noqa: PLR0915
     msg = (
       "score runner: return_loss_xy=True is not implemented with ar_masks (a (K, L, L) stack); "
       "the ligand-proximal loss is defined per sequence, not per (mask, sequence) pair."
+    )
+    raise NotImplementedError(msg)
+  if spec.multi_order_num_orders is not None and (
+    spec.average_node_features or spec.state_position_map is not None
+  ):
+    msg = (
+      "score runner: multi_order_num_orders is only supported on the plain per-structure "
+      "scoring path (average_node_features=True and state_position_map are not supported)."
+    )
+    raise NotImplementedError(msg)
+  if spec.multi_order_num_orders is not None and spec.return_loss_xy:
+    msg = (
+      "score runner: return_loss_xy=True is not implemented with multi_order_num_orders; "
+      "set return_loss_xy=False or score without multi_order_num_orders."
+    )
+    raise NotImplementedError(msg)
+  if spec.multi_order_num_orders is not None and spec.tied_positions in ("auto", "direct"):
+    msg = (
+      f"score runner: tied_positions={spec.tied_positions!r} (inter-structure mode) is not "
+      "supported with multi_order_num_orders; pass explicit tied_positions or tie_group_map."
     )
     raise NotImplementedError(msg)
   if spec.output_kind in _PROB_OUTPUT_KINDS and (
@@ -1690,6 +2047,16 @@ def score(  # noqa: PLR0915
 
   if spec.output_kind in _PROB_OUTPUT_KINDS:
     return _score_prob_modes(
+      spec,
+      model,
+      protein_iterator,
+      sequence_indices_list,
+      noise_levels=noise_levels,
+      ligand_requested=ligand_requested,
+    )
+
+  if spec.multi_order_num_orders is not None:
+    return _score_multi_order(
       spec,
       model,
       protein_iterator,
