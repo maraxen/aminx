@@ -1102,16 +1102,26 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
 
 
 def _campaign_aminx_version() -> str:
-  """Resolve aminx version from distribution metadata, falling back to ``aminx.__version__``."""
+  """Resolve aminx version from distribution metadata, falling back to ``"unknown"``."""
   try:
-    resolved = resolve_aminx_version()
+    return resolve_aminx_version() or "unknown"
   except PackageNotFoundError:
-    resolved = None
-  if resolved:
-    return resolved
-  import aminx  # noqa: PLC0415
+    return "unknown"
 
-  return str(getattr(aminx, "__version__", "unknown") or "unknown")
+
+def _row_git_provenance(
+  row: Mapping[str, Any],
+  *,
+  fallback_sha: str | None = None,
+  fallback_source: str | None = None,
+) -> tuple[str, str]:
+  """Resolve git SHA and provenance source from a manifest row, optional fallback, or capture()."""
+  raw_sha = row.get("git_sha")
+  raw_source = row.get("git_provenance_source")
+  return _resolve_git_provenance(
+    raw_sha if isinstance(raw_sha, str) else fallback_sha,
+    raw_source if isinstance(raw_source, str) else fallback_source,
+  )
 
 
 def _stamp_zarr_root_attrs(
@@ -1137,10 +1147,7 @@ def _stamp_zarr_root_attrs(
 
 
 def _producer_info() -> dict[str, str]:
-  try:
-    aminx_version = resolve_aminx_version() or "unknown"
-  except PackageNotFoundError:
-    aminx_version = "unknown"
+  aminx_version = _campaign_aminx_version()
   try:
     xtrax_version = _package_version("xtrax") or "unknown"
   except PackageNotFoundError:
@@ -2188,12 +2195,7 @@ def run_manifest_row(  # noqa: PLR0915
       if not partial_path.exists():
         msg = f"Worker did not produce expected partial output store: {partial_path}"
         raise RuntimeError(msg)
-      row_git_sha, row_git_source = _resolve_git_provenance(
-        row.get("git_sha") if isinstance(row.get("git_sha"), str) else None,
-        row.get("git_provenance_source")
-        if isinstance(row.get("git_provenance_source"), str)
-        else None,
-      )
+      row_git_sha, row_git_source = _row_git_provenance(row)
       _stamp_zarr_root_attrs(
         partial_path,
         aminx_version=_campaign_aminx_version(),
@@ -2225,12 +2227,7 @@ def run_manifest_row(  # noqa: PLR0915
 
   active_sink = unified_sink
   if active_sink is None and sink_root is not None:
-    sink_git_sha, _ = _resolve_git_provenance(
-      row.get("git_sha") if isinstance(row.get("git_sha"), str) else None,
-      row.get("git_provenance_source")
-      if isinstance(row.get("git_provenance_source"), str)
-      else None,
-    )
+    sink_git_sha, _ = _row_git_provenance(row)
     active_sink = UnifiedCampaignSink(
       sink_root,
       campaign_id=str(row.get("campaign_id") or payload.get("campaign_id") or "campaign"),
@@ -2297,6 +2294,40 @@ def _manifest_rows(
       raise TypeError(msg)
     normalized_rows.append(row)
   return normalized_rows
+
+
+def _open_execute_sink(
+  manifest_path: str | Path | Sequence[dict[str, Any]],
+  rows: Sequence[Mapping[str, Any]],
+  sink_root: str | Path,
+) -> UnifiedCampaignSink:
+  """Initialize a ``UnifiedCampaignSink`` for ``execute_manifest`` with resolved git provenance."""
+  meta: Mapping[str, Any] = {}
+  cid: Any = None
+  if isinstance(manifest_path, (str, Path)):
+    manifest_payload = load_manifest(manifest_path)
+    raw_meta = manifest_payload.get("metadata")
+    if isinstance(raw_meta, Mapping):
+      meta = raw_meta
+    cid = manifest_payload.get("campaign_id") or meta.get("campaign_id")
+  if not cid and rows:
+    cid = rows[0].get("campaign_id")
+  meta_sha = meta.get("git_sha") if isinstance(meta.get("git_sha"), str) else None
+  meta_source = (
+    meta.get("git_provenance_source")
+    if isinstance(meta.get("git_provenance_source"), str)
+    else None
+  )
+  sink_git_sha, _ = _row_git_provenance(
+    rows[0] if rows else {},
+    fallback_sha=meta_sha,
+    fallback_source=meta_source,
+  )
+  return UnifiedCampaignSink(
+    sink_root,
+    campaign_id=str(cid or "campaign"),
+    git_sha=sink_git_sha,
+  )
 
 
 def execute_manifest(
@@ -2374,15 +2405,7 @@ def execute_manifest(
   active_executor = hoisted_executor if hoisted_executor is not None else HoistedTopologyExecutor()
   active_sink = unified_sink
   if active_sink is None and sink_root is not None:
-    if isinstance(manifest_path, (str, Path)):
-      manifest_payload = load_manifest(manifest_path)
-      cid = str(manifest_payload.get("campaign_id", "campaign"))
-    else:
-      cid = str(rows[0].get("campaign_id", "campaign")) if rows else "campaign"
-    active_sink = UnifiedCampaignSink(
-      sink_root,
-      campaign_id=cid,
-    )
+    active_sink = _open_execute_sink(manifest_path, rows, sink_root)
   success_statuses = {"ok", "completed", "already_done"}
   results_by_index: dict[int, dict[str, Any]] = {}
   successful_rows = 0

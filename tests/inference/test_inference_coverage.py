@@ -702,6 +702,21 @@ class TestJITCompilation:
         assert sum(per_call_compiles) == 1
         assert all(c == 0 for c in per_call_compiles[1:])
 
+    def test_geometric_mean_temperature_python_scalars_consistent_under_x64(self):
+        """#2127: Python int and float temperatures both stay float32 under jax_enable_x64=True."""
+        prev_x64 = bool(jax.config.jax_enable_x64)
+        jax.config.update("jax_enable_x64", True)
+        try:
+            weights = jnp.array([0.5, 0.5], dtype=jnp.float32)
+            per_state = jnp.ones((2, 4, 21), dtype=jnp.float32)
+            for temp in (1, 1.0, 2, 0.5):
+                fuser = GeometricMeanLogits(weights=weights, temperature=temp)
+                assert fuser.temperature.dtype == jnp.float32
+                out = fuser(per_state)
+                assert out.dtype == jnp.float32
+        finally:
+            jax.config.update("jax_enable_x64", prev_x64)
+
     def test_product_jit(self):
         """ProductOfProbabilities works under jit."""
         strategy = ProductOfProbabilities(weights=jnp.array([0.7, 0.3]))

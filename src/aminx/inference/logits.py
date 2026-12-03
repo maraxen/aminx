@@ -154,6 +154,8 @@ class ArithmeticMeanLogits(eqx.Module):
 
 def _as_temperature_array(value: float | Float[Array, ""]) -> Float[Array, ""]:
   """Convert scalar temperature to a non-weak floating JAX array leaf."""
+  if isinstance(value, (int, float)):
+    return jnp.asarray(value, dtype=jnp.float32)
   arr = jnp.asarray(value)
   target_dtype = arr.dtype if jnp.issubdtype(arr.dtype, jnp.floating) else jnp.float32
   return arr.astype(target_dtype)

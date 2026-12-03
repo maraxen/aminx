@@ -158,3 +158,74 @@ def test_run_manifest_row_stamps_version_and_git_sha_into_zarr_root_attrs(
     res2 = run_manifest_row(manifest_path, row_hash=row_hash, lock_backend="local_fs")
   assert res2["status"] == "already_done"
   mock_sample.assert_not_called()
+
+
+def test_run_manifest_row_and_execute_manifest_sink_preserve_row_git_sha(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """#2149: execute_manifest(..., sink_root=...) and Zarr root_attrs preserve row git_sha."""
+  import json
+  from unittest.mock import patch
+
+  import numpy as np
+  import zarr
+
+  from aminx.host.campaign import MANIFEST_SCHEMA_VERSION, execute_manifest, write_manifest
+
+  monkeypatch.setattr("aminx.agent.provenance.capture", _fake_capture)
+  pdb = tmp_path / "struct.pdb"
+  pdb.write_text("ATOM      1  N   MET A   1       0.000   0.000   0.000\n")
+  out_store = tmp_path / "row_explicit_sha.zarr"
+  sink_root = tmp_path / "sink"
+  manifest_path = tmp_path / "manifest.json"
+  row_hash = "prov_row_explicit_sha_hash"
+  explicit_sha = "b" * 40
+  write_manifest(
+    manifest_path,
+    [
+      {
+        "manifest_row_hash": row_hash,
+        "job_id": "job0",
+        "job_index": 0,
+        "git_sha": explicit_sha,
+        "git_provenance_source": "argument",
+        "sampling_spec": {
+          "inputs": [str(pdb)],
+          "output_h5_path": str(out_store),
+        },
+      },
+    ],
+    metadata={"schema_version": MANIFEST_SCHEMA_VERSION, "campaign_id": "prov_sink"},
+  )
+
+  def _fake_sample(spec: object) -> dict[str, str]:
+    root = zarr.open_group(str(spec.output_h5_path), mode="a")  # type: ignore[attr-defined]
+    arr = root.create_array(name="sequences", shape=(1,), dtype="int32")
+    arr[...] = np.array([5], dtype=np.int32)
+    return {"status": "completed"}
+
+  with patch("aminx.host.campaign.sample", side_effect=_fake_sample):
+    summary = execute_manifest(manifest_path, sink_root=sink_root)
+
+  assert summary["failed_rows"] == 0
+  root = zarr.open_group(str(out_store), mode="r")
+  assert root.attrs["git_sha"] == explicit_sha
+  assert root.attrs["git_provenance_source"] == "argument"
+  sink_meta = json.loads((sink_root / "campaign_sink_metadata.json").read_text(encoding="utf-8"))
+  assert sink_meta["git_sha"] == explicit_sha
+
+
+def test_campaign_aminx_version_falls_back_to_unknown_on_missing_metadata(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """#2149: _campaign_aminx_version returns 'unknown' on PackageNotFoundError."""
+  from importlib.metadata import PackageNotFoundError
+
+  from aminx.host import campaign
+
+  def _raise_missing() -> str:
+    raise PackageNotFoundError("aminx")
+
+  monkeypatch.setattr(campaign, "resolve_aminx_version", _raise_missing)
+  assert campaign._campaign_aminx_version() == "unknown"
