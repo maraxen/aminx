@@ -625,6 +625,8 @@ def _partition_graphs(
     if not set(partition).intersection(touched):
       continue
     designed = sorted(partition)
+    # Single-partition unbound scoring reads geometry only (no sampling/refinement),
+    # and a complex-wide tied group can span chains absent from this partition.
     part_features = tied_featurize_port([parsed], {name: (designed, [])})[0]
     if spec is not None:
       part_features = _noised(part_features, spec, stream=stream, level=level)
@@ -817,32 +819,93 @@ def _noised(
   )
 
 
+def _featurize_chain_order(
+  parsed: dict[str, Any],
+  chain_dict: dict[str, tuple[list[str], list[str]]] | None,
+  name: str,
+) -> list[str]:
+  """Chain order matching ``featurize._resolve_chain_order`` (designed sorted, then fixed sorted)."""
+  if chain_dict is not None and len(chain_dict[name][0]) > 0:
+    masked = sorted(chain_dict[name][0])
+    visible = sorted(chain_dict[name][1])
+  else:
+    masked = sorted(key[-1:] for key in parsed if key[:10] == "seq_chain_")
+    visible = []
+  return [*masked, *visible]
+
+
+def _tied_positions_dict(
+  parsed: dict[str, Any],
+  chain_dict: dict[str, tuple[list[str], list[str]]] | None,
+  name: str,
+  spec: Any,  # noqa: ANN401
+) -> dict[str, list[dict[str, list[int]]]] | None:
+  """Convert ``spec.tied_positions`` global 0-based index groups to upstream ``{chain: [1-based]}`` format."""
+  raw = getattr(spec, "tied_positions", None)
+  if raw is None:
+    return None
+  if isinstance(raw, str):
+    msg = (
+      f"pottsmpnn does not support tied_positions={raw!r}; "
+      "pass explicit global 0-based index groups"
+    )
+    raise ValueError(msg)  # noqa: TRY004 -- RunSpecification admits str modes ("auto"/"direct")
+  groups = list(raw)
+  if not groups:
+    return None
+
+  spans: list[tuple[int, int, str]] = []
+  cursor = 0
+  for letter in _featurize_chain_order(parsed, chain_dict, name):
+    chain_len = len(str(parsed[f"seq_chain_{letter}"]))
+    spans.append((cursor, cursor + chain_len, letter))
+    cursor += chain_len
+
+  converted: list[dict[str, list[int]]] = []
+  for group in groups:
+    indices = [int(index) for index in group]
+    if not indices:
+      msg = "tied_positions group cannot be empty"
+      raise ValueError(msg)
+    by_chain: dict[str, list[int]] = {}
+    for index in indices:
+      if index < 0 or index >= cursor:
+        msg = f"tied_positions index {index} is outside 0..{cursor - 1}"
+        raise ValueError(msg)
+      for start, end, letter in spans:
+        if start <= index < end:
+          by_chain.setdefault(letter, []).append(index - start + 1)
+          break
+    converted.append(by_chain)
+  return {name: converted}
+
+
 def _featurize_one(
   parsed: dict[str, Any],
   options: PottsMPNNOptions,
   name: str,
+  *,
+  spec: Any = None,  # noqa: ANN401
 ) -> PottsFeatures:
-  """One structure, with every optional dict the Options actually carry.
+  """One structure, with every optional dict the Options and spec carry.
 
   THE POINT OF THIS HELPER IS THE KEYWORDS. ``tied_featurize_port`` takes five
-  optional dicts (``featurize.py:329-338``) and all three call sites used to
-  pass only ``batch`` and ``chain_dict`` positionally, leaving the rest ``None``
-  forever. That single omission is why ``pssm_json`` and ``bias_by_res_json``
-  were inert (aminx debt 2435/2443): the fields parsed fine and reached nothing.
+  optional dicts (``featurize.py:235-239``) and all call sites used to pass only
+  ``batch`` and ``chain_dict`` positionally, leaving the rest ``None`` forever.
+  Centralising the call means each dict is wired once rather than duplicated.
 
-  Centralising the call means a future dict is added once rather than at each
-  site, which is how the previous three drifted into agreeing on silence.
-
-  ``fixed_position_dict``, ``omit_aa_dict`` and ``tied_positions_dict`` stay
-  unset HERE deliberately: ``fixed_positions`` and ``omit_aa`` are already
-  applied host-side in ``sample_host`` (``:282-288``) and routing them through
-  featurize as well would apply them twice; ``tied_positions`` is a spec-level
-  sequence of global indices and needs a per-chain conversion that does not
-  exist yet (debt 2443 covers it separately).
+  ``fixed_position_dict`` and ``omit_aa_dict`` stay unset HERE deliberately:
+  ``fixed_positions`` and ``omit_aa`` are already applied host-side in
+  ``sample_host`` (``:294-302``) and routing them through featurize as well
+  would apply them twice. ``tied_positions`` is converted from spec-level global
+  0-based index groups into upstream's per-chain 1-based format so
+  ``tied_featurize_port`` populates ``features.tied_pos`` and ``tied_beta``.
   """
+  chain_dict = _chain_dict(options, name)
   return tied_featurize_port(
     [parsed],
-    _chain_dict(options, name),
+    chain_dict,
+    tied_positions_dict=_tied_positions_dict(parsed, chain_dict, name, spec),
     pssm_dict=_jsonl_merged(options.pssm_json),
     bias_by_res_dict=_jsonl_last(options.bias_by_res_json),
   )[0]
@@ -950,7 +1013,7 @@ def _sample_batches(spec: Any) -> Iterator[FamilyBatch]:  # noqa: ANN401
       parsed_list = parse_pdb_upstream(path, skip_gaps=options.skip_gaps)
       parsed = parsed_list[0]
       name = str(parsed["name"])
-      base = _featurize_one(parsed, options, name)
+      base = _featurize_one(parsed, options, name, spec=spec)
       readies = []
       for level in levels:
         features = _noised(base, spec, level=level)

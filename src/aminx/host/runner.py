@@ -69,6 +69,7 @@ from aminx.run.specs import (
   JacobianSpecification,
   SamplingSpecification,
   ScoringSpecification,
+  SidechainPackSpecification,
 )
 
 # Families whose dispatch REQUIRES a registered FamilyDriver. The stock MPNN path
@@ -517,6 +518,46 @@ def sample(
     }
 
   return results
+
+
+def sidechain_pack(
+  spec: SidechainPackSpecification | SamplingSpecification | None = None,
+  **kwargs: Any,  # noqa: ANN401
+) -> dict[str, Any]:
+  """Pack sidechains onto backbone structures via a registered ``FamilyDriver``.
+
+  Parameters
+  ----------
+  spec : SidechainPackSpecification | SamplingSpecification, optional
+      Specification configuring input structures, model checkpoint, and packing options.
+      If ``None``, constructs a ``SidechainPackSpecification`` from ``**kwargs``.
+  **kwargs : Any
+      Keyword arguments forwarded to ``SidechainPackSpecification`` when ``spec`` is ``None``.
+
+  Returns
+  -------
+  dict[str, Any]
+      Driver runner result dict containing ``structures`` (or Zarr sink metadata).
+  """
+  if spec is None:
+    spec = SidechainPackSpecification(**kwargs)
+
+  purpose = "sidechain_pack"
+  if (d := _family_driver_for(spec)) is not None:
+    if getattr(spec, "decoding_order_fn", None) is not None:
+      msg = f"{d.name} does not support decoding_order_fn"
+      raise ValueError(msg)
+    if d.handles(spec, purpose):
+      return run_family_driver(d, spec, purpose)
+    if purpose not in d.mpnn_fallback_purposes:
+      msg = f"{d.name} does not support {purpose} in v1"
+      raise ValueError(msg)
+
+  msg = (
+    f"sidechain_pack runner: model_family={spec.model_family!r} does not support "
+    "sidechain_pack."
+  )
+  raise ValueError(msg)
 
 
 # All schema versions are now imported from schema_versions.py (single source of truth).

@@ -3048,8 +3048,8 @@ note = ""
 ref = "pottsmpnn_cfg__inference__tied_positions_json"
 targets = ["tied_positions"]
 equivalence = "semantic"
-parity_test_ids = ["tests/knob_semantics/test_potts_driver_knobs.py::test_tied_positions_is_ignored_by_the_potts_driver"]
-note = "Tied-position groups, taken as json by aminx."
+parity_test_ids = ["tests/knob_semantics/test_potts_driver_knobs.py::test_knob_semantics_tied_positions"]
+note = "Tied-position groups, taken as global 0-based index groups in aminx."
 
 [[row]]
 ref = "pottsmpnn_cfg__inference__write_pdb"
@@ -4381,11 +4381,10 @@ note = "Upstream single input PDB for scoring (score.yaml:9, score_multi.py:44);
 
 [[row]]
 ref = "fampnn__mutations_path"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3253"
-parity_test_ids = []
-note = "NOT IMPLEMENTED. Upstream score_multi.py / score_all_muts.py score a CSV of mutations with scoring_utils.score_seq (masks only the mutated positions, keeps neighbours and their sidechains; sampling-free). aminx score:nll and score:logits score the wild type with the whole sequence and all sidechains masked, which is upstream SeqDenoiser.score on a fully masked input, not the mutation protocol."
+targets = ["mutations_path"]
+equivalence = "semantic"
+parity_test_ids = ["tests/knob_semantics/test_fampnn_knobs.py::test_knob_semantics_mutations_path"]
+note = "score.yaml:10. Path to CSV of mutations for score:multi (ScoringSpecification(output_kind='multi'), FAMPNNOptions.mutations_path)."
 
 [[row]]
 ref = "fampnn__num_seqs_per_pdb"
@@ -4396,11 +4395,10 @@ note = "Upstream repeats each PDB num_seqs_per_pdb times and designs one sequenc
 
 [[row]]
 ref = "fampnn__num_samples_per_pdb"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3252"
-parity_test_ids = []
-note = "NOT IMPLEMENTED. pack.yaml:9 belongs to the packing entry point (inference/pack.py -> SeqDenoiser.sidechain_pack), which aminx does not expose as a purpose; the driver handles sample, score:nll and score:logits only. The sampler's repack_last path is the same denoiser call."
+targets = ["num_samples_per_pdb"]
+equivalence = "identical"
+parity_test_ids = ["tests/knob_semantics/test_fampnn_knobs.py::test_knob_semantics_num_samples_per_pdb"]
+note = "pack.yaml:9. Number of sidechain-packing samples per PDB (SidechainPackSpecification.num_samples_per_pdb via runner.sidechain_pack)."
 
 [[row]]
 ref = "fampnn__presort_by_length"
@@ -4546,8 +4544,15 @@ note = "seq_design.yaml:43. In units of sigma_data (edm_interpolant.py:142-143).
 
 [[row]]
 ref = "fampnn__restrict_pos_aatype"
-targets = []
-equivalence = "exclusion"
-reason = "deferred:3254"
-parity_test_ids = []
-note = "NOT IMPLEMENTED. In-code argument of SeqDenoiser.sample (sd_model.py:162, applied at fampnn_denoiser.py:113-119): per-position allowed amino acids, disallowed logits set to -1e9 before sampling. Not a config key. aminx driver.load refuses omit_aa / omit_aa_per_position / bias for fampnn rather than ignore them."
+targets = ["restrict_pos_aatype"]
+equivalence = "identical"
+parity_test_ids = ["tests/knob_semantics/test_fampnn_knobs.py::test_knob_semantics_restrict_pos_aatype"]
+note = "SeqDenoiser.sample restrict_pos_aatype (sd_model.py:162, fampnn_denoiser.py:113-119): per-position allowed amino acids on FAMPNNOptions.restrict_pos_aatype; disallowed logits set to -1e9 before sampling."
+
+[[row]]
+ref = "__aminx_only__fampnn_mutations"
+upstream = false
+targets = ["mutations"]
+equivalence = "aminx_extension"
+parity_test_ids = ["tests/knob_semantics/test_fampnn_knobs.py::test_knob_semantics_mutations"]
+note = "aminx-only: in-memory sequence of mutation strings for score:multi on FAMPNNOptions.mutations (mutually exclusive with mutations_path); upstream score_multi.py reads mutations only from a CSV file."
