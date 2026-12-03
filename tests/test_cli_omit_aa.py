@@ -155,9 +155,180 @@ def test_campaign_plan_per_position_index_outside_max_length(tmp_path: Path) -> 
   result = CliRunner().invoke(
     app, _plan_args(tmp_path, "--max-length", "8", "--omit-aa-per-position", '{"8": "C"}'),
   )
-  assert result.exit_code != 0
-  assert "outside 0..7" in str(result.exception)
+  assert result.exit_code == 2, result.output
+  assert "outside 0..7" in _plain(result.output)
   assert not (tmp_path / "manifest.json").exists()
+
+
+def test_ramp_plan_per_position_index_outside_max_length(tmp_path: Path) -> None:
+  result = CliRunner().invoke(
+    app,
+    _plan_args(
+      tmp_path, "--max-length", "8", "--omit-aa-per-position", '{"8": "C"}', subcommand="ramp-plan",
+    ),
+  )
+  assert result.exit_code == 2, result.output
+  assert "outside 0..7" in _plain(result.output)
+
+
+# --- canonical form: letter order never changes the stored value or the unit hash ------------
+
+
+def test_omit_letter_order_is_canonical_across_spellings(tmp_path: Path) -> None:
+  from aminx.host.campaign import compute_unit_input_hash  # noqa: PLC0415
+
+  spellings = [("CM",), ("MC",), ("C", "M"), ("M", "C"), ("m,c",)]
+  hashes: set[str] = set()
+  for i, spelling in enumerate(spellings):
+    out = tmp_path / str(i)
+    out.mkdir()
+    flags = [x for letters in spelling for x in ("--omit-aa", letters)]
+    result = CliRunner().invoke(app, _plan_args(out, *flags))
+    assert result.exit_code == 0, result.output
+    spec = _rows(out)[0]["sampling_spec"]
+    assert list(spec["omit_aa"]) == ["C", "M"]
+    hashes.add(compute_unit_input_hash(spec)[0])
+  assert len(hashes) == 1
+
+
+def test_per_position_letter_order_and_key_order_are_canonical(tmp_path: Path) -> None:
+  result = CliRunner().invoke(app, _plan_args(tmp_path, "--omit-aa-per-position", '{"3": "WC", "0": "PC"}'))
+  assert result.exit_code == 0, result.output
+  spec = _rows(tmp_path)[0]["sampling_spec"]
+  assert spec["omit_aa_per_position"] == {"0": "CP", "3": "CW"}
+  assert list(spec["omit_aa_per_position"]) == ["0", "3"]
+
+
+@pytest.mark.parametrize(
+  ("value", "needle"),
+  [
+    ('{"1": "C", "01": "W"}', "twice"),
+    ('{"2": "C", "2 ": "W"}', "twice"),
+    ('{"0": ""}', "cannot be empty"),
+    ('{"0": "  "}', "cannot be empty"),
+    ('{"0": []}', "cannot be empty"),
+  ],
+)
+def test_per_position_rejects_collisions_and_empty_values(
+  tmp_path: Path, value: str, needle: str,
+) -> None:
+  result = CliRunner().invoke(app, _plan_args(tmp_path, "--omit-aa-per-position", value))
+  assert result.exit_code == 2, result.output
+  assert needle in _plain(result.output)
+  assert not (tmp_path / "manifest.json").exists()
+
+
+# --- Potts-MPNN / ProtonPotts: --omit-aa-per-position fails closed (#3819) -------------------
+
+
+@pytest.mark.parametrize("family", ["pottsmpnn", "protonpottsmpnn"])
+def test_run_sample_refuses_per_position_for_potts_families(family: str) -> None:
+  result = CliRunner().invoke(
+    app,
+    ["run", "--model-family", family, "sample", "--inputs", "tests/data/1ubq.pdb", "--emit-json",
+     "--omit-aa-per-position", '{"0": "C"}'],
+  )
+  assert result.exit_code == 2, result.output
+  text = _plain(result.output)
+  assert family in text
+  assert "#3819" in text
+
+
+@pytest.mark.parametrize("family", ["pottsmpnn", "protonpottsmpnn"])
+def test_run_sample_allows_global_omit_for_potts_families(family: str) -> None:
+  result = CliRunner().invoke(
+    app,
+    ["run", "--model-family", family, "sample", "--inputs", "tests/data/1ubq.pdb", "--emit-json",
+     "--omit-aa", "C"],
+  )
+  assert result.exit_code == 0, result.output
+  assert list(_emitted_spec(result.output)["omit_aa"]) == ["C"]
+
+
+def test_spec_emit_sample_refuses_per_position_for_potts() -> None:
+  result = CliRunner().invoke(
+    app,
+    ["spec", "--model-family", "pottsmpnn", "emit-sample", "--inputs", "tests/data/1ubq.pdb",
+     "--omit-aa-per-position", '{"0": "C"}'],
+  )
+  assert result.exit_code == 2, result.output
+  assert "pottsmpnn" in _plain(result.output)
+
+
+@pytest.mark.parametrize(
+  ("checkpoint", "family"),
+  [("pottsmpnn_vanilla_20", "pottsmpnn"), ("protonpottsmpnn_v6_30", "protonpottsmpnn")],
+)
+def test_campaign_plan_refuses_per_position_for_potts_checkpoints(
+  tmp_path: Path, checkpoint: str, family: str,
+) -> None:
+  args = _plan_args(tmp_path, "--omit-aa-per-position", '{"0": "C"}')
+  args[args.index(_CKPT)] = checkpoint
+  result = CliRunner().invoke(app, args)
+  assert result.exit_code == 2, result.output
+  text = _plain(result.output)
+  assert family in text
+  assert "#3819" in text
+  assert not (tmp_path / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("backend", ["potts", "pottsmpnn", "protonpotts", "protonpottsmpnn"])
+def test_planner_backend_arms_for_potts_refuse_per_position_but_allow_global(backend: str) -> None:
+  from aminx.host.campaign import _OmitAaError, plan_campaign_manifest  # noqa: PLC0415
+
+  base = SamplingSpecification(inputs=["fake.pdb"], checkpoint_id=_CKPT)
+  kwargs: dict[str, Any] = {
+    "base_spec": base, "campaign_id": "omit", "designs_per_library_type": 1,
+    "samples_chunk_size": 1, "output_root": "/tmp/omit-potts",  # noqa: S108
+    "git_sha": "0" * 40, "git_provenance_source": "explicit", "backends": [backend],
+  }
+  with pytest.raises(_OmitAaError, match="#3819"):
+    plan_campaign_manifest(omit_aa_per_position={0: "C"}, **kwargs)
+  rows = plan_campaign_manifest(omit_aa=("C",), **kwargs)
+  assert list(rows[0]["sampling_spec"]["omit_aa"]) == ["C"]
+
+
+def test_non_potts_backend_allows_per_position() -> None:
+  from aminx.host.campaign import plan_campaign_manifest  # noqa: PLC0415
+
+  base = SamplingSpecification(inputs=["fake.pdb"], checkpoint_id=_CKPT)
+  rows = plan_campaign_manifest(
+    base_spec=base, campaign_id="omit", designs_per_library_type=1, samples_chunk_size=1,
+    output_root="/tmp/omit-ok",  # noqa: S108
+    git_sha="0" * 40, git_provenance_source="explicit", omit_aa_per_position={0: "C"},
+  )
+  assert rows[0]["sampling_spec"]["omit_aa_per_position"] == {"0": "C"}
+
+
+# --- argparse entrypoint (campaign.py main) --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+  "extra",
+  [
+    ["--omit-aa", "Z"],
+    ["--omit-aa-per-position", "{not json"],
+    ["--omit-aa-per-position", '{"1": "C", "01": "W"}'],
+    ["--omit-aa-per-position", '{"0": ""}'],
+    ["--max-length", "8", "--omit-aa-per-position", '{"8": "C"}'],
+  ],
+)
+def test_argparse_plan_rejects_bad_omit_with_parser_error(
+  tmp_path: Path, extra: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+  from aminx.host.campaign import main as campaign_main  # noqa: PLC0415
+
+  with pytest.raises(SystemExit) as excinfo:
+    campaign_main(
+      [
+        "plan", "--inputs", "fake.pdb", "--campaign-id", "ap", "--manifest-path",
+        str(tmp_path / "m.json"), "--output-root", str(tmp_path / "out"),
+        "--designs-per-library-type", "1", "--samples-chunk-size", "1", *extra,
+      ],
+    )
+  assert excinfo.value.code == 2
+  assert "error:" in capsys.readouterr().err
+  assert not (tmp_path / "m.json").exists()
 
 
 # --- aminx run sample / spec emit-sample -----------------------------------------------------

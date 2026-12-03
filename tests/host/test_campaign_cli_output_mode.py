@@ -179,15 +179,35 @@ def test_unknown_output_mode_is_a_usage_error(tmp_path: Path) -> None:
 
 
 def test_explicit_flags_without_mode_enable_logits(tmp_path: Path) -> None:
+  """--return-logits + --allow-logits-in-campaign + budget works with no --campaign-output-mode."""
   result = CliRunner().invoke(
     app,
     _plan_args(
       tmp_path, "--return-logits", "--allow-logits-in-campaign", "--logits-memory-budget-mb", "32",
     ),
   )
-  # Default mode is "sequences"; explicit --return-logits contradicts it and is refused.
-  assert result.exit_code != 0
-  assert "sequences" in _plain(result.output)
+  assert result.exit_code == 0, result.output
+  rows = _rows(tmp_path)
+  assert rows
+  validate_manifest_rows(rows)
+  for row in rows:
+    spec = row["sampling_spec"]
+    assert spec["return_logits"] is True
+    assert spec["allow_logits_in_campaign"] is True
+    assert spec["logits_memory_budget_mb"] == 32
+
+
+def test_explicit_sequences_mode_with_return_logits_fails_closed(tmp_path: Path) -> None:
+  result = CliRunner().invoke(
+    app,
+    _plan_args(
+      tmp_path, "--campaign-output-mode", "sequences", "--return-logits",
+      "--allow-logits-in-campaign", "--logits-memory-budget-mb", "32",
+    ),
+  )
+  assert result.exit_code == 2
+  assert "Conflicting" in _plain(result.output)
+  assert not (tmp_path / "manifest.json").exists()
 
 
 def test_return_logits_alone_is_refused(tmp_path: Path) -> None:
@@ -305,3 +325,48 @@ def test_argparse_plan_forwards_output_mode(
   assert captured["logits_memory_budget_mb"] == 512
   assert captured["return_logits"] is None
   assert captured["allow_logits_in_campaign"] is None
+
+
+def test_argparse_plan_mode_defaults_to_none_so_return_logits_is_reachable(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  captured: dict[str, Any] = {}
+  monkeypatch.setattr("aminx.host.campaign.write_campaign_manifest", lambda **kw: captured.update(kw))
+  code = campaign_main(
+    [
+      "plan", "--inputs", "fake.pdb", "--campaign-id", "ap", "--manifest-path", str(tmp_path / "m.json"),
+      "--output-root", str(tmp_path / "out"), "--designs-per-library-type", "1",
+      "--samples-chunk-size", "1", "--return-logits", "--allow-logits-in-campaign",
+      "--logits-memory-budget-mb", "64",
+    ],
+  )
+  assert code == 0
+  assert captured["campaign_output_mode"] is None
+  assert captured["return_logits"] is True
+  assert captured["allow_logits_in_campaign"] is True
+  assert captured["logits_memory_budget_mb"] == 64
+
+
+@pytest.mark.parametrize(
+  "extra",
+  [
+    ["--campaign-output-mode", "sequences_and_logits"],
+    ["--campaign-output-mode", "sequences_and_logits", "--logits-memory-budget-mb", "0"],
+    ["--campaign-output-mode", "sequences", "--return-logits"],
+    ["--return-logits"],
+  ],
+)
+def test_argparse_plan_rejects_bad_output_options_with_parser_error(
+  tmp_path: Path, extra: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+  with pytest.raises(SystemExit) as excinfo:
+    campaign_main(
+      [
+        "plan", "--inputs", "fake.pdb", "--campaign-id", "ap", "--manifest-path",
+        str(tmp_path / "m.json"), "--output-root", str(tmp_path / "out"),
+        "--designs-per-library-type", "1", "--samples-chunk-size", "1", *extra,
+      ],
+    )
+  assert excinfo.value.code == 2
+  assert "error:" in capsys.readouterr().err
+  assert not (tmp_path / "m.json").exists()

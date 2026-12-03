@@ -397,6 +397,10 @@ class _CampaignOutputError(ValueError):
   """Invalid campaign output-structure options (mode / logits flags / memory budget)."""
 
 
+class _OmitAaError(ValueError):
+  """Invalid ``--omit-aa`` / ``--omit-aa-per-position`` value, or one the family cannot honour."""
+
+
 _CAMPAIGN_OUTPUT_MODES = frozenset({"sequences", "sequences_and_logits"})
 _OMIT_AA_ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
 
@@ -501,74 +505,86 @@ def _resolve_campaign_output_settings(
   return False, eff_allow, (int(effective_budget) if effective_budget is not None else None)
 
 
+def _canonical_omit_letters(tokens: Sequence[str], *, flag: str, where: str = "") -> str:
+  """Sorted, deduplicated, uppercase MPNN letters from ``tokens`` (``CM`` == ``MC`` == ``C,M``).
+
+  Sorting makes the stored value, and therefore the manifest row's unit input hash, independent
+  of the order the letters were typed in.
+  """
+  letters: set[str] = set()
+  for token in tokens:
+    for piece in re.split(r"[\s,]+", str(token).strip()):
+      for ch in piece:
+        upper = ch.upper()
+        if upper not in _OMIT_AA_ALPHABET:
+          msg = (
+            f"{flag}{where} contains invalid amino acid letter {ch!r}; "
+            f"expected letters from {_OMIT_AA_ALPHABET!r}."
+          )
+          raise _OmitAaError(msg)
+        letters.add(upper)
+  if not letters:
+    msg = (
+      f"{flag}{where} cannot be empty; provide amino acid letters from {_OMIT_AA_ALPHABET!r} "
+      "(e.g. --omit-aa CM or --omit-aa C --omit-aa M)."
+    )
+    raise _OmitAaError(msg)
+  return "".join(sorted(letters))
+
+
 def _parse_omit_aa(values: Sequence[str] | str | None) -> tuple[str, ...]:
-  """Parse global ``--omit-aa`` tokens into canonical deduped single uppercase letters."""
+  """Parse global ``--omit-aa`` tokens into canonical (sorted, unique) single uppercase letters."""
   if values is None:
     return ()
   raw_items = [values] if isinstance(values, str) else list(values)
   if not raw_items:
     return ()
-  seen: dict[str, None] = {}
-  for raw in raw_items:
-    pieces = [piece for piece in re.split(r"[\s,]+", str(raw).strip()) if piece]
-    if not pieces:
-      msg = (
-        "--omit-aa cannot be empty; provide amino acid letters from "
-        f"{_OMIT_AA_ALPHABET!r} (e.g. --omit-aa CM or --omit-aa C --omit-aa M)."
-      )
-      raise ValueError(msg)
-    for piece in pieces:
-      for ch in piece:
-        upper = ch.upper()
-        if upper not in _OMIT_AA_ALPHABET:
-          msg = (
-            f"--omit-aa contains invalid amino acid letter {ch!r}; "
-            f"expected letters from {_OMIT_AA_ALPHABET!r}."
-          )
-          raise ValueError(msg)
-        seen.setdefault(upper, None)
-  return tuple(seen.keys())
+  return tuple(_canonical_omit_letters(raw_items, flag="--omit-aa"))
 
 
 def _normalize_omit_aa_per_position(mapping: Mapping[Any, Any]) -> dict[int, str]:
-  """Validate and normalize a ``{position: letters}`` omit mapping."""
+  """Validate and canonicalize a ``{position: letters}`` omit mapping (sorted positions/letters)."""
+  flag = "--omit-aa-per-position"
   normalized: dict[int, str] = {}
+  sources: dict[int, Any] = {}
   for raw_pos, raw_letters in mapping.items():
+    bad_index = f"{flag} residue index must be a non-negative integer, got {raw_pos!r}."
     if isinstance(raw_pos, bool):
-      msg = f"--omit-aa-per-position residue index must be a non-negative integer, got {raw_pos!r}."
-      raise ValueError(msg)  # noqa: TRY004 -- user-input error; the CLI maps ValueError to a usage error
+      raise _OmitAaError(bad_index)
     try:
       pos = int(raw_pos) if isinstance(raw_pos, int) else int(str(raw_pos).strip())
     except (TypeError, ValueError) as exc:
-      msg = f"--omit-aa-per-position residue index must be a non-negative integer, got {raw_pos!r}."
-      raise ValueError(msg) from exc
+      raise _OmitAaError(bad_index) from exc
     if pos < 0:
-      msg = f"--omit-aa-per-position residue index must be >= 0, got {raw_pos!r}."
-      raise ValueError(msg)
+      msg = f"{flag} residue index must be >= 0, got {raw_pos!r}."
+      raise _OmitAaError(msg)
+    if pos in normalized:
+      msg = (
+        f"{flag} gives residue index {pos} twice ({sources[pos]!r} and {raw_pos!r}); "
+        "list each residue once and put all its letters in one value."
+      )
+      raise _OmitAaError(msg)
     if isinstance(raw_letters, str):
       raw_tokens = [raw_letters]
     elif isinstance(raw_letters, list | tuple) and all(isinstance(x, str) for x in raw_letters):
       raw_tokens = list(raw_letters)
     else:
       msg = (
-        f"--omit-aa-per-position value for index {pos} must be a string of amino acid letters "
+        f"{flag} value for index {pos} must be a string of amino acid letters "
         f"(or list of letters), got {raw_letters!r}."
       )
-      raise ValueError(msg)
-    seen: dict[str, None] = {}
-    for token in raw_tokens:
-      for piece in re.split(r"[\s,]+", token.strip()):
-        for ch in piece:
-          upper = ch.upper()
-          if upper not in _OMIT_AA_ALPHABET:
-            msg = (
-              f"--omit-aa-per-position at index {pos} contains invalid amino acid letter {ch!r}; "
-              f"expected letters from {_OMIT_AA_ALPHABET!r}."
-            )
-            raise ValueError(msg)
-          seen.setdefault(upper, None)
-    normalized[pos] = "".join(seen.keys())
-  return normalized
+      raise _OmitAaError(msg)
+    normalized[pos] = _canonical_omit_letters(raw_tokens, flag=flag, where=f" at index {pos}")
+    sources[pos] = raw_pos
+  return dict(sorted(normalized.items()))
+
+
+def _load_omit_json(text: str, *, origin: str) -> Any:  # noqa: ANN401 -- arbitrary JSON value
+  try:
+    return json.loads(text)
+  except json.JSONDecodeError as exc:
+    msg = f"--omit-aa-per-position {origin} is not valid JSON: {exc}"
+    raise _OmitAaError(msg) from exc
 
 
 def _parse_omit_aa_per_position(
@@ -579,53 +595,55 @@ def _parse_omit_aa_per_position(
     return None
   if isinstance(raw, Mapping):
     return _normalize_omit_aa_per_position(raw)
-  if isinstance(raw, Path):
-    if not raw.is_file():
+  usage = "pass a JSON object string (e.g. '{\"0\": \"CP\"}') or the path to a JSON file"
+  if isinstance(raw, Path) or (isinstance(raw, str) and raw.strip() and not raw.strip().startswith("{")):
+    candidate = raw if isinstance(raw, Path) else Path(raw.strip())
+    if candidate.is_file():
+      parsed = _load_omit_json(candidate.read_text(encoding="utf-8"), origin=f"file {candidate}")
+    elif isinstance(raw, Path):
       msg = f"--omit-aa-per-position file not found: {raw}"
-      raise ValueError(msg)
-    try:
-      parsed = json.loads(raw.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-      msg = f"--omit-aa-per-position file {raw} is not valid JSON: {exc}"
-      raise ValueError(msg) from exc
+      raise _OmitAaError(msg)
+    else:
+      try:
+        parsed = json.loads(raw.strip())
+      except json.JSONDecodeError as exc:
+        msg = (
+          f"--omit-aa-per-position must be a JSON object string or the path to an existing JSON "
+          f"file; could not load {raw!r}."
+        )
+        raise _OmitAaError(msg) from exc
   else:
     stripped = str(raw).strip()
     if not stripped:
-      msg = (
-        "--omit-aa-per-position cannot be empty; pass a JSON object string "
-        "(e.g. '{\"0\": \"CP\"}') or path to a JSON file."
-      )
-      raise ValueError(msg)
-    if stripped.startswith("{"):
-      try:
-        parsed = json.loads(stripped)
-      except json.JSONDecodeError as exc:
-        msg = f"--omit-aa-per-position is not valid JSON: {exc}"
-        raise ValueError(msg) from exc
-    else:
-      candidate = Path(stripped)
-      if candidate.is_file():
-        try:
-          parsed = json.loads(candidate.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-          msg = f"--omit-aa-per-position file {candidate} is not valid JSON: {exc}"
-          raise ValueError(msg) from exc
-      else:
-        try:
-          parsed = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-          msg = (
-            "--omit-aa-per-position must be a JSON object string (e.g. '{\"0\": \"CP\"}') "
-            f"or path to an existing JSON file; could not load {raw!r}."
-          )
-          raise ValueError(msg) from exc
+      msg = f"--omit-aa-per-position cannot be empty; {usage}."
+      raise _OmitAaError(msg)
+    parsed = _load_omit_json(stripped, origin="value")
   if not isinstance(parsed, dict):
     msg = (
       "--omit-aa-per-position must decode to a JSON object mapping integer residue indices "
       f"to amino acid letters, got {type(parsed).__name__}."
     )
-    raise ValueError(msg)  # noqa: TRY004 -- user-input error; the CLI maps ValueError to a usage error
+    raise _OmitAaError(msg)
   return _normalize_omit_aa_per_position(parsed)
+
+
+# Families whose sampler ignores ``omit_aa_per_position`` today. Refused at plan time rather than
+# silently dropped (#3819 tracks wiring it in); the global ``omit_aa`` IS honoured by both.
+_OMIT_PER_POSITION_UNSUPPORTED_FAMILIES = frozenset({"pottsmpnn", "protonpottsmpnn"})
+
+
+def _refuse_unsupported_omit_per_position(
+  model_family: str | None,
+  omit_aa_per_position: Mapping[int, str] | None,
+) -> None:
+  """Fail closed when ``omit_aa_per_position`` is set for a family that would ignore it."""
+  if omit_aa_per_position and model_family in _OMIT_PER_POSITION_UNSUPPORTED_FAMILIES:
+    msg = (
+      f"--omit-aa-per-position is not yet supported for model_family={model_family!r} "
+      "(Potts-MPNN / ProtonPotts sampling would silently ignore it; tracked in #3819). "
+      "Use the global --omit-aa, or a different family."
+    )
+    raise _OmitAaError(msg)
 
 
 def _validate_sampling_spec_lengths(
@@ -1951,7 +1969,7 @@ def plan_campaign_manifest(  # noqa: PLR0915
           f"omit_aa_per_position key {pos} is outside 0..{arm_length - 1} "
           f"(max_length={arm_length})."
         )
-        raise ValueError(msg)
+        raise _OmitAaError(msg)
 
   resolved_profiles = _resolve_state_weight_profiles(state_weight_profiles)
 
@@ -1970,6 +1988,12 @@ def plan_campaign_manifest(  # noqa: PLR0915
         raise ValueError(msg)
       seen_arm_ids.add(b_arm.arm_id)
     resolved_backends = list(norm_arms)
+
+  for backend_arm in resolved_backends:
+    _refuse_unsupported_omit_per_position(
+      backend_arm.model_family if backend_arm is not None else base_spec.model_family,
+      resolved_omit_aa_per_position,
+    )
 
   output_root_path = Path(output_root)
   rows: list[dict[str, Any]] = []
@@ -3643,9 +3667,9 @@ def _add_campaign_output_arguments(parser: argparse.ArgumentParser) -> None:
   parser.add_argument(
     "--campaign-output-mode",
     choices=("sequences", "sequences_and_logits"),
-    default="sequences",
+    default=None,
     help=(
-      "Campaign output structure: 'sequences' (default, compact: return_logits=False, omits "
+      "Campaign output structure (default: sequences). 'sequences' (compact: return_logits=False, omits "
       "per-position (N, L, 21) float32 logits) or 'sequences_and_logits' (sets return_logits=True "
       "and allow_logits_in_campaign=True). Memory tradeoff: storing logits scales host RAM and "
       "disk by samples * L * 21 * 4 bytes, so 'sequences_and_logits' requires "
@@ -3697,7 +3721,8 @@ def _add_omit_aa_arguments(parser: argparse.ArgumentParser) -> None:
     default=None,
     help=(
       "Per-position amino acids to omit: JSON object string (e.g. '{\"0\": \"CP\"}') or "
-      "path to a JSON file mapping 0-based residue index to amino acid letters."
+      "path to a JSON file mapping 0-based residue index to amino acid letters "
+      "(not yet supported for Potts-MPNN / ProtonPotts; #3819)."
     ),
   )
 
@@ -4009,7 +4034,10 @@ def main(argv: list[str] | None = None) -> int:
   if handler is None:
     msg = f"Unsupported command: {args.command!r}"
     raise ValueError(msg)
-  return handler(args)
+  try:
+    return handler(args)
+  except (_CampaignOutputError, _OmitAaError) as exc:
+    parser.error(str(exc))
 
 
 if __name__ == "__main__":  # pragma: no cover

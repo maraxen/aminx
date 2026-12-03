@@ -172,6 +172,19 @@ def _omit_aa_spec_kwargs(
   return kwargs
 
 
+def _refuse_omit_per_position_for_family(spec: Any) -> None:
+  """Fail closed (usage error) when the resolved family would ignore ``--omit-aa-per-position``."""
+  from aminx.host.campaign import (  # noqa: PLC0415
+    _OmitAaError,
+    _refuse_unsupported_omit_per_position,
+  )
+
+  try:
+    _refuse_unsupported_omit_per_position(spec.model_family, spec.omit_aa_per_position)
+  except _OmitAaError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--omit-aa-per-position") from exc
+
+
 _STRUCTURE_EXTS = frozenset({".pdb", ".cif"})
 _GLOB_CHARS = frozenset("*?[")
 
@@ -472,11 +485,11 @@ def _emit_or_run(
 _OPT = typer.Option
 
 _CampaignOutputModeOpt = Annotated[
-  CampaignOutputMode,
+  CampaignOutputMode | None,
   _OPT(
     "--campaign-output-mode",
     help=(
-      "Campaign output structure. 'sequences' (default): compact rows, return_logits=False, no "
+      "Campaign output structure (default: sequences). 'sequences': compact rows, return_logits=False, no "
       "per-position logits stored. 'sequences_and_logits': also stores logits "
       "(sets return_logits=True and allow_logits_in_campaign=True). Memory tradeoff: logits cost "
       "about samples * L * 21 * 4 bytes of RAM and disk per unit, so this mode REQUIRES "
@@ -532,7 +545,8 @@ _OmitAaPerPositionOpt = Annotated[
     "--omit-aa-per-position",
     help=(
       "Per-position omit map: JSON object string (e.g. '{\"0\": \"CP\"}') or path to a JSON "
-      "file mapping 0-based residue index -> amino acid letters. Unioned with --omit-aa."
+      "file mapping 0-based residue index -> amino acid letters. Unioned with --omit-aa. "
+      "(Not yet supported for Potts-MPNN / ProtonPotts; #3819.)"
     ),
   ),
 ]
@@ -962,6 +976,7 @@ def run_sample(
   except (ValueError, TypeError) as exc:
     typer.echo(f"Invalid specification: {exc}", err=True)
     raise typer.Exit(code=1) from exc
+  _refuse_omit_per_position_for_family(spec)
 
   _emit_or_run(spec, emit_json, out, "sample", runner_available=True)
   if not emit_json:
@@ -1541,6 +1556,7 @@ def spec_emit_sample(
   except (ValueError, TypeError) as exc:
     typer.echo(f"Invalid specification: {exc}", err=True)
     raise typer.Exit(code=1) from exc
+  _refuse_omit_per_position_for_family(spec)
 
   _emit_spec_json(spec, compact, out)
 
@@ -2030,7 +2046,7 @@ def campaign_plan(
       ),
     ),
   ] = None,
-  campaign_output_mode: _CampaignOutputModeOpt = CampaignOutputMode.sequences,
+  campaign_output_mode: _CampaignOutputModeOpt = None,
   return_logits: _ReturnLogitsOpt = None,
   allow_logits_in_campaign: _AllowLogitsInCampaignOpt = None,
   logits_memory_budget_mb: _LogitsMemoryBudgetOpt = None,
@@ -2041,6 +2057,7 @@ def campaign_plan(
   from aminx.host.campaign import (  # noqa: PLC0415
     SamplingSpecification,
     _CampaignOutputError,
+    _OmitAaError,
     _parse_csv,
     _validate_max_length,
     campaign_residue_overrides,
@@ -2075,13 +2092,15 @@ def campaign_plan(
         state_weight_profiles,
         state_weight_profile,
       ),
-      campaign_output_mode=campaign_output_mode.value,
+      campaign_output_mode=campaign_output_mode.value if campaign_output_mode else None,
       return_logits=return_logits,
       allow_logits_in_campaign=allow_logits_in_campaign,
       logits_memory_budget_mb=logits_memory_budget_mb,
     )
   except _CampaignOutputError as exc:
     raise typer.BadParameter(str(exc), param_hint="--campaign-output-mode") from exc
+  except _OmitAaError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--omit-aa-per-position") from exc
 
 
 @campaign_app.command("worker")
@@ -2391,7 +2410,7 @@ def campaign_ramp_plan(
     str | None,
     _OPT("--checkpoint-id", help="Checkpoint identifier for manifest rows"),
   ] = None,
-  campaign_output_mode: _CampaignOutputModeOpt = CampaignOutputMode.sequences,
+  campaign_output_mode: _CampaignOutputModeOpt = None,
   return_logits: _ReturnLogitsOpt = None,
   allow_logits_in_campaign: _AllowLogitsInCampaignOpt = None,
   logits_memory_budget_mb: _LogitsMemoryBudgetOpt = None,
@@ -2403,6 +2422,7 @@ def campaign_ramp_plan(
     SamplingSpecification,
     _CampaignOutputError,
     _emit_json,
+    _OmitAaError,
     _parse_csv,
     _parse_int_csv,
     _validate_max_length,
@@ -2434,13 +2454,15 @@ def campaign_ramp_plan(
         state_weight_profiles,
         state_weight_profile,
       ),
-      campaign_output_mode=campaign_output_mode.value,
+      campaign_output_mode=campaign_output_mode.value if campaign_output_mode else None,
       return_logits=return_logits,
       allow_logits_in_campaign=allow_logits_in_campaign,
       logits_memory_budget_mb=logits_memory_budget_mb,
     )
   except _CampaignOutputError as exc:
     raise typer.BadParameter(str(exc), param_hint="--campaign-output-mode") from exc
+  except _OmitAaError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--omit-aa-per-position") from exc
   _emit_json(plan_payload, str(plan_path) if plan_path else None)
 
 
