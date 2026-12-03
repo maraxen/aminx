@@ -9,11 +9,15 @@
 # scripts/redsox/stale_rows.py to see which rows a wave must cover.
 # tests/knob_gate/ is NOT scoped, so ledger ids may be written afterwards.
 #
-# Usage:  launch_wave.sh [--stale-only] 1 | 2 | 3 | 4 | 5 | 6 | 7 | positive
+# Usage:  launch_wave.sh [--stale-only] [--with-ci-registry] 1 | 2 | 3 | 4 | 5 | 6 | 7 | positive | ci-registry
 #   1-4  Potts / LASEr / ProtonPotts (GPU-assigned, see backend_env)
 #   5    caliby_parity_v2 + antibmpnn_parity_v3   (P4, CPU only)
 #   6    fampnn_parity_v3                          (P4, CPU only)
 #   7    ca_only_parity_v2 + thermo_mpnn_parity_v2 + tier1_variants_parity + frustrampnn_parity (CPU only)
+#   ci-registry  repo-wide CI registry preflight (CPU only, synchronous):
+#                tests/sampling/test_x_draw_registry.py,
+#                tests/parity/test_browser_validation_inventory.py,
+#                tests/knob_semantics/, tests/test_import_isolation.py
 # Groups 5-7 need titanix inputs that this script cannot verify; slug_extras()
 # reads them from env vars and exits with REFUSING: if one is unset. P4 slugs
 # only exist on the P4 branch, so set AMINX_WAVE_REF to it (default is main).
@@ -24,6 +28,13 @@
 # which is the only safe choice when the ledger holds no usable run ids.
 # `positive` is the ungraded control for laser_proofread_parity and is skipped
 # under --stale-only unless that vehicle is stale.
+#
+# --with-ci-registry (or AMINX_WAVE_WITH_CI_REGISTRY=1) runs the ci-registry
+# preflight synchronously at the gate commit before launching the requested
+# wave group (1-7 or positive), refusing to launch if any registry suite fails
+# or dirties the working tree (including .praxia/audits.jsonl). Run
+# `launch_wave.sh ci-registry` standalone (or pass --with-ci-registry) at the
+# gate commit before calling a wave done (debt #3432).
 #
 # The --mutants string for each slug is CHECKED against that slug's rows in
 # tests/knob_gate/branch_manifest.toml before anything launches, because step
@@ -37,6 +48,49 @@
 # perfect run. `launch_wave.sh positive` runs it alone, with no
 # --controls-out, so it cannot be mistaken for a ledger run.
 set -euo pipefail
+
+usage () {
+  echo "usage: $0 [--stale-only] [--with-ci-registry] [1|2|3|4|5|6|7|positive|ci-registry]" >&2
+}
+
+ONLY_STALE=${AMINX_WAVE_ONLY_STALE:-0}
+WITH_CI_REGISTRY=${AMINX_WAVE_WITH_CI_REGISTRY:-0}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stale-only)
+      ONLY_STALE=1
+      shift
+      ;;
+    --with-ci-registry)
+      WITH_CI_REGISTRY=1
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      usage
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+GROUP=${1:-}
+if [ -z "$GROUP" ] || [ $# -gt 1 ]; then
+  usage
+  exit 2
+fi
+case "$GROUP" in
+  1|2|3|4|5|6|7|positive|ci-registry) ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
 
 REPO=${AMINX_WAVE_REPO:-$HOME/projects/aminx-sprint-git}
 cd "$REPO"
@@ -71,17 +125,44 @@ if [ "$DIRTY" -ne 0 ]; then
   exit 1
 fi
 
-ONLY_STALE=${AMINX_WAVE_ONLY_STALE:-0}
-if [ "${1:-}" = "--stale-only" ]; then ONLY_STALE=1; shift; fi
-GROUP=${1:-}
-[ -n "$GROUP" ] || { echo "usage: $0 [--stale-only] [1|2|3|4|5|6|7|positive]" >&2; exit 2; }
-
 STALE=""
-if [ "$ONLY_STALE" = "1" ]; then
+if [ "$ONLY_STALE" = "1" ] && [ "$GROUP" != "ci-registry" ]; then
   STALE=$(uv run --no-sync python3 scripts/redsox/stale_rows.py --slugs) \
     || { echo "REFUSING: stale_rows.py failed, so --stale-only cannot be trusted" >&2; exit 1; }
   echo "stale rows: ${STALE:-(none)}" | tr '\n' ' '; echo
 fi
+
+# Repo-wide CI registry suites (debt #3432). None of these live under tests/port/,
+# so they must leave .praxia/audits.jsonl and the rest of the tracked tree clean;
+# run_ci_registry re-checks git status afterwards and refuses if anything was dirtied.
+CI_REGISTRY_SUITES=(
+  tests/sampling/test_x_draw_registry.py
+  tests/parity/test_browser_validation_inventory.py
+  tests/knob_semantics/
+  tests/test_import_isolation.py
+)
+CI_REGISTRY_MARKER="not slow and not parity_heavy and not parity_audit and not redsox_gate"
+
+run_ci_registry () {
+  local p dirty_after
+  for p in "${CI_REGISTRY_SUITES[@]}"; do
+    if [ ! -e "$p" ]; then
+      echo "REFUSING: CI registry suite path missing: $p" >&2
+      exit 1
+    fi
+  done
+  echo "ci-registry preflight at HEAD=$H: ${CI_REGISTRY_SUITES[*]}"
+  env JAX_PLATFORMS=cpu uv run --no-sync pytest \
+    -m "$CI_REGISTRY_MARKER" \
+    "${CI_REGISTRY_SUITES[@]}"
+  dirty_after=$(git status --porcelain | wc -l)
+  if [ "$dirty_after" -ne 0 ]; then
+    echo "REFUSING: ci-registry preflight dirtied the working tree (e.g. .praxia/audits.jsonl); every later run would record git_dirty=true" >&2
+    git status --porcelain >&2
+    exit 1
+  fi
+  echo "ok ci-registry: all registry suites passed and tree remained clean"
+}
 
 # slug -> the exact mutant string for its graded run.
 declare -A MUT=(
@@ -152,9 +233,9 @@ export AMINX_PROTONPOTTS_STATE=$HOME/scratch/v6_state.npz
 # lands on the same device. Preallocation is off so vehicles can share a GPU.
 WAVE_BACKEND=${AMINX_WAVE_BACKEND:-gpu}
 read -ra WAVE_GPUS <<< "${AMINX_WAVE_GPUS:-2 3}"
-# Groups 5-7 (P4 vehicles) are CPU only (see CPU_PINNED), so the GPU availability check does not apply to them.
+# Groups 5-7 (P4 vehicles) and ci-registry are CPU only (see CPU_PINNED), so the GPU availability check does not apply to them.
 NEEDS_GPU=1
-case "$GROUP" in 5|6|7) NEEDS_GPU=0 ;; esac
+case "$GROUP" in 5|6|7|ci-registry) NEEDS_GPU=0 ;; esac
 if [ "$WAVE_BACKEND" != "gpu" ] && [ "$WAVE_BACKEND" != "cpu" ]; then
   echo "REFUSING: AMINX_WAVE_BACKEND must be gpu or cpu, got $WAVE_BACKEND" >&2
   exit 2
@@ -331,10 +412,19 @@ case "$GROUP" in
   7)
     # P4, CPU only. The three small suites (4-5 mutants each, a handful of checkpoints), 4 threads each.
     SLUGS=(ca_only_parity_v2 thermo_mpnn_parity_v2 tier1_variants_parity frustrampnn_parity) ;;
+  ci-registry)
+    run_ci_registry
+    exit 0 ;;
   positive)
     if [ "$ONLY_STALE" = "1" ] && ! grep -qx laser_proofread_parity <<<"$STALE"; then
+      if [ "$WITH_CI_REGISTRY" = "1" ]; then
+        run_ci_registry
+      fi
       echo "laser_proofread_parity is fresh: its positive control is not needed"
       exit 0
+    fi
+    if [ "$WITH_CI_REGISTRY" = "1" ]; then
+      run_ci_registry
     fi
     # THIS ARM COULD NEVER HAVE RUN. It called the parity script directly,
     # while every graded arm goes through `bth run` (launch(), :95) -- and
@@ -366,7 +456,7 @@ case "$GROUP" in
     echo "expect the bathos outcome to read 'fail' -- see the comment above"
     exit 0 ;;
   *)
-    echo "usage: $0 [--stale-only] [1|2|3|4|5|6|7|positive]" >&2; exit 2 ;;
+    usage; exit 2 ;;
 esac
 
 # check_mutants only inspects the slugs handed to it, so it could not see a slug
@@ -431,6 +521,9 @@ if [ "$ONLY_STALE" = "1" ]; then
   done
   SLUGS=("${KEEP[@]}")
   if [ "${#SLUGS[@]}" -eq 0 ]; then
+    if [ "$WITH_CI_REGISTRY" = "1" ]; then
+      run_ci_registry
+    fi
     echo "nothing stale in group $GROUP: no run to launch"
     exit 0
   fi
@@ -443,6 +536,10 @@ check_mutants "${ARGS[@]}"
 # Resolve every slug's required inputs BEFORE launching any of them, so a missing env var on the second slug of a
 # group cannot leave the first one running alone.
 for s in "${SLUGS[@]}"; do slug_extras "$s"; done
+
+if [ "$WITH_CI_REGISTRY" = "1" ]; then
+  run_ci_registry
+fi
 
 for s in "${SLUGS[@]}"; do launch "$s"; done
 

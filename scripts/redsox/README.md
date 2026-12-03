@@ -179,6 +179,17 @@ comparison of anything the gate does.
 
        ssh titanix 'cd ~/projects/aminx-sprint-git && bash scripts/redsox/launch_wave.sh positive'
 
+   Run the repo-wide CI registry preflight at the gate commit before calling a wave done (CPU only,
+   synchronous; checks `tests/sampling/test_x_draw_registry.py`,
+   `tests/parity/test_browser_validation_inventory.py`, `tests/knob_semantics/`, and
+   `tests/test_import_isolation.py`, and verifies the tracked tree including `.praxia/audits.jsonl`
+   remains clean):
+
+       ssh titanix 'cd ~/projects/aminx-sprint-git && bash scripts/redsox/launch_wave.sh ci-registry'
+
+   Or pass `--with-ci-registry` (or `AMINX_WAVE_WITH_CI_REGISTRY=1`) alongside any wave group to run
+   that preflight before launching vehicles, or `verify_wave.py --with-ci-registry` during step 4.
+
 3. **Collect run ids.** Each vehicle's log ends with a JSON object carrying
    `run_id`:
 

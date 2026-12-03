@@ -394,6 +394,9 @@ def test_family_driver_for_raises_rather_than_falling_back(monkeypatch: Any) -> 
         "lasermpnn",
         "aminx.host.family_driver",  # imports fine, registers no lasermpnn driver
     )
+    # Bypass optional-extra check (e.g. prody) so this test exercises the unregistered-driver
+    # fallback guard even in environments without `--extra laser`.
+    monkeypatch.delitem(_runner.FAMILY_EXTRA_REQUIREMENTS, "lasermpnn", raising=False)
     _purge_family("lasermpnn", "aminx.families.laser_mpnn")
 
     with pytest.raises(RuntimeError, match="requires a registered FamilyDriver"):

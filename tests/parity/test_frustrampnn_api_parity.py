@@ -11,12 +11,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import os
 import sys
 from pathlib import Path
 from types import ModuleType
-
-os.environ["JAX_ENABLE_X64"] = "0"
 
 import jax
 import numpy as np
@@ -64,23 +61,27 @@ def test_within_owner_band_uses_atol_and_rtol() -> None:
 
 def test_build_perturbed_archive_scales_output_weight(tmp_path: Path) -> None:
   """The rebuilt archive hashes to its manifest and scales one output weight by 1.01."""
+  prev_x64 = bool(getattr(jax.config, "jax_enable_x64", False))
   jax.config.update("jax_enable_x64", val=False)
-  module = _load_api_module()
-  model = FrustraMPNN(key=jax.random.PRNGKey(0))
-  archive = tmp_path / "toy.eqx.zst"
-  module.write_eqx_zst(model, archive, {"source_sha256": "ab" * 32})
-  perturbed = module.build_perturbed_archive(archive, tmp_path / "out")
+  try:
+    module = _load_api_module()
+    model = FrustraMPNN(key=jax.random.PRNGKey(0))
+    archive = tmp_path / "toy.eqx.zst"
+    module.write_eqx_zst(model, archive, {"source_sha256": "ab" * 32})
+    perturbed = module.build_perturbed_archive(archive, tmp_path / "out")
 
-  manifest = json.loads(
-    perturbed.with_name(perturbed.name.removesuffix(".eqx.zst") + ".manifest.json").read_text(
-      encoding="utf-8",
-    ),
-  )
-  digest = hashlib.sha256(perturbed.read_bytes()).hexdigest()
-  assert manifest["artifact_sha256"] == digest
+    manifest = json.loads(
+      perturbed.with_name(perturbed.name.removesuffix(".eqx.zst") + ".manifest.json").read_text(
+        encoding="utf-8",
+      ),
+    )
+    digest = hashlib.sha256(perturbed.read_bytes()).hexdigest()
+    assert manifest["artifact_sha256"] == digest
 
-  loaded = load_frustra_mpnn_eqx(perturbed, dtype="float32")
-  original = np.asarray(model.both_out.layers[2].weight)
-  scaled = np.asarray(loaded.both_out.layers[2].weight)
-  assert np.allclose(scaled, original * module.OUTPUT_WEIGHT_SCALE)
-  assert module.max_abs_diff(scaled, original) > module.ATOL
+    loaded = load_frustra_mpnn_eqx(perturbed, dtype="float32")
+    original = np.asarray(model.both_out.layers[2].weight)
+    scaled = np.asarray(loaded.both_out.layers[2].weight)
+    assert np.allclose(scaled, original * module.OUTPUT_WEIGHT_SCALE)
+    assert module.max_abs_diff(scaled, original) > module.ATOL
+  finally:
+    jax.config.update("jax_enable_x64", val=prev_x64)

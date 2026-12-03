@@ -21,8 +21,17 @@ run as ungradeable (see ``weights`` below).
 Usage:
     uv run python3 scripts/redsox/verify_wave.py
     uv run python3 scripts/redsox/verify_wave.py --run laser_decode_e2e=9c8c5dce
+    uv run python3 scripts/redsox/verify_wave.py --with-ci-registry
 
 With no ``--run``, each slug's id comes from the sidecar ledger.
+
+Ledger checks alone do not exercise the repo-wide CI registry suites
+(``tests/sampling/test_x_draw_registry.py``,
+``tests/parity/test_browser_validation_inventory.py``,
+``tests/knob_semantics/``, ``tests/test_import_isolation.py``). Run
+``bash scripts/redsox/launch_wave.sh ci-registry`` (or pass
+``--with-ci-registry`` here or to ``launch_wave.sh``) at the gate commit before
+calling a wave done (debt #3432).
 """
 
 from __future__ import annotations
@@ -30,10 +39,21 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 logger = logging.getLogger("verify_wave")
+
+CI_REGISTRY_SUITES: tuple[str, ...] = (
+  "tests/sampling/test_x_draw_registry.py",
+  "tests/parity/test_browser_validation_inventory.py",
+  "tests/knob_semantics/",
+  "tests/test_import_isolation.py",
+)
+CI_REGISTRY_MARKER = "not slow and not parity_heavy and not parity_audit and not redsox_gate"
 
 
 def _repo() -> Path:
@@ -226,6 +246,51 @@ def verify(slug: str, run_id: str, row_ids: set[str]) -> bool:
   return bool(ok)
 
 
+def _git_porcelain(repo: Path) -> str | None:
+  """Return ``git status --porcelain`` stdout for ``repo``, or ``None`` outside git."""
+  if not (repo / ".git").exists():
+    return None
+  git_bin = shutil.which("git") or "git"
+  completed = subprocess.run(  # noqa: S603 -- fixed git binary and status args
+    [git_bin, "status", "--porcelain"],
+    cwd=repo,
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  if completed.returncode != 0:
+    return None
+  return completed.stdout
+
+
+def verify_ci_registry(repo: Path = REPO) -> bool:
+  """Run the repo-wide CI registry suites at ``repo`` and verify tree cleanliness (#3432)."""
+  logger.info("=== ci-registry preflight")
+  missing = [suite for suite in CI_REGISTRY_SUITES if not (repo / suite).exists()]
+  if missing:
+    return _report("ci-registry paths exist", False, f"missing: {', '.join(missing)}")
+
+  before = _git_porcelain(repo)
+  uv_bin = shutil.which("uv") or "uv"
+  env = dict(os.environ)
+  env["JAX_PLATFORMS"] = "cpu"
+  completed = subprocess.run(  # noqa: S603 -- fixed uv/pytest command and suite paths
+    [uv_bin, "run", "--no-sync", "pytest", "-m", CI_REGISTRY_MARKER, *CI_REGISTRY_SUITES],
+    cwd=repo,
+    env=env,
+    check=False,
+  )
+  ok = _report("ci-registry suites pass", completed.returncode == 0, f"rc={completed.returncode}")
+  after = _git_porcelain(repo)
+  if before is not None and after is not None:
+    ok &= _report(
+      "ci-registry leaves tree clean",
+      before == after,
+      "" if before == after else "working tree changed (check .praxia/audits.jsonl)",
+    )
+  return bool(ok)
+
+
 def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument(
@@ -245,6 +310,11 @@ def main(argv: list[str] | None = None) -> int:
     "--all",
     action="store_true",
     help="evaluate all families in aggregate (default)",
+  )
+  parser.add_argument(
+    "--with-ci-registry",
+    action="store_true",
+    help="also run the repo-wide CI registry preflight suites at HEAD (debt #3432)",
   )
   args = parser.parse_args(argv)
   logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -306,7 +376,13 @@ def main(argv: list[str] | None = None) -> int:
   bad = sorted(s for s, v in results.items() if not v)
   logger.info("would grade: %s", ", ".join(good) if good else "(none)")
   logger.info("would NOT grade: %s", ", ".join(bad) if bad else "(none)")
-  return 0 if not bad and not missing else 1
+
+  ci_ok = True
+  if args.with_ci_registry:
+    logger.info("")
+    ci_ok = verify_ci_registry(REPO)
+
+  return 0 if not bad and not missing and ci_ok else 1
 
 
 if __name__ == "__main__":
