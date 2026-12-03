@@ -318,7 +318,7 @@ def _redsox_ids(path: Path) -> list[str]:
   return ids
 
 
-def pytest_sessionstart(session: pytest.Session) -> None:
+def _enter_port_mutant(session: pytest.Session) -> None:
   """Enter the mutant context manager named by AMINX_PORT_MUTANT.
 
   Inert unless AMINX_PORT_WAVE is set, so ordinary test sessions are unchanged.
@@ -335,7 +335,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
   session.config._aminx_port_mutant_cm = context  # type: ignore[attr-defined]
 
 
-def pytest_sessionfinish(session: pytest.Session) -> None:
+def _exit_port_mutant(session: pytest.Session) -> None:
   """Exit a mutant context entered at session start. Inert when no wave is set."""
   if _port_wave_active() is None:
     return
@@ -453,11 +453,28 @@ _X64_BASELINE: list[bool] = []
 _X64_LEAKS: list[str] = []
 
 
-def pytest_sessionstart(session: object) -> None:  # noqa: ARG001
-  """Record the flag as the session found it."""
+def pytest_sessionstart(session: pytest.Session) -> None:
+  """Record the x64 baseline as the session found it and enter any active port mutant."""
   import jax  # noqa: PLC0415
 
+  _enter_port_mutant(session)
   _X64_BASELINE.append(bool(jax.config.jax_enable_x64))
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:  # noqa: ARG001
+  """Undo collection-time ``jax_enable_x64`` leaks before the first test runs (#2419, #3519).
+
+  Modules imported during collection (e.g. parity vehicles) can flip ``jax_enable_x64``
+  after ``pytest_sessionstart`` recorded ``_X64_BASELINE``. Restoring the baseline here
+  protects every directory in the suite, not only sessions that also collect ``tests/host/``.
+  """
+  import jax  # noqa: PLC0415
+
+  if not _X64_BASELINE:
+    return
+  baseline = _X64_BASELINE[0]
+  if bool(jax.config.jax_enable_x64) != baseline:
+    jax.config.update("jax_enable_x64", baseline)
 
 
 def pytest_runtest_logfinish(nodeid: str, location: object) -> None:  # noqa: ARG001
@@ -472,8 +489,9 @@ def pytest_runtest_logfinish(nodeid: str, location: object) -> None:  # noqa: AR
     jax.config.update("jax_enable_x64", baseline)
 
 
-def pytest_sessionfinish(session: object, exitstatus: object) -> None:  # noqa: ARG001
-  """Name the leakers, so the fixture gets fixed rather than papered over."""
+def pytest_sessionfinish(session: pytest.Session, exitstatus: object) -> None:  # noqa: ARG001
+  """Exit any active port mutant and name any x64 leakers."""
+  _exit_port_mutant(session)
   if not _X64_LEAKS:
     return
   print(  # noqa: T201
