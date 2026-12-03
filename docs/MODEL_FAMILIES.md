@@ -154,8 +154,10 @@ stronger than it is.
   (#2070), LASErMPNN's entropy-based decoding `--ebd` (#2069), CA-only
   PottsMPNN checkpoints (#2068), and MSA vocab-22 PottsMPNN checkpoints
   (#2067).
-- **`tied_positions` is inert on the Potts path** (debt #2459): setting it is a
-  silent no-op.
+- **`tied_positions` on the Potts path is sampling-only:** `sample` wires
+  explicit global 0-based `tied_positions` index groups (`"auto"` and
+  `"direct"` raise `ValueError`), while `score()` still ignores
+  `tied_positions`.
 
 ## Numerical expectations
 

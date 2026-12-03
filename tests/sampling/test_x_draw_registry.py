@@ -182,10 +182,12 @@ REGISTRY: dict[str, tuple[str, str]] = {
     "guard moves active X sites to alanine (burn-in).",
   ),
   "families/protonpotts_mpnn/ph_methods.py::pick_probs": (
-    "known_gap",
-    "ProtonPotts sampling path: inverse-CDF draw. The pH design path already zeroes X "
-    "(ph_plan.valid_token_mask); this path mirrors upstream, which does not mask UNK when "
-    "sampling. Left unchanged because it is graded against sealed upstream dumps. Filed as debt.",
+    "family_excluded",
+    "ProtonPotts pH methods inverse-CDF draw: only reached via pick() from masked_infill "
+    "(ph_methods.py:421-422) and score_at (:435, :446, called by converge and two_phase), which "
+    "set scores outside ctx.valid to +inf before softmax_probs; design_methods builds ctx.valid "
+    "via ph_plan.valid_token_mask (ph_plan.py:66), which sets mask[X] = False (mirroring "
+    "_gibbs_sweep.step).",
   ),
   "inference/decode/ste.py::__call__.loss_fn": (
     "exempt",
@@ -290,6 +292,38 @@ FAMILY_EVIDENCE: dict[str, tuple[tuple[str, str, str], ...]] = {
     ("families/protonpotts_mpnn/ph_methods.py", "_gibbs_sweep.step", "row = jnp.where(valid, row, jnp.inf)"),
     ("families/protonpotts_mpnn/ph_methods.py", "design_methods", "valid_token_mask(config.forbidden_tokens)"),
     ("families/protonpotts_mpnn/ph_plan.py", "valid_token_mask", "mask[_INDEX[_UNK_SYMBOL]] = False"),
+  ),
+  "families/protonpotts_mpnn/ph_methods.py::pick_probs": (
+    (
+      "families/protonpotts_mpnn/ph_methods.py",
+      "pick",
+      "return draws.pick_probs(softmax_probs(score, temperature))",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_methods.py",
+      "masked_infill",
+      "score = np.where(ctx.valid, score, score.dtype.type(np.inf))",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_methods.py",
+      "score_at",
+      "return np.where(ctx.valid, e_stab, e_stab.dtype.type(np.inf))",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_methods.py",
+      "score_at",
+      "return np.where(ctx.valid, score, score.dtype.type(np.inf))",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_methods.py",
+      "design_methods",
+      "valid_token_mask(config.forbidden_tokens)",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_plan.py",
+      "valid_token_mask",
+      "mask[_INDEX[_UNK_SYMBOL]] = False",
+    ),
   ),
   "families/protonpotts_mpnn/ph_descent.py::select_joint": (
     ("families/protonpotts_mpnn/ph_descent.py", "_allowed_tokens", "member & valid_tokens[None, :]"),
