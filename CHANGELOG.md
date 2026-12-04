@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.1 (2026-12-03)
+
 ### Added
 
 - **ThermoMPNN upstream SSM knobs `chains`, `threshold`, and `ss_penalty`** (#3221):
@@ -10,6 +12,11 @@
   - `ThermoMPNNOptions.ss_penalty: bool = False` applies the upstream disulfide-breakage penalty (`v2_ssm.py --ss_penalty`, `thermompnn/ssm_utils.py:disulfide_penalty`): detects disulfide-engaged cysteines via pairwise `SG`–`SG` distance `0 < d < 3.0` Å and adds `+2.0` kcal/mol to any non-wild-type mutation disrupting a disulfide site (once per double mutant via logical OR across both sites), applied after raw `threshold` filtering without re-thresholding so masked `NaN` entries stay `NaN` while surviving disulfide mutations shift by `+2.0` kcal/mol.
   - Full `spec_json` round-trip serialization (`list[str]` <-> `tuple[str, ...]`) and knob-semantics coverage in `tests/knob_semantics/test_thermo_mpnn_knobs.py`.
 - **Descriptive migration errors for removed `FAMPNNOptions` and `AntiBMPNNOptions` keys** (#3427): `options_from_json_value` (`aminx.run.spec_json`) now raises `SpecJSONDecodeError` (a `ValueError` subclass) naming each removed legacy field and its replacement/removal guidance instead of a generic unknown-field error.
+
+### Fixed
+
+- **LigandMPNN cross-chain positional encoding parity** (tev debt `#3827`, praxia lesson `#805`): extracted `encode_relative_positions` in `aminx.model.features` and routed `aminx.model.ligand_features.PositionalEncodings` through it so intra-chain offsets map to classes `0..2*num_embeddings` and all cross-chain edges collapse to class `2*num_embeddings + 1` (class `65` for `num_embeddings=32`), matching Dauparas's `model_utils.PositionalEncodings` and the ProteinMPNN / Packer paths. Previously, `ligand_features.PositionalEncodings` concatenated `one_hot(offset, 65)` with a separate float chain indicator, leaking cross-chain residue-number differences into cross-chain edge features and misaligning with trained `w_pos` weights. Pre-registered parity runs (`scripts/parity/ligandmpnn_multichain_parity.py`) passed on titanix GPU 0 (`c24907f4-0326-44fb-90e6-bc6d26cb7c2f`: `ligand_reac1_reac` `max |Δ log p| = 1.25e-5`, `ligand_1LVB_A` `1.60e-5`, `protein_reac1_reac` `3.12e-5`, `ctl_ligand_off_detected = 2/2`) and CPU (`6c760395-a2da-4714-ae8a-534c9807c839`: `ligand_reac1_reac` `1.98e-5`, `ligand_1LVB_A` `1.68e-5`, `protein_reac1_reac` `3.39e-5`).
+  - **Impact notice:** **Every multi-chain LigandMPNN score or sample from earlier versions is affected (absolute NLL shifts 0.5–1.6 nats/seq; within-arm rankings barely change).**
 
 ### Migration: `FAMPNNOptions` & `AntiBMPNNOptions` (#3427)
 

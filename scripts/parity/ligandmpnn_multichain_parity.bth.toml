@@ -1,0 +1,79 @@
+[experiment]
+stage_name = "validation"
+novel = true
+
+hypothesis = """
+LigandMPNN multichain cross-chain positional encoding parity against Dauparas PyTorch reference.
+
+Pre-registered parity verification for the LigandMPNN cross-chain positional encoding fix
+(aminx.model.ligand_features.PositionalEncodings -> aminx.model.features.encode_relative_positions).
+
+BACKGROUND. In LigandMPNN (Dauparas model_utils.PositionalEncodings), intra-chain edges occupy
+classes 0..2*max_rel (clipped offset + max_rel) and all cross-chain edges collapse into a single
+dedicated class 2*max_rel + 1 (class 65 for num_embeddings=32). Previously, aminx's ligand
+PositionalEncodings concatenated one-hot(offset, 65) with a separate float chain indicator, leaking
+cross-chain residue-number differences into cross-chain edge features and misaligning with the
+trained w_pos weights.
+
+INPUTS & STRATA. Evaluates deterministic scoring log_probs on frozen Wave-1 multichain contexts
+across three strata (20 ordered sequences each, fixed decoding orders from plan/orders_npz):
+  - ligand_reac1_reac (LigandMPNN v_32_020_25, two-chain reac1_reac)
+  - ligand_1LVB_A (LigandMPNN v_32_020_25, two-chain 1LVB_A)
+  - protein_reac1_reac (ProteinMPNN v_48_020, two-chain reac1_reac non-regression anchor)
+
+CONTROLS.
+  - Order null (informativeness): reference order1 vs reference order2 actual-token |delta log p|
+    median must be >= 0.05 nats across all strata.
+  - Ligand-off negative control: aminx scores both ligand strata with ligand_conditioning=False;
+    both must fail the materiality bar against the ligand-on reference (ctl_ligand_off_detected = 2).
+
+OUTCOME BARS.
+  - All-positions, fixed-positions, and designable-positions max |delta log p| <= 1e-4 (0.0001)
+    nats across ligand strata; protein_reac1_reac max |delta log p| <= 1e-4; ligand Pearson >= 0.999999;
+    verified on both CPU and titanix GPU.
+"""
+
+[provenance]
+track_packages = ["aminx"]
+
+[controls]
+positive_outcome = ["pass"]
+negative_outcome = ["fail", "gate_invalid"]
+
+[requires.waiver]
+reason = "CPU and GPU reference parity verification against pinned Dauparas PyTorch LigandMPNN/ProteinMPNN checkpoints"
+
+[breakdown]
+waive = "Three fixed Wave-1 strata (20 ordered sequences each); per-stratum metrics are emitted both individually in [result_schema] and in full detail in summary.json."
+
+[outcomes.pass]
+condition = "jax_backend IN ('cpu', 'gpu') AND n_strata == 3 AND ctl_ligand_off_detected == 2 AND order_null_median_min >= 0.05 AND ligand_reac1_max_abs_all <= 0.0001 AND ligand_1lvb_max_abs_all <= 0.0001 AND protein_reac1_max_abs_all <= 0.0001 AND ligand_max_abs_all_worst <= 0.0001 AND ligand_max_abs_fixed_worst <= 0.0001 AND ligand_max_abs_designable_worst <= 0.0001 AND ligand_pearson_min >= 0.999999"
+decision = "Accept cross-chain positional encoding fix: aminx matches Dauparas LigandMPNN and ProteinMPNN within 1e-4 nats across all positions (fixed, designable, and overall) with all controls tripping."
+reasoning = "Both ligand multichain strata and the protein anchor meet the 1e-4-nat worst-case bar and 0.999999 Pearson bar while the order-null and ligand-off controls confirm sensitivity."
+is_residual = false
+
+[outcomes.fail]
+condition = "jax_backend IN ('cpu', 'gpu') AND n_strata == 3 AND ctl_ligand_off_detected == 2 AND order_null_median_min >= 0.05 AND (ligand_reac1_max_abs_all > 0.0001 OR ligand_1lvb_max_abs_all > 0.0001 OR protein_reac1_max_abs_all > 0.0001 OR ligand_max_abs_all_worst > 0.0001 OR ligand_max_abs_fixed_worst > 0.0001 OR ligand_max_abs_designable_worst > 0.0001 OR ligand_pearson_min < 0.999999)"
+decision = "Hold fix and diagnose remaining per-position discrepancy between aminx and the Dauparas PyTorch reference."
+reasoning = "A valid run with tripping controls exceeded the 1e-4-nat worst-case or 0.999999 Pearson threshold in at least one stratum."
+is_residual = false
+
+[outcomes.gate_invalid]
+condition = "jax_backend NOT IN ('cpu', 'gpu') OR n_strata != 3 OR ctl_ligand_off_detected != 2 OR order_null_median_min < 0.05 OR ligand_reac1_max_abs_all IS NULL OR ligand_1lvb_max_abs_all IS NULL OR protein_reac1_max_abs_all IS NULL OR ligand_max_abs_all_worst IS NULL OR ligand_max_abs_fixed_worst IS NULL OR ligand_max_abs_designable_worst IS NULL OR ligand_pearson_min IS NULL OR order_null_median_min IS NULL"
+decision = "Do not interpret parity metrics; fix backend, missing strata, uninformative order null, or non-tripping ligand-off control first."
+reasoning = "Residual: unexpected backend, missing strata, uninformative order null, or failed negative control invalidates parity interpretation."
+is_residual = true
+
+[result_schema]
+jax_backend = "str"
+aminx_version = "str"
+n_strata = "int"
+ligand_reac1_max_abs_all = "float"
+ligand_1lvb_max_abs_all = "float"
+protein_reac1_max_abs_all = "float"
+ligand_max_abs_all_worst = "float"
+ligand_max_abs_fixed_worst = "float"
+ligand_max_abs_designable_worst = "float"
+ligand_pearson_min = "float"
+order_null_median_min = "float"
+ctl_ligand_off_detected = "int"

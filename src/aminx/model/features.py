@@ -273,6 +273,47 @@ def select_neighbors(
   return jnp.array(neighbor_indices, dtype=jnp.int32)
 
 
+def encode_relative_positions(
+  offset: jax.Array,
+  same_chain: jax.Array,
+  max_relative_feature: int,
+  *,
+  dtype: jnp.dtype | None = None,
+) -> jax.Array:
+  """Encode residue sequence offsets and same-chain masks as a combined one-hot tensor.
+
+  Parameters
+  ----------
+  offset : jax.Array
+    Relative residue index offsets ``residue_i - residue_j``.
+  same_chain : jax.Array
+    Boolean or integer indicator where non-zero entries denote intra-chain edges.
+  max_relative_feature : int
+    Maximum relative offset magnitude before clipping (classes ``0..2*max_relative_feature``).
+  dtype : jnp.dtype | None, optional
+    Optional output dtype for ``jax.nn.one_hot``.
+
+  Returns
+  -------
+  jax.Array
+    One-hot tensor of shape ``(*offset.shape, 2 * max_relative_feature + 2)``, where
+    class ``2 * max_relative_feature + 1`` represents all cross-chain edges.
+  """
+  same_chain_i32 = (jnp.asarray(same_chain) != 0).astype(jnp.int32)
+  d_offset = jnp.clip(
+    jnp.asarray(offset, dtype=jnp.int32) + max_relative_feature,
+    0,
+    2 * max_relative_feature,
+  )
+  encoded_offset = d_offset * same_chain_i32 + (1 - same_chain_i32) * (2 * max_relative_feature + 1)
+  num_classes = 2 * max_relative_feature + 2
+  return (
+    jax.nn.one_hot(encoded_offset, num_classes)
+    if dtype is None
+    else jax.nn.one_hot(encoded_offset, num_classes, dtype=dtype)
+  )
+
+
 def _encode_and_project_edges(
   w_pos: eqx.nn.Linear,
   w_e: eqx.nn.Linear,
@@ -306,16 +347,11 @@ def _encode_and_project_edges(
   )
 
   max_rel = (w_pos.weight.shape[1] - 2) // 2
-  neighbor_offset_factor = jnp.minimum(
-    jnp.maximum(neighbor_offsets + max_rel, 0),
-    2 * max_rel,
-  )
-  edge_chain_factor = (1 - edge_chains_neighbors) * (2 * max_rel + 1)
-  encoded_offset = neighbor_offset_factor * edge_chains_neighbors + edge_chain_factor
-  encoded_offset_one_hot = (
-    jax.nn.one_hot(encoded_offset, 2 * max_rel + 2)
-    if one_hot_dtype is None
-    else jax.nn.one_hot(encoded_offset, 2 * max_rel + 2, dtype=one_hot_dtype)
+  encoded_offset_one_hot = encode_relative_positions(
+    neighbor_offsets,
+    edge_chains_neighbors,
+    max_rel,
+    dtype=one_hot_dtype,
   )
 
   encoded_positions = jax.vmap(jax.vmap(w_pos))(encoded_offset_one_hot)

@@ -12,7 +12,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from aminx.model.features import top_k
+from aminx.model.features import encode_relative_positions, top_k
 from aminx.model.ligand_tiling import map_chunks_axis0
 from aminx.utils.coordinates import apply_noise_to_coordinates, compute_backbone_coordinates
 
@@ -113,29 +113,16 @@ class PositionalEncodings(eqx.Module):
     # num_embeddings here refers to the number of relative features (e.g. 16 or 32)
     # The output dimension is ALWAYS 16 in the reference models
     self.num_embeddings = num_embeddings
-    # Input to linear is [offset_one_hot(2*num_pos + 1), chain_one_hot(1)]
+    # Input to linear is a combined (2*num_embeddings + 2)-class one-hot:
+    # intra-chain clipped offsets in 0..2*num_embeddings, and cross-chain class 2*num_embeddings + 1.
     # The reference layer is a default torch Linear (bias=True) and the checkpoint carries a
     # trained ``features.embeddings.linear.bias`` (16,). Omitting it silently discarded a
     # trained tensor (#162); the protein path (``features.py``) already keeps it.
     self.w_pos = eqx.nn.Linear(2 * num_embeddings + 2, 16, use_bias=True, key=key)
 
   def __call__(self, offset: jax.Array, same_chain: jax.Array) -> jax.Array:
-    # offset: (N, K) relative residue indices
-    # same_chain: (N, K) boolean for same-chain status
-
-    # Clamp offset to [-num_embeddings, num_embeddings]
-    d_offset = jnp.clip(offset + self.num_embeddings, 0, 2 * self.num_embeddings).astype(jnp.int32)
-    offset_one_hot = jax.nn.one_hot(d_offset, 2 * self.num_embeddings + 1)
-
-    # Combine with chain info
-    # same_chain=1 for same chain
-
-    chain_info = (1.0 - same_chain.astype(jnp.float32))[..., None]
-
-    # Combined input: (N, K, 2*num_embeddings + 1 + 1)
-    d_combined = jnp.concatenate([offset_one_hot, chain_info], axis=-1)
-
-    return jax.vmap(jax.vmap(self.w_pos))(d_combined)
+    d_one_hot = encode_relative_positions(offset, same_chain, self.num_embeddings)
+    return jax.vmap(jax.vmap(self.w_pos))(d_one_hot)
 
 
 class ProteinFeaturesLigand(eqx.Module):
