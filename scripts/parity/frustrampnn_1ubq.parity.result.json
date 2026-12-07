@@ -17,10 +17,12 @@
     "not_covered": 0,
     "not_run": 0,
     "passing": 4,
-    "registry_knobs_covered": null,
-    "registry_knobs_non_excluded": null,
+    "registry_knobs_covered": 1,
+    "registry_knobs_excluded": 12,
+    "registry_knobs_extension": 1,
+    "registry_knobs_non_excluded": 4,
     "required": 4,
-    "unplanned_knobs": null,
+    "unplanned_knobs": 0,
     "waived": 3
   },
   "cells": [
@@ -32,9 +34,9 @@
         "output": "frustration_scores",
         "target": "1ubq"
       },
-      "cell_evidence_sha256": "b9a2e49098787541f8c00a0c373c4c71624742dfebf9c2e8d12f17e5cb9ea5ba",
+      "cell_evidence_sha256": "35b3a461c062b261de18982a90f4651e86874608088678be23a9c34fbc5eec0b",
       "cell_evidence_sha256s": [
-        "b9a2e49098787541f8c00a0c373c4c71624742dfebf9c2e8d12f17e5cb9ea5ba"
+        "35b3a461c062b261de18982a90f4651e86874608088678be23a9c34fbc5eec0b"
       ],
       "cell_id": "16d7d7b2b9d2d716",
       "component_id": "model",
@@ -44,24 +46,30 @@
         {
           "code_keys": [
             {
+              "code_digest": "becc16ebf7feccd73c7d64c160c35a8911ab3020c2270be9c7be15fb1a6b4a12",
               "coverage": "exit_hook_only",
-              "key": "b5077bebb0885fc6fc0984cc2af8bc61bf3a4aaad1616a09ade97bd57e2ea204",
               "package": "aminx",
               "scope": "package",
               "status": "ok"
             }
           ],
-          "loaded_record_sha256": "f134e0f6dc26687a900cee9351ccaac3c1d052beff46a670f9a046bc35266845",
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+          "loaded_record_sha256": "2907c2e74592c61bfba5268c5d9fc12478b0a2fabef66ee1ebdf344d558547b2",
+          "reference_evidence": {
+            "kind": "sealed_dump"
+          },
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
         }
       ],
       "evidence_level": "self_reported",
       "evidence_run_ids": [
-        "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+        "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+        "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
       ],
       "exploratory": false,
       "fallback_from": null,
-      "flags": [],
+      "flags": [
+        "ordering_other_version"
+      ],
       "incompatibility_class": null,
       "input_sha256": {
         "ours": [
@@ -105,9 +113,9 @@
       "run_verdicts": [
         {
           "flags": [],
-          "manifest_sha256": "b9a2e49098787541f8c00a0c373c4c71624742dfebf9c2e8d12f17e5cb9ea5ba",
+          "manifest_sha256": "35b3a461c062b261de18982a90f4651e86874608088678be23a9c34fbc5eec0b",
           "max_abs_diff": 1.2323475573339238e-14,
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5",
           "verdict": "pass"
         }
       ],
@@ -123,9 +131,9 @@
         "output": "frustration_scores",
         "target": "1ubq"
       },
-      "cell_evidence_sha256": "7842a42d6dbea7a8230153c50bc485d6417348d8d8aa86116c6bbf0e28a54dc0",
+      "cell_evidence_sha256": "94cf38c65df87357dbc442b9c43da095717d26dda353e91ca16190be2475cf62",
       "cell_evidence_sha256s": [
-        "7842a42d6dbea7a8230153c50bc485d6417348d8d8aa86116c6bbf0e28a54dc0"
+        "94cf38c65df87357dbc442b9c43da095717d26dda353e91ca16190be2475cf62"
       ],
       "cell_id": "3a39f46587187ae1",
       "component_id": "model",
@@ -135,24 +143,30 @@
         {
           "code_keys": [
             {
+              "code_digest": "becc16ebf7feccd73c7d64c160c35a8911ab3020c2270be9c7be15fb1a6b4a12",
               "coverage": "exit_hook_only",
-              "key": "b5077bebb0885fc6fc0984cc2af8bc61bf3a4aaad1616a09ade97bd57e2ea204",
               "package": "aminx",
               "scope": "package",
               "status": "ok"
             }
           ],
-          "loaded_record_sha256": "f134e0f6dc26687a900cee9351ccaac3c1d052beff46a670f9a046bc35266845",
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+          "loaded_record_sha256": "2907c2e74592c61bfba5268c5d9fc12478b0a2fabef66ee1ebdf344d558547b2",
+          "reference_evidence": {
+            "kind": "sealed_dump"
+          },
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
         }
       ],
       "evidence_level": "self_reported",
       "evidence_run_ids": [
-        "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+        "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+        "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
       ],
       "exploratory": false,
       "fallback_from": null,
-      "flags": [],
+      "flags": [
+        "ordering_other_version"
+      ],
       "incompatibility_class": null,
       "input_sha256": {
         "ours": [
@@ -196,9 +210,9 @@
       "run_verdicts": [
         {
           "flags": [],
-          "manifest_sha256": "7842a42d6dbea7a8230153c50bc485d6417348d8d8aa86116c6bbf0e28a54dc0",
+          "manifest_sha256": "94cf38c65df87357dbc442b9c43da095717d26dda353e91ca16190be2475cf62",
           "max_abs_diff": 2.3484230041503906e-05,
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5",
           "verdict": "pass"
         }
       ],
@@ -214,9 +228,9 @@
         "output": "both_out",
         "target": "1ubq"
       },
-      "cell_evidence_sha256": "78fb48f950d8401f9c5cb4034b4c6a9da2baa0d64eab1b71dd470f14d7daebee",
+      "cell_evidence_sha256": "a2d5a335d73441b8b3428a881a206530d4ffc660b8fe069b8250317976e1a3c3",
       "cell_evidence_sha256s": [
-        "78fb48f950d8401f9c5cb4034b4c6a9da2baa0d64eab1b71dd470f14d7daebee"
+        "a2d5a335d73441b8b3428a881a206530d4ffc660b8fe069b8250317976e1a3c3"
       ],
       "cell_id": "f5227d7b8435f840",
       "component_id": "model",
@@ -226,24 +240,30 @@
         {
           "code_keys": [
             {
+              "code_digest": "becc16ebf7feccd73c7d64c160c35a8911ab3020c2270be9c7be15fb1a6b4a12",
               "coverage": "exit_hook_only",
-              "key": "b5077bebb0885fc6fc0984cc2af8bc61bf3a4aaad1616a09ade97bd57e2ea204",
               "package": "aminx",
               "scope": "package",
               "status": "ok"
             }
           ],
-          "loaded_record_sha256": "f134e0f6dc26687a900cee9351ccaac3c1d052beff46a670f9a046bc35266845",
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+          "loaded_record_sha256": "2907c2e74592c61bfba5268c5d9fc12478b0a2fabef66ee1ebdf344d558547b2",
+          "reference_evidence": {
+            "kind": "sealed_dump"
+          },
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
         }
       ],
       "evidence_level": "self_reported",
       "evidence_run_ids": [
-        "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+        "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+        "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
       ],
       "exploratory": false,
       "fallback_from": null,
-      "flags": [],
+      "flags": [
+        "ordering_other_version"
+      ],
       "incompatibility_class": null,
       "input_sha256": {
         "ours": [
@@ -287,9 +307,9 @@
       "run_verdicts": [
         {
           "flags": [],
-          "manifest_sha256": "78fb48f950d8401f9c5cb4034b4c6a9da2baa0d64eab1b71dd470f14d7daebee",
+          "manifest_sha256": "a2d5a335d73441b8b3428a881a206530d4ffc660b8fe069b8250317976e1a3c3",
           "max_abs_diff": 1.8540724511240114e-14,
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5",
           "verdict": "pass"
         }
       ],
@@ -305,9 +325,9 @@
         "output": "both_out",
         "target": "1ubq"
       },
-      "cell_evidence_sha256": "1b9bfdab656db5b1b1d448a5bf730465b4e03c891fe79b00ac899f55a6cdc94d",
+      "cell_evidence_sha256": "5dfc06fd03ff054a5eb68b498823697b9c2b710078331df3c4191a6f6b33a0c4",
       "cell_evidence_sha256s": [
-        "1b9bfdab656db5b1b1d448a5bf730465b4e03c891fe79b00ac899f55a6cdc94d"
+        "5dfc06fd03ff054a5eb68b498823697b9c2b710078331df3c4191a6f6b33a0c4"
       ],
       "cell_id": "fdbf988fcc815298",
       "component_id": "model",
@@ -317,24 +337,30 @@
         {
           "code_keys": [
             {
+              "code_digest": "becc16ebf7feccd73c7d64c160c35a8911ab3020c2270be9c7be15fb1a6b4a12",
               "coverage": "exit_hook_only",
-              "key": "b5077bebb0885fc6fc0984cc2af8bc61bf3a4aaad1616a09ade97bd57e2ea204",
               "package": "aminx",
               "scope": "package",
               "status": "ok"
             }
           ],
-          "loaded_record_sha256": "f134e0f6dc26687a900cee9351ccaac3c1d052beff46a670f9a046bc35266845",
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+          "loaded_record_sha256": "2907c2e74592c61bfba5268c5d9fc12478b0a2fabef66ee1ebdf344d558547b2",
+          "reference_evidence": {
+            "kind": "sealed_dump"
+          },
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
         }
       ],
       "evidence_level": "self_reported",
       "evidence_run_ids": [
-        "3a57b5e0-1637-42a9-88d4-072a10ad28f8"
+        "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+        "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5"
       ],
       "exploratory": false,
       "fallback_from": null,
-      "flags": [],
+      "flags": [
+        "ordering_other_version"
+      ],
       "incompatibility_class": null,
       "input_sha256": {
         "ours": [
@@ -378,9 +404,9 @@
       "run_verdicts": [
         {
           "flags": [],
-          "manifest_sha256": "1b9bfdab656db5b1b1d448a5bf730465b4e03c891fe79b00ac899f55a6cdc94d",
+          "manifest_sha256": "5dfc06fd03ff054a5eb68b498823697b9c2b710078331df3c4191a6f6b33a0c4",
           "max_abs_diff": 3.504753112792969e-05,
-          "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+          "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5",
           "verdict": "pass"
         }
       ],
@@ -395,18 +421,12 @@
       "axes": {
         "assurance": {
           "axis_basis_pending": [
-            "G06",
-            "G07",
-            "G08",
-            "G09",
             "G10",
             "G11",
             "G12",
             "G13",
             "G14",
             "G15",
-            "G19",
-            "G21",
             "G22",
             "G23",
             "G24",
@@ -414,17 +434,15 @@
             "G26"
           ],
           "lowest_stage": null,
-          "pending_count": 17,
+          "pending_count": 11,
           "value": "PROVISIONAL"
         },
         "coverage": {
-          "axis_basis_pending": [
-            "G09"
-          ],
-          "knobs_uncovered": null,
+          "axis_basis_pending": [],
+          "knobs_uncovered": 0,
           "not_covered": 0,
           "not_run": 0,
-          "value": "partial"
+          "value": "full"
         },
         "freshness": {
           "axis_basis_pending": [
@@ -438,7 +456,7 @@
             "G26"
           ],
           "has_registered_declaration": false,
-          "value": "retrospective"
+          "value": "amended"
         },
         "result": {
           "axis_basis_pending": [],
@@ -462,18 +480,123 @@
   ],
   "components": [],
   "dirty_evidence_run_ids": [],
-  "dual_display_result": null,
+  "dual_display_result": {
+    "basis": "first_declared",
+    "cell_counts": {
+      "by_kind": {
+        "within_tolerance": {
+          "declared_deviations": 0,
+          "not_covered": 0,
+          "not_run": 0,
+          "passing": 0,
+          "required": 4,
+          "waived": 0
+        }
+      },
+      "declared_deviations": 0,
+      "not_covered": 0,
+      "not_run": 0,
+      "passing": 0,
+      "registry_knobs_covered": null,
+      "registry_knobs_non_excluded": null,
+      "required": 4,
+      "unplanned_knobs": null,
+      "waived": 3
+    },
+    "clauses": [
+      {
+        "axes": {
+          "assurance": {
+            "axis_basis_pending": [
+              "G10",
+              "G11",
+              "G12",
+              "G13",
+              "G14",
+              "G15",
+              "G22",
+              "G23",
+              "G24",
+              "G25",
+              "G26"
+            ],
+            "lowest_stage": null,
+            "pending_count": 11,
+            "value": "PROVISIONAL"
+          },
+          "coverage": {
+            "axis_basis_pending": [
+              "G09"
+            ],
+            "knobs_uncovered": null,
+            "not_covered": 0,
+            "not_run": 0,
+            "value": "partial"
+          },
+          "freshness": {
+            "axis_basis_pending": [
+              "G22"
+            ],
+            "stale_count": 0,
+            "value": "current"
+          },
+          "registration": {
+            "axis_basis_pending": [
+              "G26"
+            ],
+            "has_registered_declaration": false,
+            "value": "retrospective"
+          },
+          "result": {
+            "axis_basis_pending": [],
+            "d_count": 0,
+            "v_count": 4,
+            "value": "INCONCLUSIVE"
+          }
+        },
+        "clause_id": "clause_0",
+        "deviations": 0,
+        "fallback_from": null,
+        "incompatibility_class": null,
+        "kinds": [
+          "within_tolerance"
+        ],
+        "not_covered": 0,
+        "passing": 0,
+        "required": 4,
+        "waived": 0
+      }
+    ],
+    "declaration_sha256": "2cd321b2a4b49025c2ee1f2ead4134ddfb36320b101168575524818105f3786a"
+  },
   "evidence_runs": [
     {
-      "cited_by_counted_cell": true,
+      "cited_by_counted_cell": false,
       "declaration_blob_sha256": "2cd321b2a4b49025c2ee1f2ead4134ddfb36320b101168575524818105f3786a",
-      "env_blob_sha256": null,
+      "env_blob_sha256": "7c7ac1efec40ba086a1283d151fcb8ef4d5906d464597c9e725f616bc1669b46",
       "git_dirty": false,
+      "git_group_status": "captured",
       "git_hash": "8a7c0301252ddf175a9e1e75039b50687643dead",
       "git_provenance_source": "git",
       "is_hidden": false,
       "outcome": "pass",
       "run_id": "3a57b5e0-1637-42a9-88d4-072a10ad28f8",
+      "status": "completed",
+      "validity_state": "current"
+    },
+    {
+      "bathos_commit": "b458d17759e1a11f95838e1f0507c8ec5b441873",
+      "bathos_version": "0.20.0",
+      "cited_by_counted_cell": true,
+      "declaration_blob_sha256": "ffe8cc7652fbbdb21ff0ab0aa770ff1a1811aec99918883e085f480b6a2c7d7b",
+      "env_blob_sha256": "6ab7e82f51bfdf51e386a691d0fdc52a83fa34490c3fe84a0de35b32c32d823e",
+      "git_dirty": false,
+      "git_group_status": "captured",
+      "git_hash": "a151ce6d12f9986d71f4b5af173505862b88179c",
+      "git_provenance_source": "git",
+      "is_hidden": false,
+      "outcome": "pass",
+      "run_id": "3f9c8fc8-44b1-407b-a5a9-09fc3c3f22e5",
       "status": "completed",
       "validity_state": "current"
     }
@@ -501,19 +624,19 @@
     },
     {
       "code": "G06",
-      "stage": "not_active"
+      "stage": "shadow"
     },
     {
       "code": "G07",
-      "stage": "not_active"
+      "stage": "shadow"
     },
     {
       "code": "G08",
-      "stage": "not_active"
+      "stage": "shadow"
     },
     {
       "code": "G09",
-      "stage": "not_active"
+      "stage": "shadow"
     },
     {
       "code": "G10",
@@ -553,7 +676,7 @@
     },
     {
       "code": "G19",
-      "stage": "not_active"
+      "stage": "shadow"
     },
     {
       "code": "G20",
@@ -561,7 +684,7 @@
     },
     {
       "code": "G21",
-      "stage": "not_active"
+      "stage": "shadow"
     },
     {
       "code": "G22",
@@ -585,15 +708,16 @@
     }
   ],
   "grade_inputs": {
-    "as_of": "2026-12-02T00:49:16.994610+00:00",
+    "as_of": "2026-12-07T18:11:59.394440+00:00",
     "cell_runs": {},
     "comparison_backend": {
       "distribution": "bathos",
-      "file_sha256": "e18e17e003fd106bae291a84f7fb36bc9c01bedaf88e7e09491c7e265fc17d1f",
+      "file_sha256": "5eb01edc4ae1ffafcbb45dcc8918c4695c356183497c97f9d03865d91c1f458f",
       "name": "numpy",
-      "numpy_version": "2.5.5"
+      "numpy_version": "2.5.1"
     },
-    "drift_run_id": null,
+    "drift_result_sha256": "e11a38851c8f61c950ed1b3e12cb17594bd9cad46b888853644678f1e17e63a7",
+    "drift_run_id": "4973d338-f7a6-4092-8c74-5599e1bd1bd9",
     "evidence_run_ids_filter": null,
     "gate_stages": {
       "G01": "shadow",
@@ -601,10 +725,10 @@
       "G03": "shadow",
       "G04": "shadow",
       "G05": "shadow",
-      "G06": "not_active",
-      "G07": "not_active",
-      "G08": "not_active",
-      "G09": "not_active",
+      "G06": "shadow",
+      "G07": "shadow",
+      "G08": "shadow",
+      "G09": "shadow",
       "G10": "not_active",
       "G11": "not_active",
       "G12": "not_active",
@@ -614,9 +738,9 @@
       "G16": "shadow",
       "G17": "not_active",
       "G18": "not_active",
-      "G19": "not_active",
+      "G19": "shadow",
       "G20": "shadow",
-      "G21": "not_active",
+      "G21": "shadow",
       "G22": "not_active",
       "G23": "not_active",
       "G24": "not_active",
@@ -625,29 +749,19 @@
     },
     "judgement_high_water_hash": "98583c9d4e72569afb8a480484f8cb1268e62df5d8d9e78228ac9b4024dcf604",
     "judgement_high_water_mark": "000000000006",
-    "ledger_high_water_hash": "5dc4d10796912b637914f35571ae28ad7969a06c36f9c92acb7bcae5f041e9f3",
-    "ledger_high_water_mark": "000000000001",
+    "ledger_high_water_hash": "a7c3b563201c41024623239d61f0f55061f9f155aa237097483ffe4621d448dc",
+    "ledger_high_water_mark": "000000000002",
     "overlay_hooks": [],
     "parity_store": {
       "layer": "env:BTH_PARITY_STORE",
-      "path": "/home/marielle/.bth/parity-stores/aminx-frustrampnn-r11-261201b"
+      "path": "~/.bth/parity-stores/aminx-frustrampnn-r2-261207"
     },
-    "partially_applied": {
-      "G06": [
-        "code_key"
-      ],
-      "G07": [
-        "declared_framework_loaded",
-        "dirty_pin_snapshot",
-        "env_complete",
-        "git_state",
-        "reference_env_complete",
-        "runtime_unanimity"
-      ]
-    },
+    "partially_applied": {},
+    "proving_result_sha256": null,
+    "proving_run_id": null,
     "registration_basis": "evidence_runs_only",
     "target_revisions": {
-      "implementation": "8a7c0301252ddf175a9e1e75039b50687643dead",
+      "implementation": "a151ce6d12f9986d71f4b5af173505862b88179c",
       "reference": {
         "id": "frustrampnn-1ubq",
         "identity": {
@@ -657,10 +771,10 @@
         },
         "kind": "sealed_dump"
       },
-      "registry_id": "7a601aecbcb0e8268230e8a7bbfee43d20af38a66f9c09b78b89d0e2519225a9"
+      "registry_id": "9dc2c043c04fb60e4948b7cef280816511768777dab0aa3dd562a38b1c9755bd"
     }
   },
-  "grader_version": "0.18.0",
+  "grader_version": "0.20.0",
   "has_dirty_evidence_run": false,
   "implementation_weights": {
     "artifact_path": "data/weights/frustrampnn/megascale_default_la-true_esm-False_split1.eqx.zst",
@@ -672,11 +786,11 @@
   "ledger_entry_id": null,
   "parity_store": {
     "layer": "env:BTH_PARITY_STORE",
-    "path": "/home/marielle/.bth/parity-stores/aminx-frustrampnn-r11-261201b"
+    "path": "~/.bth/parity-stores/aminx-frustrampnn-r2-261207"
   },
   "prior_records_on_pair": 0,
   "record_id": "aminx-frustrampnn-score-v1",
-  "record_sha256": "2cd321b2a4b49025c2ee1f2ead4134ddfb36320b101168575524818105f3786a",
+  "record_sha256": "ffe8cc7652fbbdb21ff0ab0aa770ff1a1811aec99918883e085f480b6a2c7d7b",
   "results_seen": true,
   "schema_version": "parity_result.v1",
   "standard_version": "1.0.0",
