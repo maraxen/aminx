@@ -52,7 +52,7 @@ identity = { dump_sha256 = "ded4dbb6f47229d54d9bf1d65239c56069f68bdcdf37e1cd55b6
 licence = "BSD-3-Clause"
 
 [registry]
-registry_id = "7a601aecbcb0e8268230e8a7bbfee43d20af38a66f9c09b78b89d0e2519225a9"
+registry_id = "9dc2c043c04fb60e4948b7cef280816511768777dab0aa3dd562a38b1c9755bd"
 drift_status_max_age_days = 30
 
 [[use]]
