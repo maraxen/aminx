@@ -1154,10 +1154,10 @@ class SamplingSpecification(RunSpecification):
           "grid lineage key derivation)."
         )
         raise ValueError(msg)
-      if self.sampling_strategy == "straight_through":
+      if self.sampling_strategy != "temperature":
         msg = (
-          f"seed_scope_key={self.seed_scope_key!r} is not supported with "
-          "sampling_strategy='straight_through'."
+          f"seed_scope_key={self.seed_scope_key!r} is only supported with "
+          f"sampling_strategy='temperature', got {self.sampling_strategy!r}."
         )
         raise ValueError(msg)
     _resolve_output_paths(self)

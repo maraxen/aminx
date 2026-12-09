@@ -985,6 +985,14 @@ def run_sample(
 
   _emit_or_run(spec, emit_json, out, "sample", runner_available=True)
   if not emit_json:
+    if not spec.grid_mode and spec.seed_scope_key is not None:
+      typer.echo(
+        "Invalid specification: --seed-scope-key requires --grid-mode when executing "
+        "`aminx run sample` directly (pass --grid-mode, or use --emit-json / "
+        "`aminx spec emit-sample` to emit a campaign base spec).",
+        err=True,
+      )
+      raise typer.Exit(code=1)
     from aminx.host.runner import sample  # noqa: PLC0415
 
     sample(spec)

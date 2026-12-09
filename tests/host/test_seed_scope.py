@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from typer.testing import CliRunner
@@ -28,6 +29,11 @@ from aminx.host.spec_partition import CAMPAIGN_OWNED_KEYS, campaign_sampling_spe
 from aminx.host.streaming import _sample_streaming
 from aminx.run.run_spec_portable_json import run_spec_portable_to_dict
 from aminx.run.spec import GridLineageConfig
+from aminx.run.spec_json import (
+  _coerce_field_value,
+  run_specification_from_json_dict,
+  run_specification_to_json_dict,
+)
 from aminx.run.specs import SamplingSpecification, ScoringSpecification
 from aminx.sampling import multistate_poe
 
@@ -122,13 +128,21 @@ def test_seed_scope_key_refuses_driver_model_families_derived_from_checkpoint(
     )
 
 
-def test_seed_scope_key_refuses_straight_through_strategy() -> None:
+def test_seed_scope_key_refuses_non_temperature_sampling_strategies() -> None:
   with pytest.raises(ValueError, match="seed_scope_key"):
     SamplingSpecification(
       inputs="a.pdb",
       sampling_strategy="straight_through",
       iterations=2,
       learning_rate=0.1,
+      seed_scope_key="pair:rep0",
+    )
+
+  with pytest.raises(ValueError, match="seed_scope_key"):
+    SamplingSpecification(
+      inputs="a.pdb",
+      sampling_strategy="bogus_strategy",  # type: ignore[arg-type]
+      grid_mode=False,
       seed_scope_key="pair:rep0",
     )
 
@@ -336,12 +350,14 @@ def _make_campaign_artifacts(
   *,
   job_id: str,
   seed_scope_key: str | None,
+  **spec_overrides: Any,  # noqa: ANN401
 ) -> tuple[str, list[int], str, str, str, dict[str, Any]]:
   spec = _grid_spec(
     job_id=job_id,
     seed_scope_key=seed_scope_key,
     campaign_mode=True,
     return_logits=False,
+    **spec_overrides,
   )
   lineage = gl._resolve_grid_lineage(spec)
   assert lineage is not None
@@ -395,29 +411,200 @@ def test_replicate_distinctness_across_all_keys_and_hashes() -> None:
   rep1 = _make_campaign_artifacts(job_id="job_same", seed_scope_key="contrast_a:rep1")
   unscoped = _make_campaign_artifacts(job_id="job_same", seed_scope_key=None)
 
-  # Distinct seed hashes, base keys, Zarr manifest row hashes, campaign manifest row hashes, and unit input hashes
-  assert rep0[0] != rep1[0] != unscoped[0]
-  assert rep0[1] != rep1[1] != unscoped[1]
-  assert rep0[2] != rep1[2] != unscoped[2]
-  assert rep0[3] != rep1[3] != unscoped[3]
-  assert rep0[4] != rep1[4] != unscoped[4]
+  # Pairwise-distinct seed hashes, base keys, Zarr manifest row hashes, campaign manifest row hashes, and unit input hashes
+  assert len({rep0[0], rep1[0], unscoped[0]}) == 3
+  assert len({tuple(rep0[1]), tuple(rep1[1]), tuple(unscoped[1])}) == 3
+  assert len({rep0[2], rep1[2], unscoped[2]}) == 3
+  assert len({rep0[3], rep1[3], unscoped[3]}) == 3
+  assert len({rep0[4], rep1[4], unscoped[4]}) == 3
 
   assert rep0[5]["versions"]["seed_hash_schema_pin"] == "seed_scope_v1"
   assert rep1[5]["versions"]["seed_hash_schema_pin"] == "seed_scope_v1"
   assert unscoped[5]["versions"]["seed_hash_schema_pin"] == "grid_v1"
 
 
-def test_paired_arms_share_seed_key_but_keep_distinct_row_and_unit_hashes() -> None:
-  arm_a = _make_campaign_artifacts(job_id="arm_a_job", seed_scope_key="contrast_a:rep0")
-  arm_b = _make_campaign_artifacts(job_id="arm_b_job", seed_scope_key="contrast_a:rep0")
+def test_paired_arms_share_seed_key_across_job_id_and_conditioning_fields() -> None:
+  arm_a = _make_campaign_artifacts(
+    job_id="arm_a_job",
+    seed_scope_key="contrast_a:rep0",
+    model_family="ligandmpnn",
+    checkpoint_id="ligandmpnn_v_32_020_25",
+    ligand_conditioning=True,
+    sidechain_conditioning=True,
+    multi_state_strategy="arithmetic_mean",
+    temperature=0.1,
+    backbone_noise=0.0,
+  )
+  arm_b = _make_campaign_artifacts(
+    job_id="arm_b_job",
+    seed_scope_key="contrast_a:rep0",
+    model_family="proteinmpnn",
+    checkpoint_id="proteinmpnn_v_48_020",
+    ligand_conditioning=False,
+    sidechain_conditioning=False,
+    multi_state_strategy="product",
+    temperature=0.3,
+    backbone_noise=0.2,
+  )
 
-  # Same PRNG seed hash and base key
+  # Same PRNG seed hash and base key across job_id AND conditioning/strategy/temp/noise differences
   assert arm_a[0] == arm_b[0]
   assert arm_a[1] == arm_b[1]
   # Distinct manifest row hashes and unit input hashes so outputs & done markers never collide
   assert arm_a[2] != arm_b[2]
   assert arm_a[3] != arm_b[3]
   assert arm_a[4] != arm_b[4]
+
+  # Planted grid_v1 control: same conditioning differences with seed_scope_key=None diverge in seed key
+  grid_a = _make_campaign_artifacts(
+    job_id="arm_a_job",
+    seed_scope_key=None,
+    ligand_conditioning=True,
+    sidechain_conditioning=True,
+    temperature=0.1,
+    backbone_noise=0.0,
+  )
+  grid_b = _make_campaign_artifacts(
+    job_id="arm_a_job",
+    seed_scope_key=None,
+    ligand_conditioning=False,
+    sidechain_conditioning=False,
+    temperature=0.3,
+    backbone_noise=0.2,
+  )
+  assert grid_a[0] != grid_b[0]
+  assert grid_a[1] != grid_b[1]
+
+
+def test_poe_campaign_row_pairs_cell_keys_by_seed_scope_key_and_separates_sample_start(
+  tmp_path: Path,
+) -> None:
+  """``sample_multistate_poe_campaign_row`` pairs ``cell_key`` across ``job_id`` under
+  ``seed_scope_v1``, separates chunks by ``sample_start``, and diverges across ``job_id`` under ``grid_v1``.
+  """
+  seq_len = 6
+
+  def _capture_keys(
+    *,
+    tag: str,
+    job_id: str,
+    sample_start: int,
+    seed_scope_key: str | None,
+  ) -> list[list[int]]:
+    recorded: list[list[int]] = []
+
+    def _recording_bead(
+      _cell_spec: SamplingSpecification,
+      cell_key: jax.Array,
+      n_samples: int,
+    ) -> tuple[jax.Array, jax.Array]:
+      recorded.append(jax.random.key_data(cell_key).tolist())
+      return (
+        jnp.zeros((n_samples, seq_len), dtype=jnp.int32),
+        jnp.zeros((n_samples, seq_len, 21), dtype=jnp.float32),
+      )
+
+    spec = SamplingSpecification(
+      inputs=["state_a.pdb", "state_b.pdb"],
+      batch_size=2,
+      grid_mode=True,
+      job_id=job_id,
+      chunk_id=sample_start // 2,
+      sample_start=sample_start,
+      sample_count=2,
+      num_samples=2,
+      samples_chunk_size=2,
+      temperature=(0.1, 0.2),
+      backbone_noise=(0.0, 0.05),
+      return_logits=False,
+      multi_state_strategy="product",
+      seed_scope_key=seed_scope_key,
+      output_h5_path=str(tmp_path / f"{tag}.zarr"),
+    )
+    with patch.object(multistate_poe, "sample_multistate_poe_bead", _recording_bead):
+      multistate_poe.sample_multistate_poe_campaign_row(spec)
+    assert len(recorded) == 4  # 2 noise x 2 temperature cells
+    return recorded
+
+  scoped_a = _capture_keys(
+    tag="scoped_a",
+    job_id="poe_arm_a",
+    sample_start=0,
+    seed_scope_key="poe_contrast:rep0",
+  )
+  scoped_b = _capture_keys(
+    tag="scoped_b",
+    job_id="poe_arm_b",
+    sample_start=0,
+    seed_scope_key="poe_contrast:rep0",
+  )
+  scoped_next_chunk = _capture_keys(
+    tag="scoped_chunk1",
+    job_id="poe_arm_a",
+    sample_start=2,
+    seed_scope_key="poe_contrast:rep0",
+  )
+  assert scoped_a == scoped_b
+  assert scoped_a != scoped_next_chunk
+
+  # Planted grid_v1 control: different job_ids with seed_scope_key=None produce distinct cell_keys
+  grid_a = _capture_keys(tag="grid_a", job_id="poe_arm_a", sample_start=0, seed_scope_key=None)
+  grid_b = _capture_keys(tag="grid_b", job_id="poe_arm_b", sample_start=0, seed_scope_key=None)
+  assert grid_a != grid_b
+
+
+def test_runner_sample_refuses_nongrid_seed_scope_key_before_model_prep(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """``runner.sample`` fails fast before loading model/inputs for both streaming and non-streaming."""
+  prep_called = False
+
+  def _fail_prep(_spec: SamplingSpecification) -> tuple[object, object]:
+    nonlocal prep_called
+    prep_called = True
+    raise AssertionError("prep_protein_stream_and_model must not be called")
+
+  monkeypatch.setattr("aminx.host.runner.prep_protein_stream_and_model", _fail_prep)
+
+  non_streaming_spec = SamplingSpecification(
+    inputs="a.pdb",
+    grid_mode=False,
+    seed_scope_key="pair:rep0",
+  )
+  with pytest.raises(ValueError, match="seed_scope_key"):
+    sample(non_streaming_spec)
+  assert not prep_called
+
+  streaming_spec = SamplingSpecification(
+    inputs="a.pdb",
+    grid_mode=False,
+    seed_scope_key="pair:rep0",
+    output_h5_path=str(tmp_path / "should_not_exist.zarr"),
+  )
+  with pytest.raises(ValueError, match="seed_scope_key"):
+    sample(streaming_spec)
+  assert not prep_called
+  assert not (tmp_path / "should_not_exist.zarr").exists()
+
+
+def test_spec_json_legacy_missing_seed_scope_key_and_non_str_coercion_refusal() -> None:
+  spec = SamplingSpecification(inputs="a.pdb")
+  encoded = run_specification_to_json_dict(spec)
+  assert encoded["seed_scope_key"] is None
+
+  # Legacy JSON lacking seed_scope_key decodes cleanly to None
+  legacy = {k: v for k, v in encoded.items() if k != "seed_scope_key"}
+  restored = run_specification_from_json_dict(legacy)
+  assert isinstance(restored, SamplingSpecification)
+  assert restored.seed_scope_key is None
+
+  # Non-str values must NOT be coerced silently to str via _coerce_field_value or spec_json
+  for bad_val in (123, True, ["scope"]):
+    coerced = _coerce_field_value(SamplingSpecification, "seed_scope_key", bad_val)
+    assert coerced is bad_val
+    with pytest.raises(TypeError, match="seed_scope_key"):
+      run_specification_from_json_dict({**encoded, "seed_scope_key": bad_val})
 
 
 # ---------------------------------------------------------------------------
@@ -464,3 +651,15 @@ def test_cli_seed_scope_key_rejects_invalid_values(bad_key: str) -> None:
     ["run", "sample", "--inputs", "a.pdb", "--seed-scope-key", bad_key, "--emit-json"],
   )
   assert run_res.exit_code == 1
+
+
+def test_cli_run_sample_without_grid_mode_rejects_seed_scope_key_cleanly() -> None:
+  """Direct ``aminx run sample --seed-scope-key`` without ``--grid-mode`` exits 1 cleanly."""
+  cli_runner = CliRunner()
+  res = cli_runner.invoke(
+    app,
+    ["run", "sample", "--inputs", "a.pdb", "--seed-scope-key", "cli_pair:rep0"],
+  )
+  assert res.exit_code == 1
+  assert "Invalid specification:" in res.output
+  assert "--grid-mode" in res.output
