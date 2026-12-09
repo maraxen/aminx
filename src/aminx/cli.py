@@ -911,6 +911,10 @@ def run_sample(
   chunk_id: Annotated[int | None, _OPT(help="Grid chunk ID")] = None,
   sample_start: Annotated[int | None, _OPT(help="Grid sample start")] = None,
   sample_count: Annotated[int | None, _OPT(help="Grid sample count")] = None,
+  seed_scope_key: Annotated[
+    str | None,
+    _OPT(help="Optional PRNG seed scope key for paired grid-mode runs (seed_scope_v1)"),
+  ] = None,
   pssm_jsonl: Annotated[Path | None, _OPT(help="PSSM JSONL path")] = None,
   pssm_multi: Annotated[float, _OPT(help="PSSM blend weight in [0, 1]")] = 0.0,
   pssm_threshold: Annotated[float, _OPT(help="PSSM log-odds threshold")] = 0.0,
@@ -966,6 +970,7 @@ def run_sample(
       chunk_id=chunk_id,
       sample_start=sample_start,
       sample_count=sample_count,
+      seed_scope_key=seed_scope_key,
       pssm_jsonl=pssm_jsonl,
       pssm_multi=pssm_multi,
       pssm_threshold=pssm_threshold,
@@ -980,6 +985,14 @@ def run_sample(
 
   _emit_or_run(spec, emit_json, out, "sample", runner_available=True)
   if not emit_json:
+    if not spec.grid_mode and spec.seed_scope_key is not None:
+      typer.echo(
+        "Invalid specification: --seed-scope-key requires --grid-mode when executing "
+        "`aminx run sample` directly (pass --grid-mode, or use --emit-json / "
+        "`aminx spec emit-sample` to emit a campaign base spec).",
+        err=True,
+      )
+      raise typer.Exit(code=1)
     from aminx.host.runner import sample  # noqa: PLC0415
 
     sample(spec)
@@ -1491,6 +1504,10 @@ def spec_emit_sample(
   chunk_id: Annotated[int | None, _OPT(help="Grid chunk ID")] = None,
   sample_start: Annotated[int | None, _OPT(help="Grid sample start")] = None,
   sample_count: Annotated[int | None, _OPT(help="Grid sample count")] = None,
+  seed_scope_key: Annotated[
+    str | None,
+    _OPT(help="Optional PRNG seed scope key for paired grid-mode runs (seed_scope_v1)"),
+  ] = None,
   pssm_jsonl: Annotated[Path | None, _OPT(help="PSSM JSONL path")] = None,
   pssm_multi: Annotated[float, _OPT(help="PSSM blend weight in [0, 1]")] = 0.0,
   pssm_threshold: Annotated[float, _OPT(help="PSSM log-odds threshold")] = 0.0,
@@ -1546,6 +1563,7 @@ def spec_emit_sample(
       chunk_id=chunk_id,
       sample_start=sample_start,
       sample_count=sample_count,
+      seed_scope_key=seed_scope_key,
       pssm_jsonl=pssm_jsonl,
       pssm_multi=pssm_multi,
       pssm_threshold=pssm_threshold,

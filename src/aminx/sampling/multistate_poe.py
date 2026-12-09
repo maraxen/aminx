@@ -50,6 +50,8 @@ from xtrax.tiling import BatchPlanner, ChunkedMap, Vmap
 from xtrax.tiling.estimators import lowered_memory_estimate
 
 from aminx.host._sampling_grid_lineage import (
+  _SEED_HASH_SCHEMA_PIN,
+  _SEED_SCOPE_SCHEMA_PIN,
   _base_sampling_key,
   _grid_iteration_arrays,
   _grid_job_seed_hash,
@@ -826,6 +828,11 @@ def sample_multistate_poe_campaign_row(spec: SamplingSpecification) -> dict[str,
     # (chunk, noise, temperature, ...) array axis order -- but full key reconstruction needs
     # the fold-in ORDER from this source file, not the attrs in isolation.
     root_attrs["grid_job_seed_hash"] = _grid_job_seed_hash(spec, grid_lineage)
+    root_attrs["seed_hash_schema"] = (
+      _SEED_SCOPE_SCHEMA_PIN if spec.seed_scope_key is not None else _SEED_HASH_SCHEMA_PIN
+    )
+    if spec.seed_scope_key is not None:
+      root_attrs["seed_scope_key"] = spec.seed_scope_key
     iteration_ids, iteration_starts, iteration_counts = _grid_iteration_arrays(
       grid_lineage,
       chunk_size=chunk_size,

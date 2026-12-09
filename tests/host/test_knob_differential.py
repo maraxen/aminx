@@ -131,6 +131,7 @@ DIFFERENTIAL_PAIRS: dict[str, tuple[Any, Any]] = {
   "model_weights": ("original", "soluble"),
   "chain_id": ("A", "B"),
   "model_family": ("ligandmpnn", "proteinmpnn"),
+  "seed_scope_key": ("scope_alpha", "scope_beta"),
 }
 
 _TIER_A_OBSERVABLE = (Bundle, LoadModel, SpecOnly)

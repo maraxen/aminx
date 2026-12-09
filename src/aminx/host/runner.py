@@ -403,6 +403,13 @@ def sample(
     )
     raise NotImplementedError(msg)
 
+  if not spec.grid_mode and spec.seed_scope_key is not None:
+    msg = (
+      "seed_scope_key requires grid_mode=True (non-None grid_lineage); "
+      "refusing to silently ignore seed_scope_key on a non-grid run."
+    )
+    raise ValueError(msg)
+
   protein_iterator, model = prep_protein_stream_and_model(spec)
 
   # Construct inference plan once before routing to streaming or non-streaming path.

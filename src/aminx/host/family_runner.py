@@ -136,9 +136,12 @@ def _slice_l_total(array: np.ndarray, dims: tuple[str, ...], length: int) -> np.
 
 
 def _refuse_driver_modes(spec: Any) -> None:  # noqa: ANN401
-  """Multistate position-map fusion is not supported by family drivers in v1."""
+  """Multistate position-map fusion and seed_scope_key are not supported by family drivers in v1."""
   if getattr(spec, "state_position_map", None) is not None:
     msg = "family drivers do not support state_position_map in v1"
+    raise ValueError(msg)
+  if getattr(spec, "seed_scope_key", None) is not None:
+    msg = "family drivers do not support seed_scope_key in v1"
     raise ValueError(msg)
 
 

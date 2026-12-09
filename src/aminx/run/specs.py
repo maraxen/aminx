@@ -1050,6 +1050,7 @@ class SamplingSpecification(RunSpecification):
   chunk_id: int | None = None
   sample_start: int | None = None
   sample_count: int | None = None
+  seed_scope_key: str | None = None
   omit_aa: Sequence[str] = ()
   omit_aa_per_position: Mapping[int, str] | None = None
   carry_specs: list[CarrySpec] | None = None
@@ -1134,6 +1135,31 @@ class SamplingSpecification(RunSpecification):
         msg = "sample_count must be positive when grid_mode=True."
         raise ValueError(msg)
       object.__setattr__(self, "sample_count", sample_count)
+    if self.seed_scope_key is not None:
+      if not isinstance(self.seed_scope_key, str):
+        msg = (
+          f"seed_scope_key must be a str or None, got {type(self.seed_scope_key).__name__}"
+        )
+        raise TypeError(msg)
+      if not self.seed_scope_key.strip() or self.seed_scope_key != self.seed_scope_key.strip():
+        msg = (
+          "seed_scope_key must be a non-empty string with no leading or trailing whitespace, "
+          f"got {self.seed_scope_key!r}."
+        )
+        raise ValueError(msg)
+      if self.model_family in DRIVER_MODEL_FAMILIES:
+        msg = (
+          f"seed_scope_key={self.seed_scope_key!r} is not supported with "
+          f"model_family={self.model_family!r} (driver-backed families do not use "
+          "grid lineage key derivation)."
+        )
+        raise ValueError(msg)
+      if self.sampling_strategy != "temperature":
+        msg = (
+          f"seed_scope_key={self.seed_scope_key!r} is only supported with "
+          f"sampling_strategy='temperature', got {self.sampling_strategy!r}."
+        )
+        raise ValueError(msg)
     _resolve_output_paths(self)
     if self.ligand_context_path and isinstance(self.ligand_context_path, str):
       object.__setattr__(self, "ligand_context_path", Path(self.ligand_context_path))

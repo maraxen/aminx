@@ -10,6 +10,8 @@ import numpy as np
 from xtrax.run import ZarrStagingSink, derive_sink_spec
 
 from aminx.host._sampling_grid_lineage import (
+  _SEED_HASH_SCHEMA_PIN,
+  _SEED_SCOPE_SCHEMA_PIN,
   _grid_iteration_arrays,
   _grid_job_seed_hash,
   _grid_manifest_row_hash,
@@ -81,6 +83,12 @@ def _sample_streaming(
   """
   refuse_driver_family(spec, surface="streaming")
   grid_lineage = _resolve_grid_lineage(spec)
+  if grid_lineage is None and spec.seed_scope_key is not None:
+    msg = (
+      "seed_scope_key requires grid_mode=True (non-None grid_lineage); "
+      "refusing to silently ignore seed_scope_key on a non-grid streaming run."
+    )
+    raise ValueError(msg)
   canonical_structure_ids = _canonical_structure_ids_for_spec(spec)
   resolved_structure_ids: list[str] = []
   total_num_samples = resolve_target_samples(spec, grid_lineage=grid_lineage)
@@ -165,13 +173,19 @@ def _sample_streaming(
     # `_base_sampling_key` folds this hash into the base key -- `jax.random.key(random_seed)`
     # then four `fold_in`s of `_seed_words_from_manifest_hash(_grid_job_seed_hash(...))` --
     # so the key that actually drove sampling is a function of BOTH values. Recording only
-    # `random_seed` made the store's reproducibility claim unmeetable: the seed hash depends
-    # on `job_id` plus strategy/conditioning fields, so a reader holding just the seed int
-    # cannot re-derive it without also reconstructing the exact grid lineage. This is NOT
-    # `manifest_row_hash` above -- that one keys off GRID_SCHEMA_VERSION and addresses the
-    # output path; this one is pinned to `_SEED_HASH_SCHEMA_PIN` and addresses the PRNG.
-    # The two are deliberately decoupled and must both be recorded.
+    # `random_seed` made the store's reproducibility claim unmeetable: in `grid_v1` mode
+    # (`seed_scope_key is None`) the seed hash is pinned to `_SEED_HASH_SCHEMA_PIN` and
+    # depends on `job_id` plus strategy/conditioning fields; in `seed_scope_v1` mode
+    # (`seed_scope_key is not None`) it is pinned to `_SEED_SCOPE_SCHEMA_PIN` and depends
+    # solely on `seed_scope_key`. This is NOT `manifest_row_hash` above -- that one keys off
+    # GRID_SCHEMA_VERSION and identifies the row; this one addresses the PRNG. Both are
+    # deliberately decoupled and must both be recorded alongside `seed_hash_schema`.
     root_attrs["grid_job_seed_hash"] = _grid_job_seed_hash(spec, grid_lineage)
+    root_attrs["seed_hash_schema"] = (
+      _SEED_SCOPE_SCHEMA_PIN if spec.seed_scope_key is not None else _SEED_HASH_SCHEMA_PIN
+    )
+    if spec.seed_scope_key is not None:
+      root_attrs["seed_scope_key"] = spec.seed_scope_key
     iteration_ids, iteration_starts, iteration_counts = _grid_iteration_arrays(
       grid_lineage,
       chunk_size=chunk_size,

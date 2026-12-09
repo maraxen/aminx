@@ -431,8 +431,10 @@ FIXED_CONTEXT_MODES = ("random_order", "canonical_order", "mutual_context")
 def decoding_order_key(sample_key: jax.Array, order_seed: int | None = None) -> jax.Array:
   """The key a sample's random decoding order is drawn from (derived, not split).
 
-  By default the order key is derived from the sample key, so it differs between rows (the
-  sample key folds in the row's manifest hash) and between samples. That makes the order a
+  By default the order key is derived from the sample key, so it differs between rows (in grid
+  mode the base sample key folds in ``_grid_job_seed_hash`` — keyed on ``grid_v1`` job/strategy
+  lineage or ``seed_scope_v1`` ``seed_scope_key`` when set — rather than the row's manifest hash)
+  and between samples. That makes the order a
   nuisance variable that two rows can never share: the logits of an autoregressive MPNN at a
   position depend on the order of the *other* positions even when all of them are fixed,
   because each neighbour's hidden state is conditioned on its own predecessors only.
