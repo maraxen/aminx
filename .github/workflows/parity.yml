@@ -65,7 +65,8 @@ jobs:
             tests/parity/test_parity_case_corpus_spec.py \
             tests/parity/test_parity_evidence_schema.py \
             tests/parity/test_e2e_run_api_parity_aggregate.py \
-            -k "not heavy" --tb=short -v
+            -k "not test_heavy_parity_assets_verify_when_reference_available" \
+            --tb=short -v --junitxml=parity-fast-manifest-report.xml
 
       - name: Upload fast parity artifacts
         if: always()
@@ -73,7 +74,9 @@ jobs:
         with:
           name: parity-fast-artifacts
           retention-days: 14
-          path: parity-fast-report.xml
+          path: |
+            parity-fast-report.xml
+            parity-fast-manifest-report.xml
 
   # WP48 Heavy Lane: production_shape tier on schedule, main push, or manual workflow_dispatch (never pull_request).
   parity-heavy:

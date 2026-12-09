@@ -24,4 +24,5 @@ issue_ref = "aminx#2391"
 note = "Default RunSpecification.max_length=512 (aminx#2391) requires heavy-lane production_shape execution; PR fast lane uses bucketed toy padding 96."
 
 [axis.bounds]
-padded_length = [512, 512]
+shapes = { padded_length = [512, 512] }
+padding_bins = [512]
