@@ -1,16 +1,93 @@
-name: LigandMPNN Heavy Parity
+name: LigandMPNN Parity Lanes
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
+  schedule:
+    - cron: "0 5 * * 1"
   workflow_dispatch:
+    inputs:
+      lane:
+        description: "Parity lane to execute (all, fast, or heavy)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - fast
+          - heavy
 
 jobs:
-  parity-heavy:
+  # WP48 Fast Lane: smoke and toy tiers on every PR (never production_shape).
+  parity-fast:
+    name: Parity Fast Lane (smoke + toy)
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'heavy') }}
     runs-on: ubuntu-latest
     env:
       PYTHONDONTWRITEBYTECODE: 1
+      BTH_PARITY_LANE: fast
+      BTH_PARITY_TIERS: smoke,toy
+      PRXTEIN_PARITY_TIER: parity_fast
+      # requires-python is ">=3.13" with no upper bound, so uv otherwise resolves CPython 3.15, which torch has no wheel for.
+      UV_PYTHON: "3.13"
+    steps:
+      - name: Checkout Aminx repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Install fast-lane dependencies
+        run: uv sync --extra cpu --extra onnx --group test --group dev
+
+      - name: Run Fast Parity Checks (smoke + toy)
+        run: |
+          uv run python scripts/check_parity_assets.py --tier parity_fast
+          uv run pytest tests/parity/ tests/sampling/ \
+            -m "parity_fast" --tb=short -v --junitxml=parity-fast-report.xml
+          uv run pytest \
+            tests/parity/test_parity_wp48_lanes.py \
+            tests/parity/test_parity_matrix_spec.py \
+            tests/parity/test_parity_assets_manifest.py \
+            tests/parity/test_parity_case_corpus_spec.py \
+            tests/parity/test_parity_evidence_schema.py \
+            tests/parity/test_e2e_run_api_parity_aggregate.py \
+            -k "not test_heavy_parity_assets_verify_when_reference_available" \
+            --tb=short -v --junitxml=parity-fast-manifest-report.xml
+
+      - name: Upload fast parity artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-fast-artifacts
+          retention-days: 14
+          path: |
+            parity-fast-report.xml
+            parity-fast-manifest-report.xml
+
+  # WP48 Heavy Lane: production_shape tier on schedule, main push, or manual workflow_dispatch (never pull_request).
+  parity-heavy:
+    name: Parity Heavy Lane (production_shape)
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'fast') }}
+    runs-on: ${{ vars.BTH_PARITY_GATE_HOST_RUNNER || 'ubuntu-latest' }}
+    env:
+      PYTHONDONTWRITEBYTECODE: 1
+      BTH_PARITY_LANE: heavy
+      BTH_PARITY_TIERS: production_shape
+      AMINX_PARITY_PADDED_LENGTH: "512"
       PRXTEIN_PARITY_TIER: parity_heavy
       # requires-python is ">=3.13" with no upper bound, so uv otherwise resolves CPython 3.15, which torch has no wheel for.
       UV_PYTHON: "3.13"

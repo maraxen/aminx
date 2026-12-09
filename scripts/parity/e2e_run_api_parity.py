@@ -117,6 +117,21 @@ def _pad(knob: str) -> int:
 def _lanes(knob: str) -> str:
   return str(KNOBS.get(knob, {}).get("lanes", "TDC"))
 
+
+# WP48 (#2391): declare padded_length=512 as a production_shape axis value distinct from toy (96).
+PADDED_LENGTH_AXIS: dict[str, Any] = {
+  "name": "padded_length",
+  "kind": "length_bin",
+  "values": (N_PAD, PAD_DEFAULT),
+  "toy_value": N_PAD,
+  "production_shape_value": PAD_DEFAULT,
+  "issue_ref": "aminx#2391",
+}
+EVIDENCE_LANES: dict[str, tuple[str, ...]] = {
+  "fast": ("smoke", "toy"),
+  "heavy": ("production_shape",),
+}
+
 DEFAULT_T = 0.1  # run.py and SamplingSpecification both default to 0.1
 
 # Knobs the reference's run.py exposes that this experiment does NOT vary, stated not omitted.
@@ -147,6 +162,38 @@ OTHER_CELLS = ("cli_equivalence", "instrument")
 PROTOCOL_VERSION = 2
 LEGACY_CONTROLS = ("ctl_T_wrong_order", "ctl_D_wrong_temperature", "ctl_C_wrong_bias", "ctl_S_stock_single_aa")
 ALL_CELLS = (*KNOB_CELLS, *SCORE_CELLS, *CONTROL_CELLS, *OTHER_CELLS)
+
+
+def cell_axis_value(cell: str) -> dict[str, Any]:
+  """Return the structured WP48 axis_value dict for *cell*, including #2391 padded_length."""
+  if cell in KNOB_CELLS:
+    model, knob = KNOB_CELLS[cell]
+    return {"model": model, "knob": knob, "padded_length": _pad(knob)}
+  if cell in SCORE_CELLS:
+    model, kind = SCORE_CELLS[cell]
+    return {"model": model, "knob": kind, "padded_length": N_PAD}
+  if cell in CONTROL_CELLS:
+    model, knob = CONTROL_CELLS[cell]
+    return {"model": model, "knob": knob, "padded_length": _pad(knob)}
+  return {"model": "pmpnn", "knob": cell, "padded_length": N_PAD}
+
+
+def cell_evidence_tier(cell: str, *, smoke: bool = False) -> str:
+  """Return the WP48 data_tier ('smoke', 'toy', or 'production_shape') for *cell*."""
+  if smoke:
+    return "smoke"
+  if int(cell_axis_value(cell)["padded_length"]) >= PAD_DEFAULT:
+    return "production_shape"
+  return "toy"
+
+
+def cells_for_lane(lane: str) -> tuple[str, ...]:
+  """Return the cells scheduled in the WP48 *lane* ('fast' -> smoke/toy, 'heavy' -> production_shape)."""
+  allowed_tiers = EVIDENCE_LANES.get(lane)
+  if allowed_tiers is None:
+    msg = f"unknown WP48 evidence lane {lane!r}; expected 'fast' or 'heavy'"
+    raise ValueError(msg)
+  return tuple(c for c in ALL_CELLS if cell_evidence_tier(c) in allowed_tiers)
 
 # Recorded parity bathos runs predate S8 length bucketing. Opting out keeps them comparable.
 CLI_KNOBS = {"checkpoint_id": "proteinmpnn_v_48_020", "num_samples": 4, "temperature": 0.3,
@@ -832,7 +879,14 @@ def run_cell(cell: str, out_dir: Path, *, code_commit: str, smoke: bool) -> int:
   for stale in (done, result_path):
     stale.unlink(missing_ok=True)
   _atomic_write_text(started, json.dumps({"cell": cell, "pid": os.getpid(), "t": time.time()}))
-  record: dict[str, Any] = {"cell": cell, "smoke": smoke, "code_commit": code_commit, "protocol_version": PROTOCOL_VERSION}
+  record: dict[str, Any] = {
+    "cell": cell,
+    "smoke": smoke,
+    "data_tier": cell_evidence_tier(cell, smoke=smoke),
+    "axis_value": cell_axis_value(cell),
+    "code_commit": code_commit,
+    "protocol_version": PROTOCOL_VERSION,
+  }
   t0 = time.perf_counter()
   try:
     import jax
@@ -919,8 +973,17 @@ def aggregate(out_dir: Path) -> dict[str, Any]:
     "knobs_declared_unvaried": list(KNOBS_DECLARED_UNVARIED),
     "failing_cells": failing,
     "controls": controls,
-    "cells": {c: {"state": r["state"], "passed": r.get("passed"), "rejected": r.get("rejected"),
-                  "seconds": r.get("seconds")} for c, r in recs.items()},
+    "cells": {
+      c: {
+        "state": r["state"],
+        "passed": r.get("passed"),
+        "rejected": r.get("rejected"),
+        "seconds": r.get("seconds"),
+        "data_tier": cell_evidence_tier(c, smoke=bool(r.get("smoke"))),
+        "padded_length": cell_axis_value(c)["padded_length"],
+      }
+      for c, r in recs.items()
+    },
   }
 
 
