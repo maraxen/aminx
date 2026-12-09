@@ -259,6 +259,11 @@ OBSERVATIONS: dict[str, Verdict] = {
     reason="a plain str read at kernel_dispatch.py (_with_sample_order) and multistate_poe.py "
     "(sample_states_fused) to choose how the fixed block is ordered/masked in with_decoding_order",
   ),
+  "seed_scope_key": SpecOnly(
+    reason="optional str that survives the manifest round trip; read by _sampling_grid_lineage.py "
+    "(_grid_job_seed_hash(), _grid_manifest_row_hash()), host/campaign.py (build_manifest_row(), "
+    "compute_unit_input_hash()), host/streaming.py, and sampling/multistate_poe.py to pin PRNG seed scope",
+  ),
   "multi_state_strategy": SpecOnly(
     reason="selects stage_set.logit_transform via make_stage_set, plan.py:797",
   ),

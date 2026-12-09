@@ -25,6 +25,13 @@ from aminx.run.specs import SamplingSpecification
 # relabelling stores.
 _SEED_HASH_SCHEMA_PIN: Final[str] = "grid_v1"
 
+# FROZEN FOR `seed_scope_key`-SCOPED RUNS. Used by `_grid_job_seed_hash` whenever
+# `spec.seed_scope_key is not None` so paired arms sharing a `seed_scope_key` derive
+# identical base PRNG keys regardless of `job_id` or conditioning labels. Kept strictly
+# separate from `_SEED_HASH_SCHEMA_PIN` ("grid_v1") so legacy `seed_scope_key=None`
+# runs stay byte-identical forever.
+_SEED_SCOPE_SCHEMA_PIN: Final[str] = "seed_scope_v1"
+
 
 def _resolve_grid_lineage(spec: SamplingSpecification) -> dict[str, int | str] | None:
   if not spec.grid_mode:
@@ -104,27 +111,22 @@ def _grid_manifest_row_hash(
   spec: SamplingSpecification,
   lineage: dict[str, int | str],
 ) -> str:
-  """Identify/dedupe a manifest row -- NOT part of the PRNG seed derivation.
+  """Identify/dedupe a grid-mode Zarr store row -- NOT part of the PRNG seed derivation.
 
-  Investigated for task_id `260910_aminx-sink-provenance-schema`: this hash feeds only
-  `root_attrs["manifest_row_hash"]` (store bookkeeping) and `campaign.py`'s done-marker
-  matching (`_validate_done_marker`/`_write_done_marker`) -- it is never passed to
-  `_base_sampling_key` or any other randomness-consuming call. It is therefore safe, and
-  intentional, for it to keep tracking `GRID_SCHEMA_VERSION` (unlike `_grid_job_seed_hash`
-  below, which must NOT).
+  This hash feeds ONLY Zarr ``root_attrs["manifest_row_hash"]`` (store-level grid
+  bookkeeping written by ``host/streaming.py`` and ``sampling/multistate_poe.py``) -- it is
+  never passed to ``_base_sampling_key`` or any other randomness-consuming call, and it is
+  NOT what ``campaign.py`` uses for manifest row hashes, output paths, or done-marker
+  matching (those are keyed by ``campaign.py::build_manifest_row``, which uses
+  ``MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"``).
 
-  Consequence of that choice, so it isn't rediscovered as a surprise: bumping
-  `GRID_SCHEMA_VERSION` changes every future `manifest_row_hash` for an otherwise-identical
-  row. A campaign resumed after such a bump will regenerate its manifest with the new
-  hash, `_validate_done_marker` will see the stored marker's old hash disagree, and it
-  raises rather than silently reusing the old store -- so a resume across a schema bump
-  forces genuinely-completed rows to be treated as not-done and rerun. That is a resume-
-  cost/safety tradeoff (never a correctness bug: nothing mixes v1 and v2 semantics
-  silently), and it is the intended effect of bumping a *schema* version -- it should be a
-  breaking change against old resume state, not something that can quietly drift back in.
+  It is therefore safe, and intentional, for this hash to keep tracking
+  ``GRID_SCHEMA_VERSION`` (unlike ``_grid_job_seed_hash`` below, which must NOT).
+  ``seed_scope_key`` is folded into the payload only when non-``None`` so legacy
+  ``seed_scope_key=None`` digests remain byte-identical.
   """
   refuse_driver_family(spec, surface="grid lineage")
-  payload = {
+  payload: dict[str, Any] = {
     "schema_version": GRID_SCHEMA_VERSION,
     "job_id": str(lineage["job_id"]),
     "chunk_id": int(lineage["chunk_id"]),
@@ -137,6 +139,9 @@ def _grid_manifest_row_hash(
     "temperature": _canonical_float_strings(mpnn_temperatures(spec.run_spec)),
     "backbone_noise": _canonical_float_strings(spec.run_spec.sampling.backbone_noise),
   }
+  seed_scope_key = getattr(spec, "seed_scope_key", None)
+  if seed_scope_key is not None:
+    payload["seed_scope_key"] = seed_scope_key
   return hashlib.sha256(_canonical_json_bytes(payload)).hexdigest()
 
 
@@ -144,13 +149,21 @@ def _grid_job_seed_hash(
   spec: SamplingSpecification,
   lineage: dict[str, int | str],
 ) -> str:
-  """PRNG-seed-feeding hash -- payload MUST use `_SEED_HASH_SCHEMA_PIN`, never `GRID_SCHEMA_VERSION`.
+  """PRNG-seed-feeding hash -- payload MUST use a frozen pin, never ``GRID_SCHEMA_VERSION``.
 
-  See the module-level comments on both constants: this hash folds directly into
-  `_base_sampling_key`, so its payload must never move for reasons unrelated to a
-  deliberate, explicit reproducibility break.
+  When ``spec.seed_scope_key is not None``, hashes ``{"schema_version": _SEED_SCOPE_SCHEMA_PIN,
+  "seed_scope_key": spec.seed_scope_key}`` so runs sharing a scope key draw from the same
+  base PRNG key independent of ``job_id`` or conditioning fields. When ``seed_scope_key`` is
+  ``None``, uses the frozen ``_SEED_HASH_SCHEMA_PIN`` (``"grid_v1"``) payload byte-identically.
   """
   refuse_driver_family(spec, surface="grid lineage")
+  seed_scope_key = getattr(spec, "seed_scope_key", None)
+  if seed_scope_key is not None:
+    scoped_payload: dict[str, Any] = {
+      "schema_version": _SEED_SCOPE_SCHEMA_PIN,
+      "seed_scope_key": seed_scope_key,
+    }
+    return hashlib.sha256(_canonical_json_bytes(scoped_payload)).hexdigest()
   payload = {
     "schema_version": _SEED_HASH_SCHEMA_PIN,
     "job_id": str(lineage["job_id"]),
@@ -180,6 +193,12 @@ def _base_sampling_key(
 ) -> jax.Array:
   key = jax.random.key(spec.run_spec.sampling.random_seed)
   if grid_lineage is None:
+    if getattr(spec, "seed_scope_key", None) is not None:
+      msg = (
+        "seed_scope_key requires grid_mode=True (non-None grid_lineage); "
+        "refusing to silently ignore seed_scope_key on a non-grid run."
+      )
+      raise ValueError(msg)
     return key
   seed_hash = _grid_job_seed_hash(spec, grid_lineage)
   for seed_word in _seed_words_from_manifest_hash(seed_hash):

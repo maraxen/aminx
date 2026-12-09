@@ -436,3 +436,99 @@ def test_poe_store_records_fixed_position_context_and_order_seed() -> None:
     custom_root = zarr.open_group(str(custom_dir), mode="r")
     assert custom_root.attrs["fixed_position_context"] == "mutual_context"
     assert custom_root.attrs["decoding_order_seed"] == 5
+
+
+def test_streaming_store_records_seed_hash_schema_and_scope_key_in_grid_mode_only() -> None:
+  """``_sample_streaming`` stamps ``seed_hash_schema`` & optional ``seed_scope_key`` only in grid mode."""
+  with tempfile.TemporaryDirectory() as tmpdir:
+    grid_default_dir = Path(tmpdir) / "grid_default"
+    spec_default = _grid_spec(grid_default_dir)
+    _sample_streaming(spec_default, [], None, _fail_if_sampled)
+    default_root = zarr.open_group(str(grid_default_dir), mode="r")
+    assert default_root.attrs["seed_hash_schema"] == "grid_v1"
+    assert "seed_scope_key" not in default_root.attrs
+    lineage_default = _resolve_grid_lineage(spec_default)
+    assert lineage_default is not None
+    assert default_root.attrs["grid_job_seed_hash"] == _grid_job_seed_hash(
+      spec_default,
+      lineage_default,
+    )
+
+    grid_scoped_dir = Path(tmpdir) / "grid_scoped"
+    spec_scoped = _grid_spec(grid_scoped_dir, seed_scope_key="contrast_pair:rep0")
+    _sample_streaming(spec_scoped, [], None, _fail_if_sampled)
+    scoped_root = zarr.open_group(str(grid_scoped_dir), mode="r")
+    assert scoped_root.attrs["seed_hash_schema"] == "seed_scope_v1"
+    assert scoped_root.attrs["seed_scope_key"] == "contrast_pair:rep0"
+    lineage_scoped = _resolve_grid_lineage(spec_scoped)
+    assert lineage_scoped is not None
+    assert scoped_root.attrs["grid_job_seed_hash"] == _grid_job_seed_hash(
+      spec_scoped,
+      lineage_scoped,
+    )
+    assert scoped_root.attrs["grid_job_seed_hash"] != default_root.attrs["grid_job_seed_hash"]
+
+    nongrid_dir = Path(tmpdir) / "nongrid"
+    nongrid_spec = SamplingSpecification(
+      inputs=[],
+      grid_mode=False,
+      num_samples=3,
+      return_logits=False,
+      output_h5_path=str(nongrid_dir),
+    )
+    _sample_streaming(nongrid_spec, [], None, _fail_if_sampled)
+    nongrid_root = zarr.open_group(str(nongrid_dir), mode="r")
+    assert "seed_hash_schema" not in nongrid_root.attrs
+    assert "seed_scope_key" not in nongrid_root.attrs
+    assert "grid_job_seed_hash" not in nongrid_root.attrs
+
+
+def test_poe_store_records_seed_hash_schema_and_scope_key_in_grid_mode_only() -> None:
+  """``sample_multistate_poe_campaign_row`` stamps ``seed_hash_schema`` & optional ``seed_scope_key`` only in grid mode."""
+  with tempfile.TemporaryDirectory() as tmpdir:
+    grid_default_dir = Path(tmpdir) / "poe_grid_default"
+    spec_default = _poe_spec(grid_default_dir)
+    with patch.object(multistate_poe, "sample_multistate_poe_bead", _fake_bead):
+      multistate_poe.sample_multistate_poe_campaign_row(spec_default)
+    default_root = zarr.open_group(str(grid_default_dir), mode="r")
+    assert default_root.attrs["seed_hash_schema"] == "grid_v1"
+    assert "seed_scope_key" not in default_root.attrs
+    lineage_default = _resolve_grid_lineage(spec_default)
+    assert lineage_default is not None
+    assert default_root.attrs["grid_job_seed_hash"] == _grid_job_seed_hash(
+      spec_default,
+      lineage_default,
+    )
+
+    grid_scoped_dir = Path(tmpdir) / "poe_grid_scoped"
+    spec_scoped = _poe_spec(grid_scoped_dir, seed_scope_key="poe_pair:rep0")
+    with patch.object(multistate_poe, "sample_multistate_poe_bead", _fake_bead):
+      multistate_poe.sample_multistate_poe_campaign_row(spec_scoped)
+    scoped_root = zarr.open_group(str(grid_scoped_dir), mode="r")
+    assert scoped_root.attrs["seed_hash_schema"] == "seed_scope_v1"
+    assert scoped_root.attrs["seed_scope_key"] == "poe_pair:rep0"
+    lineage_scoped = _resolve_grid_lineage(spec_scoped)
+    assert lineage_scoped is not None
+    assert scoped_root.attrs["grid_job_seed_hash"] == _grid_job_seed_hash(
+      spec_scoped,
+      lineage_scoped,
+    )
+    assert scoped_root.attrs["grid_job_seed_hash"] != default_root.attrs["grid_job_seed_hash"]
+
+    nongrid_dir = Path(tmpdir) / "poe_nongrid"
+    nongrid_spec = SamplingSpecification(
+      inputs=["state_a.pdb", "state_b.pdb"],
+      batch_size=2,
+      grid_mode=False,
+      num_samples=3,
+      samples_chunk_size=3,
+      return_logits=False,
+      output_h5_path=str(nongrid_dir),
+      multi_state_strategy="product",
+    )
+    with patch.object(multistate_poe, "sample_multistate_poe_bead", _fake_bead):
+      multistate_poe.sample_multistate_poe_campaign_row(nongrid_spec)
+    nongrid_root = zarr.open_group(str(nongrid_dir), mode="r")
+    assert "seed_hash_schema" not in nongrid_root.attrs
+    assert "seed_scope_key" not in nongrid_root.attrs
+    assert "grid_job_seed_hash" not in nongrid_root.attrs

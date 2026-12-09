@@ -35,7 +35,7 @@ from xtrax.run import (
 )
 
 # campaign manifest functions are implemented in this module (see build_manifest_row et al.)
-from aminx.host._sampling_grid_lineage import _SEED_HASH_SCHEMA_PIN
+from aminx.host._sampling_grid_lineage import _SEED_HASH_SCHEMA_PIN, _SEED_SCOPE_SCHEMA_PIN
 from aminx.host.family_driver import FAMILY_DRIVERS, refuse_driver_family
 from aminx.host.plan import HoistedTopologyExecutor  # noqa: TID251
 from aminx.host.runner import sample, score
@@ -312,6 +312,9 @@ def build_manifest_row(
     hash_payload["checkpoint_id"] = backend_arm.checkpoint_id
     if backend_arm.family_options:
       hash_payload["family_options"] = dict(backend_arm.family_options)
+  seed_scope_key = getattr(spec, "seed_scope_key", None)
+  if seed_scope_key is not None:
+    hash_payload["seed_scope_key"] = seed_scope_key
   row_hash = hashlib.sha256(canonical_json_bytes(hash_payload)).hexdigest()
   return {
     "manifest_row_hash": row_hash,
@@ -1363,7 +1366,12 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
     for k, v in sampling_spec_payload.items()
     if k not in ("output_h5_path", "output_path", "output_zarr_path")
     and not _is_inactive_pssm_default(k, v)
+    and not (k == "seed_scope_key" and v is None)
   }
+  seed_scope_key = sampling_spec_payload.get("seed_scope_key")
+  seed_hash_schema_pin = (
+    _SEED_SCOPE_SCHEMA_PIN if seed_scope_key is not None else _SEED_HASH_SCHEMA_PIN
+  )
   components: dict[str, Any] = {
     "spec_sha256": hashlib.sha256(canonical_json_bytes(spec_without_output)).hexdigest(),
     "inputs": [_hash_input_entry(entry) for entry in _normalize_inputs(sampling_spec_payload.get("inputs", []))]
@@ -1374,7 +1382,7 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
       "manifest_row_schema": MANIFEST_ROW_SCHEMA_VERSION,
       "sampling_schema": SAMPLING_SCHEMA_VERSION,
       "grid_schema": GRID_SCHEMA_VERSION,
-      "seed_hash_schema_pin": _SEED_HASH_SCHEMA_PIN,
+      "seed_hash_schema_pin": seed_hash_schema_pin,
       "numerics_epoch": SAMPLING_NUMERICS_EPOCH,
     },
   }

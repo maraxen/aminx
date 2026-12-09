@@ -354,22 +354,41 @@ def test_pssm_inactive_defaults_match_default_unit_input_hash() -> None:
 
 
 @pytest.mark.parametrize("row_name", list(_GOLDEN_ROWS))
-def test_planted_unfiltered_seed_scope_key_null_moves_unit_input_hash(row_name: str) -> None:
-  """Planted control: an unfiltered ``seed_scope_key: null`` moves every unit input hash.
-
-  Once S1 lands and filters ``seed_scope_key: None`` out of ``spec_without_output``, S1 will
-  replace/split this control to verify an unfiltered sentinel key (or raw ``spec_sha256``
-  without the filter) moves the hash while ``seed_scope_key: None`` preserves the golden hash.
-  """
+def test_planted_unfiltered_sentinel_moves_unit_input_hash_while_seed_scope_none_preserves_it(
+  row_name: str,
+) -> None:
+  """Planted control: ``seed_scope_key=None`` preserves every S0 golden hash; an unfiltered key moves it."""
   payload, _, _, _ = _build_row(row_name)
-  unfiltered_hash, _ = compute_unit_input_hash({**payload, "seed_scope_key": None})
-  assert unfiltered_hash != _GOLDEN_ROWS[row_name]["unit_input_hash"]
+  assert "seed_scope_key" in payload
+  assert payload["seed_scope_key"] is None
+
+  filtered_hash, filtered_components = compute_unit_input_hash(payload)
+  assert filtered_hash == _GOLDEN_ROWS[row_name]["unit_input_hash"]
+  assert filtered_components["versions"]["seed_hash_schema_pin"] == "grid_v1"
+
+  unfiltered_sentinel_hash, _ = compute_unit_input_hash(
+    {**payload, "_s1_unfiltered_sentinel": None},
+  )
+  assert unfiltered_sentinel_hash != _GOLDEN_ROWS[row_name]["unit_input_hash"]
 
 
 def test_resume_across_field_baseline_and_planted_mismatch(tmp_path: Path) -> None:
-  """Baseline ``T-resume-across-field`` probe on an epoch-5 ``grid_v1`` Zarr store + v3 marker."""
+  """``T-resume-across-field`` probe on an epoch-5 ``grid_v1`` Zarr store + v3 marker.
+
+  Writes a v3 done marker from a legacy pre-S1 payload (no ``seed_scope_key`` key), then
+  validates resume under the post-S1 ``SamplingSpecification(..., seed_scope_key=None)``
+  payload, and asserts planted controls (unfiltered sentinel and active ``seed_scope_key``)
+  still raise ``InputHashMismatchError``.
+  """
   payload, _, _, manifest_row = _build_row("proteinmpnn_default")
-  unit_hash, components = compute_unit_input_hash(payload)
+  assert "seed_scope_key" in payload
+  assert payload["seed_scope_key"] is None
+
+  legacy_payload = {k: v for k, v in payload.items() if k != "seed_scope_key"}
+  legacy_hash, legacy_components = compute_unit_input_hash(legacy_payload)
+  assert legacy_hash == _GOLDEN_ROWS["proteinmpnn_default"]["unit_input_hash"]
+  assert legacy_components["versions"]["seed_hash_schema_pin"] == "grid_v1"
+
   store_path = _make_store(tmp_path)
   marker_path = _done_marker_path(store_path)
 
@@ -380,26 +399,45 @@ def test_resume_across_field_baseline_and_planted_mismatch(tmp_path: Path) -> No
     attempt_id="s0_attempt_1",
     content_digest_sha256=zarr_content_digest(store_path),
     lock_backend="local_fs",
-    input_hash=unit_hash,
-    input_hash_components=components,
+    input_hash=legacy_hash,
+    input_hash_components=legacy_components,
   )
   marker = _read_done_marker(marker_path)
   assert marker is not None
+
+  post_s1_hash, post_s1_components = compute_unit_input_hash(payload)
+  assert post_s1_hash == legacy_hash
+  assert post_s1_components["versions"]["seed_hash_schema_pin"] == "grid_v1"
 
   _validate_done_marker(
     marker=marker,
     marker_path=marker_path,
     output_h5_path=store_path,
     manifest_row_hash=manifest_row["manifest_row_hash"],
-    input_hash=unit_hash,
+    input_hash=post_s1_hash,
   )
 
-  unfiltered_hash, _ = compute_unit_input_hash({**payload, "seed_scope_key": None})
+  unfiltered_sentinel_hash, _ = compute_unit_input_hash(
+    {**payload, "_s1_unfiltered_sentinel": None},
+  )
   with pytest.raises(InputHashMismatchError, match="different inputs"):
     _validate_done_marker(
       marker=marker,
       marker_path=marker_path,
       output_h5_path=store_path,
       manifest_row_hash=manifest_row["manifest_row_hash"],
-      input_hash=unfiltered_hash,
+      input_hash=unfiltered_sentinel_hash,
+    )
+
+  scoped_hash, scoped_components = compute_unit_input_hash(
+    {**payload, "seed_scope_key": "contrast_rep_0"},
+  )
+  assert scoped_components["versions"]["seed_hash_schema_pin"] == "seed_scope_v1"
+  with pytest.raises(InputHashMismatchError, match="different inputs"):
+    _validate_done_marker(
+      marker=marker,
+      marker_path=marker_path,
+      output_h5_path=store_path,
+      manifest_row_hash=manifest_row["manifest_row_hash"],
+      input_hash=scoped_hash,
     )

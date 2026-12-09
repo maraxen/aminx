@@ -10,6 +10,8 @@ import numpy as np
 from xtrax.run import ZarrStagingSink, derive_sink_spec
 
 from aminx.host._sampling_grid_lineage import (
+  _SEED_HASH_SCHEMA_PIN,
+  _SEED_SCOPE_SCHEMA_PIN,
   _grid_iteration_arrays,
   _grid_job_seed_hash,
   _grid_manifest_row_hash,
@@ -81,6 +83,12 @@ def _sample_streaming(
   """
   refuse_driver_family(spec, surface="streaming")
   grid_lineage = _resolve_grid_lineage(spec)
+  if grid_lineage is None and spec.seed_scope_key is not None:
+    msg = (
+      "seed_scope_key requires grid_mode=True (non-None grid_lineage); "
+      "refusing to silently ignore seed_scope_key on a non-grid streaming run."
+    )
+    raise ValueError(msg)
   canonical_structure_ids = _canonical_structure_ids_for_spec(spec)
   resolved_structure_ids: list[str] = []
   total_num_samples = resolve_target_samples(spec, grid_lineage=grid_lineage)
@@ -172,6 +180,11 @@ def _sample_streaming(
     # output path; this one is pinned to `_SEED_HASH_SCHEMA_PIN` and addresses the PRNG.
     # The two are deliberately decoupled and must both be recorded.
     root_attrs["grid_job_seed_hash"] = _grid_job_seed_hash(spec, grid_lineage)
+    root_attrs["seed_hash_schema"] = (
+      _SEED_SCOPE_SCHEMA_PIN if spec.seed_scope_key is not None else _SEED_HASH_SCHEMA_PIN
+    )
+    if spec.seed_scope_key is not None:
+      root_attrs["seed_scope_key"] = spec.seed_scope_key
     iteration_ids, iteration_starts, iteration_counts = _grid_iteration_arrays(
       grid_lineage,
       chunk_size=chunk_size,

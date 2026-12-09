@@ -135,6 +135,7 @@ class GridLineageConfig(eqx.Module):
   chunk_id: int | None = eqx.field(static=True)
   sample_start: int | None = eqx.field(static=True)
   sample_count: int | None = eqx.field(static=True)
+  seed_scope_key: str | None = eqx.field(static=True, default=None)
 
 
 class PrecisionConfig(eqx.Module):
@@ -652,6 +653,7 @@ def build_run_spec(spec: object) -> RunSpec:
     chunk_id=getattr(spec, "chunk_id", None),
     sample_start=getattr(spec, "sample_start", None),
     sample_count=getattr(spec, "sample_count", None),
+    seed_scope_key=getattr(spec, "seed_scope_key", None),
   )
 
   precision_config = PrecisionConfig(compute=_run_spec_precision_compute(spec))

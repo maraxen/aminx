@@ -141,10 +141,16 @@ def _placeholder_run_spec(
 
 def run_spec_portable_to_dict(run_spec: RunSpec) -> dict[str, Any]:
   """Export JSON-native fields from ``run_spec`` (static scalar subset only)."""
-  # Guard: grid_mode runs are not representable in v2 portable format
+  # Guard: grid_mode and seed_scope_key runs are not representable in v2 portable format
   if run_spec.grid.grid_mode:
     msg = (
       "[portable_run_spec] grid_mode runs are not representable in the v2 portable "
+      "wire format (v3 not yet defined); use the full spec_json (campaign) path instead."
+    )
+    raise ValueError(msg)
+  if run_spec.grid.seed_scope_key is not None:
+    msg = (
+      "[portable_run_spec] seed_scope_key runs are not representable in the v2 portable "
       "wire format (v3 not yet defined); use the full spec_json (campaign) path instead."
     )
     raise ValueError(msg)
