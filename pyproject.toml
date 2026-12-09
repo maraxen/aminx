@@ -305,7 +305,7 @@ lint = [
     "ruff",
     "ty",
     # Optional JAX static checks (PyPI). Not a merge gate — run locally when debugging perf/JIT.
-    "jaxlint>=0.1.0a1",
+    "jaxlint>=0.4.4",
     # Provides the `sg` binary. tests/lint/test_potts_import_boundary.py and
     # tests/lint/test_rs6b_flat_field_gate.py SKIP without it.
     "ast-grep-cli>=0.45",

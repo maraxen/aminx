@@ -257,7 +257,7 @@ dev = [
     { name = "dm-tree", specifier = ">=0.1.8" },
     { name = "einops" },
     { name = "foldcomp" },
-    { name = "jaxlint", specifier = ">=0.1.0a1" },
+    { name = "jaxlint", specifier = ">=0.4.4" },
     { name = "matplotlib" },
     { name = "mdtraj" },
     { name = "myst-nb" },
@@ -293,7 +293,7 @@ docs = [
 ]
 lint = [
     { name = "ast-grep-cli", specifier = ">=0.45" },
-    { name = "jaxlint", specifier = ">=0.1.0a1" },
+    { name = "jaxlint", specifier = ">=0.4.4" },
     { name = "ruff" },
     { name = "ty" },
 ]
@@ -1928,16 +1928,16 @@ wheels = [
 
 [[package]]
 name = "jaxlint"
-version = "0.1.0a1"
+version = "0.4.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "griffe", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "rich", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "typer", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/92/23/b9f99ec1d956e43cacf17c3c029186af6fd1e163970bb3e1110251b3638e/jaxlint-0.1.0a1.tar.gz", hash = "sha256:2190ccfcb75f991c450726952ec02b870d17de7eabf30f02287ffe4f7a1ec7ca", size = 221486, upload-time = "2026-05-06T15:11:47.101Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b7/30/1900c0414b9c6fda5595473f3ed608bfb84188f84bbb0ede3df27280a265/jaxlint-0.4.4.tar.gz", hash = "sha256:eb15bea7f6a2c5441e82c554aeee66adbafb443d3c65340e6f9121db650ac675", size = 370907, upload-time = "2026-11-13T15:24:51.845Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b8/78/b950dcbbc31956c7fc238e4754792977bd435fc21ae37241c878eb58bc0f/jaxlint-0.1.0a1-py3-none-any.whl", hash = "sha256:d6ddebd24f58524ce49c8ee49dff33fc20139267801f9032674ad61f81d55e0c", size = 44728, upload-time = "2026-05-06T15:11:45.886Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/14/42589295e5267145888b7409fb7696b165cbc22693e610cb19799a12b807/jaxlint-0.4.4-py3-none-any.whl", hash = "sha256:4bf5693c5ff2fe3d9a0b911982620fae923485760f83318d294132a27339ce0b", size = 154911, upload-time = "2026-11-13T15:24:50.074Z" },
 ]
 
 [[package]]
