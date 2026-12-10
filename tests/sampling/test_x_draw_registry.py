@@ -289,8 +289,10 @@ FAMILY_EVIDENCE: dict[str, tuple[tuple[str, str, str], ...]] = {
     ("families/protonpotts_mpnn/decode.py", "_unknown_mask", ".at[PROTONPOTTS_V6.x_index].set(1.0)"),
   ),
   "families/protonpotts_mpnn/ph_methods.py::_gibbs_sweep.step": (
-    ("families/protonpotts_mpnn/ph_methods.py", "_gibbs_sweep.step", "row = jnp.where(valid, row, jnp.inf)"),
+    ("families/protonpotts_mpnn/ph_methods.py", "_gibbs_sweep.step", "valid_pos = valid[position] if valid.ndim == 2 else valid"),
+    ("families/protonpotts_mpnn/ph_methods.py", "_gibbs_sweep.step", "row = jnp.where(valid_pos, row, jnp.inf)"),
     ("families/protonpotts_mpnn/ph_methods.py", "design_methods", "valid_token_mask(config.forbidden_tokens)"),
+    ("families/protonpotts_mpnn/ph_plan.py", "apply_omit_to_valid_mask", "combined = base[None, :] & (~omitted)"),
     ("families/protonpotts_mpnn/ph_plan.py", "valid_token_mask", "mask[_INDEX[_UNK_SYMBOL]] = False"),
   ),
   "families/protonpotts_mpnn/ph_methods.py::pick_probs": (
@@ -302,17 +304,27 @@ FAMILY_EVIDENCE: dict[str, tuple[tuple[str, str, str], ...]] = {
     (
       "families/protonpotts_mpnn/ph_methods.py",
       "masked_infill",
-      "score = np.where(ctx.valid, score, score.dtype.type(np.inf))",
+      "valid_i = ctx.valid_at(i)",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_methods.py",
+      "masked_infill",
+      "score = np.where(valid_i, score, score.dtype.type(np.inf))",
     ),
     (
       "families/protonpotts_mpnn/ph_methods.py",
       "score_at",
-      "return np.where(ctx.valid, e_stab, e_stab.dtype.type(np.inf))",
+      "valid_i = ctx.valid_at(i)",
     ),
     (
       "families/protonpotts_mpnn/ph_methods.py",
       "score_at",
-      "return np.where(ctx.valid, score, score.dtype.type(np.inf))",
+      "return np.where(valid_i, e_stab, e_stab.dtype.type(np.inf))",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_methods.py",
+      "score_at",
+      "return np.where(valid_i, score, score.dtype.type(np.inf))",
     ),
     (
       "families/protonpotts_mpnn/ph_methods.py",
@@ -321,18 +333,24 @@ FAMILY_EVIDENCE: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     (
       "families/protonpotts_mpnn/ph_plan.py",
+      "apply_omit_to_valid_mask",
+      "combined = base[None, :] & (~omitted)",
+    ),
+    (
+      "families/protonpotts_mpnn/ph_plan.py",
       "valid_token_mask",
       "mask[_INDEX[_UNK_SYMBOL]] = False",
     ),
   ),
   "families/protonpotts_mpnn/ph_descent.py::select_joint": (
-    ("families/protonpotts_mpnn/ph_descent.py", "_allowed_tokens", "member & valid_tokens[None, :]"),
+    ("families/protonpotts_mpnn/ph_descent.py", "_allowed_tokens", "(member & valid_row) | (~member & first_only)"),
     ("families/protonpotts_mpnn/ph_descent.py", "_joint", "jnp.where(allowed[b], 0.0, jnp.inf)"),
+    ("families/protonpotts_mpnn/ph_plan.py", "apply_omit_to_valid_mask", "combined = base[None, :] & (~omitted)"),
     ("families/protonpotts_mpnn/ph_plan.py", "valid_token_mask", "mask[_INDEX[_UNK_SYMBOL]] = False"),
   ),
   "families/protonpotts_mpnn/ph_export.py::make_visit.visit": (
     ("families/protonpotts_mpnn/ph_export.py", "make_visit.visit", "ph_descent.block_objective("),
-    ("families/protonpotts_mpnn/ph_descent.py", "_allowed_tokens", "member & valid_tokens[None, :]"),
+    ("families/protonpotts_mpnn/ph_descent.py", "_allowed_tokens", "(member & valid_row) | (~member & first_only)"),
   ),
   "families/fampnn/sampler.py::categorical_inverse_cdf": (
     ("families/fampnn/sampler.py", "mask_logits_and_scale", "logits = logits.at[..., X_TOKEN].set(_X_LOGIT)"),
