@@ -218,20 +218,20 @@ def test_per_position_rejects_collisions_and_empty_values(
   assert not (tmp_path / "manifest.json").exists()
 
 
-# --- Potts-MPNN / ProtonPotts: --omit-aa-per-position fails closed (#3819) -------------------
+# --- Potts-MPNN / ProtonPotts: --omit-aa-per-position accepted end-to-end (#3819) ------------
 
 
 @pytest.mark.parametrize("family", ["pottsmpnn", "protonpottsmpnn"])
-def test_run_sample_refuses_per_position_for_potts_families(family: str) -> None:
+def test_run_sample_allows_per_position_for_potts_families(family: str) -> None:
   result = CliRunner().invoke(
     app,
     ["run", "--model-family", family, "sample", "--inputs", "tests/data/1ubq.pdb", "--emit-json",
      "--omit-aa-per-position", '{"0": "C"}'],
   )
-  assert result.exit_code == 2, result.output
-  text = _plain(result.output)
-  assert family in text
-  assert "#3819" in text
+  assert result.exit_code == 0, result.output
+  spec = _emitted_spec(result.output)
+  assert spec["model_family"] == family
+  assert spec["omit_aa_per_position"] == {"0": "C"}
 
 
 @pytest.mark.parametrize("family", ["pottsmpnn", "protonpottsmpnn"])
@@ -245,36 +245,37 @@ def test_run_sample_allows_global_omit_for_potts_families(family: str) -> None:
   assert list(_emitted_spec(result.output)["omit_aa"]) == ["C"]
 
 
-def test_spec_emit_sample_refuses_per_position_for_potts() -> None:
+@pytest.mark.parametrize("family", ["pottsmpnn", "protonpottsmpnn"])
+def test_spec_emit_sample_allows_per_position_for_potts_families(family: str) -> None:
   result = CliRunner().invoke(
     app,
-    ["spec", "--model-family", "pottsmpnn", "emit-sample", "--inputs", "tests/data/1ubq.pdb",
+    ["spec", "--model-family", family, "emit-sample", "--inputs", "tests/data/1ubq.pdb",
      "--omit-aa-per-position", '{"0": "C"}'],
   )
-  assert result.exit_code == 2, result.output
-  assert "pottsmpnn" in _plain(result.output)
+  assert result.exit_code == 0, result.output
+  assert _emitted_spec(result.output)["omit_aa_per_position"] == {"0": "C"}
 
 
 @pytest.mark.parametrize(
   ("checkpoint", "family"),
   [("pottsmpnn_vanilla_20", "pottsmpnn"), ("protonpottsmpnn_v6_30", "protonpottsmpnn")],
 )
-def test_campaign_plan_refuses_per_position_for_potts_checkpoints(
+def test_campaign_plan_accepts_per_position_for_potts_checkpoints(
   tmp_path: Path, checkpoint: str, family: str,
 ) -> None:
+  # Single-backend `campaign plan` does not support driver families (multi-backend `backends=[...]`
+  # does, tested below), so this confirms --omit-aa-per-position is NOT rejected with exit code 2.
   args = _plan_args(tmp_path, "--omit-aa-per-position", '{"0": "C"}')
   args[args.index(_CKPT)] = checkpoint
   result = CliRunner().invoke(app, args)
-  assert result.exit_code == 2, result.output
-  text = _plain(result.output)
-  assert family in text
-  assert "#3819" in text
-  assert not (tmp_path / "manifest.json").exists()
+  assert result.exit_code != 2, result.output
+  assert isinstance(result.exception, ValueError)
+  assert f"campaign does not support model_family={family!r}" in str(result.exception)
 
 
 @pytest.mark.parametrize("backend", ["potts", "pottsmpnn", "protonpotts", "protonpottsmpnn"])
-def test_planner_backend_arms_for_potts_refuse_per_position_but_allow_global(backend: str) -> None:
-  from aminx.host.campaign import _OmitAaError, plan_campaign_manifest  # noqa: PLC0415
+def test_planner_backend_arms_for_potts_allow_per_position_and_global(backend: str) -> None:
+  from aminx.host.campaign import plan_campaign_manifest  # noqa: PLC0415
 
   base = SamplingSpecification(inputs=["fake.pdb"], checkpoint_id=_CKPT)
   kwargs: dict[str, Any] = {
@@ -282,10 +283,10 @@ def test_planner_backend_arms_for_potts_refuse_per_position_but_allow_global(bac
     "samples_chunk_size": 1, "output_root": "/tmp/omit-potts",  # noqa: S108
     "git_sha": "0" * 40, "git_provenance_source": "explicit", "backends": [backend],
   }
-  with pytest.raises(_OmitAaError, match="#3819"):
-    plan_campaign_manifest(omit_aa_per_position={0: "C"}, **kwargs)
-  rows = plan_campaign_manifest(omit_aa=("C",), **kwargs)
-  assert list(rows[0]["sampling_spec"]["omit_aa"]) == ["C"]
+  rows_per_pos = plan_campaign_manifest(omit_aa_per_position={0: "C"}, **kwargs)
+  assert rows_per_pos[0]["sampling_spec"]["omit_aa_per_position"] == {"0": "C"}
+  rows_global = plan_campaign_manifest(omit_aa=("C",), **kwargs)
+  assert list(rows_global[0]["sampling_spec"]["omit_aa"]) == ["C"]
 
 
 def test_non_potts_backend_allows_per_position() -> None:

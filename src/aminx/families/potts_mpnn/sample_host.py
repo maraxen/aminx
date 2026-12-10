@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -271,6 +271,107 @@ def _split_bias(
   raise ValueError(msg)
 
 
+def _spec_omit_aa(spec: Any) -> tuple[str, ...]:  # noqa: ANN401
+  raw = getattr(spec, "omit_aa", None)
+  if raw is None:
+    sampling = getattr(getattr(spec, "run_spec", None), "sampling", None)
+    raw = getattr(sampling, "omit_aa", ()) if sampling is not None else ()
+  if isinstance(raw, str):
+    return (raw,) if raw else ()
+  return tuple(str(token) for token in (raw or ()))
+
+
+def _spec_omit_aa_per_position(spec: Any) -> Mapping[Any, Any] | None:  # noqa: ANN401
+  raw = getattr(spec, "omit_aa_per_position", None)
+  if raw is None:
+    sampling = getattr(getattr(spec, "run_spec", None), "sampling", None)
+    raw = getattr(sampling, "omit_aa_per_position", None) if sampling is not None else None
+  return raw
+
+
+def _apply_omit_aa(
+  spec: Any,  # noqa: ANN401
+  *,
+  l_total: int,
+  tied_pos: tuple[tuple[int, ...], ...],
+  bias_by_res: np.ndarray,
+  omit_aa_mask: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+  """Compile ``spec.omit_aa`` and ``spec.omit_aa_per_position`` onto Potts host arrays.
+
+  Global ``omit_aa`` populates the ``(V,)`` ``omit`` indicator (pre-softmax ``-1e8``).
+  Per-position ``omit_aa_per_position`` sets both ``omit_aa_mask[pos, aa] = 1.0``
+  (post-softmax / post-PSSM zeroing) and ``bias_by_res[pos, aa] = -inf`` (pre-softmax
+  zeroing, preventing float32 underflow to ``0/0`` NaN at low/zero temperatures).
+  """
+  omit = np.zeros((len(_ALPHABET),), dtype=np.float32)
+  global_tokens = _spec_omit_aa(spec)
+  for index in omit_letter_indices(global_tokens):
+    omit[index] = 1.0
+
+  per_position = _spec_omit_aa_per_position(spec)
+  by_res = bias_by_res
+  mask = np.asarray(omit_aa_mask, dtype=np.float32).copy()
+  spec_per_pos = np.zeros((l_total, len(_ALPHABET)), dtype=bool)
+  has_per_pos = False
+
+  if per_position is not None:
+    if not isinstance(per_position, Mapping):
+      msg = f"omit_aa_per_position must be a Mapping[int, str], got {type(per_position).__name__}"
+      raise ValueError(msg)
+    for raw_pos, raw_letters in per_position.items():
+      if isinstance(raw_pos, bool):
+        msg = f"omit_aa_per_position key must be an integer, got {raw_pos!r}"
+        raise ValueError(msg)  # noqa: TRY004 -- user input validation, reported as ValueError
+      try:
+        position = int(raw_pos)
+      except (TypeError, ValueError) as exc:
+        msg = f"omit_aa_per_position key must be an integer, got {raw_pos!r}"
+        raise ValueError(msg) from exc
+      if position < 0 or position >= l_total:
+        msg = f"omit_aa_per_position key {position} is outside 0..{l_total - 1}"
+        raise ValueError(msg)
+      if isinstance(raw_letters, str):
+        tokens: Sequence[str] = (raw_letters,)
+      elif isinstance(raw_letters, Sequence) and not isinstance(raw_letters, (bytes, bytearray)):
+        tokens = tuple(str(tok) for tok in raw_letters)
+      else:
+        msg = (
+          f"omit_aa_per_position value for position {position} must be a string of amino acid "
+          f"letters, got {raw_letters!r}"
+        )
+        raise ValueError(msg)  # noqa: TRY004 -- user input validation, reported as ValueError
+      for index in omit_letter_indices(tokens):
+        spec_per_pos[position, index] = True
+        has_per_pos = True
+
+  if has_per_pos:
+    for group in tied_pos:
+      if any(0 <= member < l_total for member in group):
+        members = [member for member in group if 0 <= member < l_total]
+        group_omitted = np.any(spec_per_pos[members], axis=0)
+        if np.any(group_omitted):
+          spec_per_pos[members] |= group_omitted[None, :]
+    by_res = np.array(by_res, dtype=np.float32, copy=True)
+    mask[:l_total] = np.where(spec_per_pos, 1.0, mask[:l_total])
+    by_res[:l_total] = np.where(spec_per_pos, -np.inf, by_res[:l_total])
+
+  if np.any(omit > 0.0) or has_per_pos:
+    standard_count = len(POTTS_MPNN.standard_symbols)
+    effective_std_omit = (omit[:standard_count][None, :] > 0.0) | (
+      mask[:l_total, :standard_count] > 0.0
+    )
+    all_omitted = np.flatnonzero(np.all(effective_std_omit, axis=1))
+    if all_omitted.size > 0:
+      msg = (
+        "omit_aa and omit_aa_per_position omit all 20 standard amino acids at position(s) "
+        f"{all_omitted.tolist()}; at least one standard amino acid must remain allowed"
+      )
+      raise ValueError(msg)
+
+  return omit, by_res, mask
+
+
 def prepare_sample(
   features: PottsFeatures,
   parsed_chains: tuple[tuple[str, str], ...],
@@ -297,13 +398,17 @@ def prepare_sample(
     for index in np.asarray(fixed, dtype=np.int32).reshape(-1):
       if 0 <= int(index) < chain_m_pos.shape[0]:
         chain_m_pos[int(index)] = 0.0
-  omit = np.zeros((len(_ALPHABET),), dtype=np.float32)
-  for index in omit_letter_indices(tuple(getattr(spec, "omit_aa", ()) or ())):
-    omit[index] = 1.0
   bias, bias_by_res = _split_bias(
     getattr(spec, "bias", None),
     features.L_total,
     np.asarray(padded.bias_by_res, dtype=np.float32),
+  )
+  omit, bias_by_res, omit_aa_mask = _apply_omit_aa(
+    spec,
+    l_total=features.L_total,
+    tied_pos=features.tied_pos,
+    bias_by_res=bias_by_res,
+    omit_aa_mask=np.asarray(padded.omit_aa_mask, dtype=np.float32),
   )
   threshold = float(options.pssm_threshold)
   log_odds = np.asarray(padded.pssm_log_odds, dtype=np.float32)
@@ -351,7 +456,7 @@ def prepare_sample(
     pssm_coef=np.asarray(padded.pssm_coef, dtype=np.float32),
     pssm_bias=np.asarray(padded.pssm_bias, dtype=np.float32),
     pssm_log_odds_mask=(log_odds > threshold).astype(np.float32),
-    omit_aa_mask=np.asarray(padded.omit_aa_mask, dtype=np.float32),
+    omit_aa_mask=omit_aa_mask,
     loaded=loaded,
     name=features.name,
     l_total=features.L_total,

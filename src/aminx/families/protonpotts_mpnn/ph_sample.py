@@ -78,6 +78,26 @@ def _cdf_order() -> jax.Array:
   return jnp.asarray(np.argsort(convert.token_permutation()).astype(np.int32))
 
 
+def _omit_bias(omit_mask: np.ndarray | None, length: int, dtype: jnp.dtype) -> jax.Array:
+  """Build the ``(L, V)`` decoder logit bias (``-inf`` on omitted tokens, ``0.0`` elsewhere)."""
+  if omit_mask is None:
+    return jnp.zeros((length, PROTONPOTTS_V6.size), dtype=dtype)
+  omitted = np.asarray(omit_mask, dtype=bool)
+  if omitted.shape != (length, PROTONPOTTS_V6.size):
+    msg = f"omit_mask must have shape ({length}, {PROTONPOTTS_V6.size}), got {omitted.shape}"
+    raise ValueError(msg)
+  allowed = ~omitted
+  allowed[:, PROTONPOTTS_V6.x_index] = False
+  empty_positions = np.flatnonzero(~np.any(allowed, axis=1))
+  if empty_positions.size > 0:
+    msg = (
+      "omit_aa and omit_aa_per_position leave no valid non-X tokens at position(s) "
+      f"{empty_positions.tolist()}"
+    )
+    raise ValueError(msg)
+  return jnp.asarray(np.where(omitted, -np.inf, 0.0), dtype=dtype)
+
+
 def mpnn_sample_designs(
   model: PottsMPNN,
   graph_args: Sequence[jax.Array],
@@ -90,6 +110,7 @@ def mpnn_sample_designs(
   key: jax.Array | None = None,
   uniforms: np.ndarray | None = None,
   noise: np.ndarray | None = None,
+  omit_mask: np.ndarray | None = None,
 ) -> list[PHDesign]:
   """``config.samples_per_site`` whole-chain decoder samples of one structure, each scored by its Potts energy.
 
@@ -132,6 +153,7 @@ def mpnn_sample_designs(
 
   scored = cast_floating(model, dtype)
   decoder = ProtonPottsARDecode(layers=scored.mpnn.decoder.layers, w_s_embed=scored.mpnn.w_s_embed, w_out=scored.mpnn.w_out)
+  bias = _omit_bias(omit_mask, length, dtype)
   out = sample_rows(
     decoder,
     h_v,
@@ -142,7 +164,7 @@ def mpnn_sample_designs(
     jnp.asarray(native, dtype=jnp.int32),
     jnp.asarray(binder_mask),
     jnp.full((length,), UPSTREAM_SAMPLE_TEMPERATURE, dtype=dtype),
-    jnp.zeros((length, PROTONPOTTS_V6.size), dtype=dtype),
+    bias,
     draws_u,
     noise=draws_n,
     cdf_order=_cdf_order(),
