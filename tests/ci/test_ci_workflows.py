@@ -61,6 +61,10 @@ def test_ci_record_tested_tree_requires_pr_full_and_non_fork() -> None:
 def test_ci_already_tested_loads_from_base_commit_and_runs_slow_tests() -> None:
   ci = _load_workflow("ci.yml")
   already = ci["jobs"]["already-tested"]
+  perms = already.get("permissions", {})
+  assert perms.get("contents") == "read"
+  assert perms.get("pull-requests") == "read"
+  assert perms.get("statuses") == "read"
   run_script = "\n".join(s.get("run", "") for s in already["steps"])
   assert 'git show "$BASE:scripts/ci/ci_already_tested.py"' in run_script
   slow = ci["jobs"]["slow-tests"]
