@@ -363,6 +363,19 @@ def _resolve_backend_fields(
 
   if backend_key in _GENERIC_AMINX_BACKENDS:
     if explicit_family is not None:
+      if (
+        base_spec is not None
+        and base_spec.checkpoint_id is not None
+        and base_spec.model_family != explicit_family
+        and "checkpoint_id" not in params
+      ):
+        msg = (
+          f"ManifestRow({row.job_id!r}) switches model_family from "
+          f"base_spec.model_family={base_spec.model_family!r} to {explicit_family!r} "
+          f"without overriding checkpoint_id (base_spec.checkpoint_id={base_spec.checkpoint_id!r}). "
+          "Pass an explicit checkpoint_id in row.parameters or use a backend shorthand arm."
+        )
+        raise ValueError(msg)
       out["model_family"] = explicit_family
     elif "checkpoint_id" in params and base_spec is not None:
       # Re-derive model_family from the arm's checkpoint_id rather than keeping a stale base_spec family.
@@ -374,6 +387,19 @@ def _resolve_backend_fields(
       msg = (
         f"ManifestRow({row.job_id!r}) has conflicting arm_backend={backend_key!r} and "
         f"parameters['model_family']={explicit_family!r}."
+      )
+      raise ValueError(msg)
+    if (
+      base_spec is not None
+      and base_spec.checkpoint_id is not None
+      and base_spec.model_family != backend_key
+      and "checkpoint_id" not in params
+    ):
+      msg = (
+        f"ManifestRow({row.job_id!r}) switches model_family from "
+        f"base_spec.model_family={base_spec.model_family!r} to arm_backend={backend_key!r} "
+        f"without overriding checkpoint_id (base_spec.checkpoint_id={base_spec.checkpoint_id!r}). "
+        "Pass an explicit checkpoint_id in row.parameters or use a backend shorthand arm."
       )
       raise ValueError(msg)
     out["model_family"] = backend_key
@@ -454,6 +480,7 @@ def _resolve_named_fixed_policy(
   param_tokens: Any,  # noqa: ANN401
   base_mask: Any,  # noqa: ANN401
   base_tokens: Any,  # noqa: ANN401
+  base_fixed_group: str | None,
   arm_length: int,
 ) -> tuple[Any, Any]:
   if fixed_arms is not None and policy_label in fixed_arms:
@@ -486,6 +513,13 @@ def _resolve_named_fixed_policy(
   if policy_label.endswith(".npy") or _looks_like_inline_arm_declaration(policy_label):
     return _resolve_arm(policy_label, policy_label, length=arm_length)
   if base_mask is not None and np.any(np.asarray(base_mask)):
+    if base_fixed_group is not None and base_fixed_group != policy_label:
+      msg = (
+        f"ManifestRow({row.job_id!r}) declares fixed_policy={policy_label!r}, which conflicts "
+        f"with base_spec.fixed_group={base_fixed_group!r}. Pass fixed_arms or an explicit "
+        "fixed_mask rather than silently reusing another policy's mask."
+      )
+      raise ValueError(msg)
     return base_mask, base_tokens
   msg = (
     f"ManifestRow({row.job_id!r}) declares fixed_policy={policy_label!r} without a "
@@ -569,6 +603,7 @@ def _resolve_fixed_controls_for_row(
     param_tokens=param_tokens,
     base_mask=base_mask,
     base_tokens=base_tokens,
+    base_fixed_group=base_spec.fixed_group if base_spec is not None else None,
     arm_length=arm_length,
   )
   if arm_mask is None or not np.any(np.asarray(arm_mask)):
@@ -834,12 +869,15 @@ def _build_payload_and_metadata(
         )
         raise ValueError(msg)
 
-  # Default batch_size for multistate PoE rows when caller did not specify one.
-  if len(resolved_inputs) > 1 and "batch_size" not in params and base_spec is None:
+  # Default batch_size for multistate PoE rows whenever not explicitly set in row.parameters
+  # (regardless of base_spec, since SamplingSpecification.batch_size defaults to 32 while
+  # sample_multistate_poe_bead requires spec.batch_size == len(spec.inputs)).
+  if len(resolved_inputs) > 1 and "batch_size" not in params:
     spec_overrides["batch_size"] = len(resolved_inputs)
 
-  # Keep driver-backed families' num_samples aligned with row.sample_count unless overridden.
-  if "num_samples" not in params and base_spec is None:
+  # ManifestRow.sample_count is authoritative for both stock and driver-backed families
+  # (run_family_driver reads spec.num_samples rather than spec.sample_count).
+  if "num_samples" not in params or params["num_samples"] is None:
     spec_overrides["num_samples"] = row.sample_count
 
   spec_overrides.update(

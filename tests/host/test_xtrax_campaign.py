@@ -891,3 +891,120 @@ def test_fixed_policy_inline_and_loud_validation_refusals() -> None:
   assert clean_payload["campaign_mode"] is True
   assert clean_payload["grid_mode"] is True
   assert clean_payload["job_id"] == "inline"
+
+
+def test_base_spec_interactions_poe_batch_size_driver_num_samples_and_cross_family_refusal() -> (
+  None
+):
+  """Regression tests for base_spec with PoE batch_size, driver num_samples, cross-family checkpoints, and fixed_group."""
+  # 1. base_spec with default batch_size=32 + multistate PoE row -> batch_size == len(inputs).
+  base_default = SamplingSpecification(
+    inputs=[_PDB_1UBQ],
+    checkpoint_id="ligandmpnn_v_32_020_25",
+  )
+  assert base_default.batch_size == 32
+  poe_row = build_manifest_row(
+    campaign_id="base_poe",
+    job_id="bead_01_arm_poe_chunk_000",
+    chunk_id=0,
+    sample_start=0,
+    sample_count=4,
+    target_input="bead_01",
+    arm_id="poe",
+    arm_backend="ligandmpnn",
+    seed=42,
+    parameters={
+      "inputs": ["state_a.pdb", "state_b.pdb"],
+      "multi_state_strategy": "product",
+      "temperature": 0.2,
+    },
+  )
+  poe_spec = spec_from_xtrax_row(poe_row, base_spec=base_default)
+  assert poe_spec.inputs == ["state_a.pdb", "state_b.pdb"]
+  assert poe_spec.batch_size == 2
+  assert poe_spec.num_samples == 4
+
+  # 2. base_spec (default num_samples=1) + driver-backed arm with sample_count=6 -> num_samples == 6.
+  base_driver = SamplingSpecification(inputs=[_PDB_1UBQ], checkpoint_id="caliby")
+  assert base_driver.num_samples == 1
+  driver_row = build_manifest_row(
+    campaign_id="base_driver",
+    job_id="1ubq_arm_caliby_chunk_000",
+    chunk_id=0,
+    sample_start=0,
+    sample_count=6,
+    target_input=_PDB_1UBQ,
+    arm_id="caliby_arm",
+    arm_backend="caliby",
+    seed=42,
+    parameters={"checkpoint_id": "caliby"},
+  )
+  driver_spec = spec_from_xtrax_row(driver_row, base_spec=base_driver)
+  assert driver_spec.model_family == "caliby"
+  assert driver_spec.num_samples == 6
+  assert driver_spec.sample_count == 6
+
+  # 3. Cross-family switch on base_spec without checkpoint_id override is refused loudly.
+  base_protein = SamplingSpecification(
+    inputs=[_PDB_1UBQ],
+    checkpoint_id="proteinmpnn_v_48_020",
+  )
+  cross_family_row = build_manifest_row(
+    campaign_id="cross_fam",
+    job_id="1ubq_arm_lig_chunk_000",
+    chunk_id=0,
+    sample_start=0,
+    sample_count=2,
+    target_input=_PDB_1UBQ,
+    arm_id="lig",
+    arm_backend="ligandmpnn",
+    seed=42,
+    parameters={},
+  )
+  with pytest.raises(ValueError, match="without overriding checkpoint_id"):
+    spec_from_xtrax_row(cross_family_row, base_spec=base_protein)
+
+  # Same cross-family switch WITH explicit checkpoint_id succeeds cleanly.
+  cross_family_explicit = build_manifest_row(
+    campaign_id="cross_fam",
+    job_id="1ubq_arm_lig_chunk_000",
+    chunk_id=0,
+    sample_start=0,
+    sample_count=2,
+    target_input=_PDB_1UBQ,
+    arm_id="lig",
+    arm_backend="ligandmpnn",
+    seed=42,
+    parameters={"checkpoint_id": "ligandmpnn_v_32_020_25"},
+  )
+  lig_spec = spec_from_xtrax_row(cross_family_explicit, base_spec=base_protein)
+  assert lig_spec.model_family == "ligandmpnn"
+  assert lig_spec.checkpoint_id == "ligandmpnn_v_32_020_25"
+
+  # 4. Symbolic fixed_policy cannot silently reuse base_spec.fixed_mask from another fixed_group.
+  base_with_mask = SamplingSpecification(
+    inputs=[_PDB_1UBQ],
+    checkpoint_id="proteinmpnn_v_48_020",
+    max_length=8,
+    fixed_mask=np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32),
+    fixed_group="triad_a",
+  )
+  mismatched_policy_row = _make_scoped_row(
+    job_id="mismatch_pol_chunk_000",
+    arm_id="arm_a",
+    seed_scope_key=None,
+    parameters={"max_length": 8, "fixed_policy": "triad_b"},
+  )
+  with pytest.raises(ValueError, match=r"conflicts with base_spec\.fixed_group"):
+    spec_from_xtrax_row(mismatched_policy_row, base_spec=base_with_mask)
+
+  matching_policy_row = _make_scoped_row(
+    job_id="match_pol_chunk_000",
+    arm_id="arm_a",
+    seed_scope_key=None,
+    parameters={"max_length": 8, "fixed_policy": "triad_a"},
+  )
+  matched_spec = spec_from_xtrax_row(matching_policy_row, base_spec=base_with_mask)
+  assert matched_spec.fixed_group == "triad_a"
+  assert matched_spec.fixed_mask is not None
+
