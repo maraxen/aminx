@@ -457,7 +457,9 @@ def test_chunked_pairs_reuse_the_executable_and_match_vmapped(monkeypatch: pytes
   (2.7-3.1 s per call at K=64, C=7, L=512 on GPU) once the planner chose to chunk.
   """
   import jax  # noqa: PLC0415
+  from xtrax.tiling import ChunkedMap  # noqa: PLC0415
 
+  from aminx.tiling import planner as tiling_planner  # noqa: PLC0415
   from aminx.tiling.memory_budget import MEMORY_BUDGET_ENV  # noqa: PLC0415
 
   compiles = [0]
@@ -470,8 +472,21 @@ def test_chunked_pairs_reuse_the_executable_and_match_vmapped(monkeypatch: pytes
   seqs = [_UBIQUITIN, _with_token(_UBIQUITIN, 5, "A")]
   vmapped = np.asarray(score(_spec(sequences_to_score=seqs, ar_masks=_masks(3, seed=5)))["logits"])
 
-  monkeypatch.setenv(MEMORY_BUDGET_ENV, "1")  # one pair per tile
+  # Budget must fit at least one pair (~30.85 MB at the 128-residue rung) because xtrax >= 0.4.1b12
+  # (#6941) fails closed with BudgetInfeasibleError when even batch_size=1 exceeds the budget, while
+  # staying below two pairs (~61.7 MB) so the planner selects ChunkedMap(batch_size=1).
+  observed_strategies: list[object] = []
+  real_plan_axis_strategy = tiling_planner.plan_axis_strategy
+
+  def _spy_plan_axis_strategy(*args: object, **kwargs: object) -> object:
+    strategy = real_plan_axis_strategy(*args, **kwargs)
+    observed_strategies.append(strategy)
+    return strategy
+
+  monkeypatch.setattr(tiling_planner, "plan_axis_strategy", _spy_plan_axis_strategy)
+  monkeypatch.setenv(MEMORY_BUDGET_ENV, str(40 * 1024 * 1024))  # fits 1 pair per tile
   chunked = np.asarray(score(_spec(sequences_to_score=seqs, ar_masks=_masks(3, seed=5)))["logits"])
+  assert observed_strategies == [ChunkedMap(batch_size=1)]
   np.testing.assert_allclose(chunked[..., :_L, :], vmapped[..., :_L, :], rtol=0, atol=_BATCH_ATOL)
   before = compiles[0]
   score(_spec(sequences_to_score=seqs, ar_masks=_masks(3, seed=6)))

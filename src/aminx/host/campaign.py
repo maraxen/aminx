@@ -1866,6 +1866,18 @@ def plan_campaign_manifest(  # noqa: PLR0915
 ) -> list[dict[str, Any]]:
   """Plan campaign rows for all library/fixed-arm/profile combinations.
 
+  .. deprecated::
+    **Frozen / deprecated legacy planner (#3984).** New campaigns should plan via
+    :func:`xtrax.campaign.plan_campaign` (content-addressed, arm-insertion-stable rows)
+    and bridge into ``aminx`` through :mod:`aminx.host.xtrax_campaign`
+    (:func:`~aminx.host.xtrax_campaign.rows_from_xtrax`,
+    :func:`~aminx.host.xtrax_campaign.spec_from_xtrax_row`,
+    :func:`~aminx.host.xtrax_campaign.attach_client_input_hashes`,
+    :func:`~aminx.host.xtrax_campaign.make_aminx_unit_fn`, and
+    :func:`~aminx.host.xtrax_campaign.audit_aminx_campaign_seed_policy`).
+    This legacy entrypoint is retained unmodified for existing manifests and S0/S1
+    backward-compatibility goldens; do not add new features here.
+
   Parameters
   ----------
   base_spec : SamplingSpecification

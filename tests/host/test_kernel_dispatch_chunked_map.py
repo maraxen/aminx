@@ -32,9 +32,10 @@ def test_chunked_strategies_keep_their_tile(seen_batch_sizes):
     assert seen_batch_sizes == [3]
 
 
-def test_chunked_map_zero_batch_size_normalizes_to_none(seen_batch_sizes):
-    kernel_dispatch._dispatch_axis(ChunkedMap(batch_size=0), lambda x: x, jnp.zeros((6,)))
-    assert seen_batch_sizes == [None]
+def test_chunked_map_zero_batch_size_refused_by_xtrax():
+    """xtrax >= 0.4.1b12 (#6941) refuses non-positive ChunkedMap.batch_size at construction."""
+    with pytest.raises(ValueError, match="positive int"):
+        ChunkedMap(batch_size=0)
 
 
 def test_unrecognised_name_takes_the_unchunked_fallback(seen_batch_sizes):

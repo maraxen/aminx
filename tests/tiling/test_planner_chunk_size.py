@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from xtrax.tiling import AxisSpec, ChunkedMap, Vmap
+from xtrax.tiling import AxisSpec, BudgetInfeasibleError, ChunkedMap, Vmap
 
 import aminx.tiling.planner as planner_mod
 from aminx.model import Aminx
@@ -61,23 +61,31 @@ def test_over_budget_axis_gets_a_real_tile_by_default(
   assert strategy.batch_size >= 1
   assert strategy.batch_size < cardinality
   # The same budget the planner resolves (an explicit env budget is used as given).
-  assert strategy.batch_size * _PER_PAIR <= resolve_memory_budget_bytes(headroom=0.8)
-  assert (strategy.batch_size + 1) * _PER_PAIR > resolve_memory_budget_bytes(headroom=0.8)
-
-
-def test_single_element_over_budget_floors_tile_at_one() -> None:
-  """Even when one element exceeds the entire budget, batch_size is floored at 1 (never 0)."""
-  strategy = plan_axis_strategy(
-    N_CANDIDATES,
-    8,
-    None,
-    activation_bytes_per_element=_BUDGET * 2,
+  budget_bytes = resolve_memory_budget_bytes(headroom=0.8)
+  assert strategy.batch_size * _PER_PAIR <= budget_bytes
+  # xtrax >= 0.4.1b12 (#6941) aligns tiles to axis_template.tile_granularity (flooring at 1 when
+  # raw_tile < tile_granularity, e.g. N_RESIDUES with tile_granularity=128).
+  next_aligned_tile = (
+    strategy.batch_size + 1
+    if axis_template.tile_granularity <= 1
+    else max(axis_template.tile_granularity, strategy.batch_size + axis_template.tile_granularity)
   )
-  assert strategy == ChunkedMap(batch_size=1)
+  assert next_aligned_tile * _PER_PAIR > budget_bytes
 
 
-def test_explicit_size_unsized_tiles_false_preserves_zero_fallback() -> None:
-  """Backward-compat opt-out: size_unsized_tiles=False returns xtrax's raw batch_size=0."""
+def test_single_element_over_budget_raises_infeasible() -> None:
+  """xtrax >= 0.4.1b12 (#6941) fails closed with BudgetInfeasibleError when even 1 element exceeds budget."""
+  with pytest.raises(BudgetInfeasibleError):
+    plan_axis_strategy(
+      N_CANDIDATES,
+      8,
+      None,
+      activation_bytes_per_element=_BUDGET * 2,
+    )
+
+
+def test_explicit_size_unsized_tiles_false_still_gets_xtrax_positive_tile() -> None:
+  """xtrax >= 0.4.1b12 (#6941) sizes unsized axes natively, never returning batch_size=0."""
   strategy = plan_axis_strategy(
     N_CANDIDATES,
     448,
@@ -85,7 +93,9 @@ def test_explicit_size_unsized_tiles_false_preserves_zero_fallback() -> None:
     activation_bytes_per_element=_PER_PAIR,
     size_unsized_tiles=False,
   )
-  assert strategy == ChunkedMap(batch_size=0)
+  assert isinstance(strategy, ChunkedMap)
+  assert 1 <= strategy.batch_size < 448
+  assert strategy.batch_size * _PER_PAIR <= _BUDGET
 
 
 def test_axis_that_fits_stays_vmapped() -> None:
@@ -188,11 +198,11 @@ def test_conditional_logits_legacy_callers_handle_tight_budget_tiles(
   ref_logits = dec_fn(ref_enc, candidates, ar_mask=ar_mask)
   assert untiled_decisions == [Vmap(), Vmap()]
 
-  # Tight budget: decode activation_bytes = 8 * 21 * 4 = 672 bytes -> budget=1500 gives tile=2
-  # for decode (5 % 2 == 1 ragged tail!) and tile=1 for encode (activation_bytes = 53248).
+  # Tight feasible budgets: encode activation_bytes = 53248 -> budget=60000 gives tile=1;
+  # decode activation_bytes = 8 * 21 * 4 = 672 -> budget=1500 gives tile=2 (5 % 2 == 1 ragged tail!).
   tiled_decisions: list[Any] = []
   _spy_planner(monkeypatch, conditional_logits, tiled_decisions)
-  monkeypatch.setenv(MEMORY_BUDGET_ENV, "1500")
+  monkeypatch.setenv(MEMORY_BUDGET_ENV, "60000")
   tiled_enc = enc_fn(
     coords,
     mask,
@@ -201,6 +211,7 @@ def test_conditional_logits_legacy_callers_handle_tight_budget_tiles(
     replicate_keys,
     backbone_noise=jnp.float32(0.1),
   )
+  monkeypatch.setenv(MEMORY_BUDGET_ENV, "1500")
   tiled_logits = dec_fn(tiled_enc, candidates, ar_mask=ar_mask)
 
   assert len(tiled_decisions) == 2

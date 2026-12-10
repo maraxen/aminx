@@ -106,10 +106,13 @@ def test_different_batch_size_is_a_different_executable_and_still_correct():
 
 
 def test_chunk_batch_size_reads_strategy_and_returns_none_for_vmap():
-  """``_chunk_batch_size`` reads ChunkedMap.batch_size, normalizing 0 and Vmap to None."""
+  """``_chunk_batch_size`` reads ChunkedMap.batch_size and normalizes Vmap to None."""
+  import pytest  # noqa: PLC0415
+
   assert _chunk_batch_size(ChunkedMap(batch_size=35)) == 35
-  assert _chunk_batch_size(ChunkedMap(batch_size=0)) is None
   assert _chunk_batch_size(Vmap()) is None
+  with pytest.raises(ValueError, match="positive int"):
+    ChunkedMap(batch_size=0)
 
 
 def test_dispatch_axis_still_serves_a_chunked_strategy():
