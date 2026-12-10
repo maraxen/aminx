@@ -7,6 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # lfs: true -- without it the packaged ideal_geometry.npz is a Git LFS pointer, which is
       # exactly what the 0.5.3 wheel shipped (debt #3500).
@@ -35,6 +36,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: pypi
     permissions:
       id-token: write

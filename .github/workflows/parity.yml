@@ -21,12 +21,20 @@ on:
           - fast
           - heavy
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
   # WP48 Fast Lane: smoke and toy tiers on every PR (never production_shape).
   parity-fast:
     name: Parity Fast Lane (smoke + toy)
     if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'heavy') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: 1
       BTH_PARITY_LANE: fast
@@ -50,15 +58,23 @@ jobs:
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
+      - name: Cache uv packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-py3.13-
+
       - name: Install fast-lane dependencies
-        run: uv sync --extra cpu --extra onnx --group test --group dev
+        run: uv sync --extra cpu --extra onnx --group test --group lint
 
       - name: Run Fast Parity Checks (smoke + toy)
         run: |
-          uv run python scripts/check_parity_assets.py --tier parity_fast
-          uv run pytest tests/parity/ tests/sampling/ \
+          uv run --no-sync python scripts/check_parity_assets.py --tier parity_fast
+          uv run --no-sync pytest tests/parity/ tests/sampling/ \
             -m "parity_fast" --tb=short -v --junitxml=parity-fast-report.xml
-          uv run pytest \
+          uv run --no-sync pytest \
             tests/parity/test_parity_wp48_lanes.py \
             tests/parity/test_parity_matrix_spec.py \
             tests/parity/test_parity_assets_manifest.py \
@@ -83,6 +99,7 @@ jobs:
     name: Parity Heavy Lane (production_shape)
     if: ${{ github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'fast') }}
     runs-on: ${{ vars.BTH_PARITY_GATE_HOST_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 90
     env:
       PYTHONDONTWRITEBYTECODE: 1
       BTH_PARITY_LANE: heavy
@@ -130,6 +147,14 @@ jobs:
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Cache uv packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-py3.13-${{ hashFiles('aminx/uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-py3.13-
 
       - name: Install dependencies
         run: |

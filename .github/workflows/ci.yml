@@ -7,12 +7,68 @@ on:
   pull_request:
     branches:
       - main
+  schedule:
+    # Nightly full-suite + coverage + XLA cache refresh so main coverage and per-shard XLA
+    # caches stay warm even when daytime merges hit already-tested deduplication.
+    - cron: "0 4 * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # Key main pushes / scheduled runs by github.run_id so GitHub never cancels or replaces a
+  # pending main run; restrict cancellation strictly to stale commits on the same pull request.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
+  # On push to main, check whether a trusted non-fork PR running pr-full already verified the
+  # exact merged tree SHA without touching CI machinery. Loaded from the base commit (fail-closed).
+  already-tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        with:
+          fetch-depth: 0
+      - name: Check if merged tree was already tested on PR
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" != "push" ] || [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE="${{ github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "No valid base commit ($BASE); failing closed (skip=false)."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git show "$BASE:scripts/ci/ci_already_tested.py" > /tmp/ci_already_tested.py 2>/dev/null; then
+            echo "scripts/ci/ci_already_tested.py absent on base commit $BASE; failing closed (skip=false)."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! python3 /tmp/ci_already_tested.py check \
+            --repo "${{ github.repository }}" \
+            --base "$BASE" \
+            --head "${{ github.sha }}" \
+            --context "ci/tested-tree" \
+            --github-output "$GITHUB_OUTPUT"; then
+            echo "ci_already_tested.py failed; failing closed (skip=false)."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   epic-attribution-lint:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -30,9 +86,12 @@ jobs:
 
   # Decides how the unit-test matrix is split for this run. Standard library only: the selector and
   # scripts/ci/choose_shards.py import no third-party package, so this job skips `uv sync` and finishes
-  # in well under a minute. Pushes to main always shard the full suite. A pull request runs the diff
-  # selection here and either runs it as one job or shards the full suite (see choose_shards.py).
+  # in well under a minute. Pushes to main (when not deduplicated) and scheduled runs always shard the
+  # full suite. A pull request runs the diff selection here and either shards the selected subset
+  # smoothly across 1..FULL_SHARD_COUNT VMs or shards the full suite (see choose_shards.py).
   select:
+    needs: [already-tested]
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -41,12 +100,14 @@ jobs:
       shard_total: ${{ steps.choose.outputs.shard_total }}
     env:
       # The one place the full-suite shard count is written. The matrix and SHARD_TOTAL derive from it.
-      FULL_SHARD_COUNT: "4"
+      FULL_SHARD_COUNT: "8"
       # A pull request whose selection covers at least this fraction of the test files runs the full
-      # suite as shards instead of one selected job. Single threshold for the whole workflow. Chosen by
-      # the owner on 2026-11-02: broad selections (#255: 361 of 435 files, 83%) took past the job timeout
-      # as one job, while a selection under half the suite fits well inside it.
+      # suite as shards instead of sharding only the selected subset.
       SHARDING_SELECTION_THRESHOLD: "0.5"
+      # Smoothly shard pr-selected runs above ~300 JUnit-seconds (~150s wall at -n 2) or 55 files
+      # per VM to avoid the single-VM cliff on medium selections (debt #2606).
+      PR_SELECTED_TARGET_SHARD_SECONDS: "300"
+      PR_SELECTED_MAX_FILES_PER_SHARD: "55"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,10 +125,14 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             python3 scripts/ci/select_affected_tests.py \
-              --base "origin/$BASE_REF" --head HEAD --explain --json > "$RUNNER_TEMP/selector.json"
+              --base "origin/$BASE_REF" --head HEAD --explain --json \
+              --write-pytest-args "$RUNNER_TEMP/selected-targets.txt" > "$RUNNER_TEMP/selector.json"
             python3 scripts/ci/choose_shards.py --event pull_request \
               --selector-json "$RUNNER_TEMP/selector.json" \
               --full-shard-count "$FULL_SHARD_COUNT" --threshold "$SHARDING_SELECTION_THRESHOLD" \
+              --durations scripts/ci/test_durations.json \
+              --target-shard-seconds "$PR_SELECTED_TARGET_SHARD_SECONDS" \
+              --max-files-per-shard "$PR_SELECTED_MAX_FILES_PER_SHARD" \
               --github-output "$GITHUB_OUTPUT"
           else
             python3 scripts/ci/choose_shards.py --event "$EVENT_NAME" \
@@ -75,18 +140,22 @@ jobs:
               --github-output "$GITHUB_OUTPUT"
           fi
           cat "$GITHUB_OUTPUT"
+      - name: Upload selected targets artifact
+        if: ${{ steps.choose.outputs.mode == 'pr-selected' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-selected-targets
+          path: ${{ runner.temp }}/selected-targets.txt
+          retention-days: 1
 
   # The matrix job has a different id from the required check. A matrix job reports checks named
   # `<id> (<value>)`, so a required check named `unit-tests` would never be reported. The stable
   # `unit-tests` job at the end of this file aggregates these legs.
   unit-tests-shards:
-    needs: [select]
+    needs: [already-tested, select]
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' && needs.select.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    # The full suite on one 4-vCPU runner outlives the runner (killed at ~96% after ~41 min), so the full
-    # suite runs as four shards (scripts/ci/shard_tests.py) on pushes to main and on pull requests with a
-    # broad selection. A quarter of the suite takes about 12-15 minutes, so 45 is a cap, not the target.
-    # A small pull-request selection runs as one job (scripts/ci/select_affected_tests.py).
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -110,6 +179,12 @@ jobs:
       # makes the whole workflow invalid and no job runs. Set it from a step instead.
       - name: Set JAX compilation cache dir
         run: echo "JAX_COMPILATION_CACHE_DIR=$RUNNER_TEMP/jax_compilation_cache" >> "$GITHUB_ENV"
+      - name: Download selected targets artifact
+        if: ${{ needs.select.outputs.mode == 'pr-selected' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: pr-selected-targets
+          path: ${{ runner.temp }}
       - name: Install uv
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -126,18 +201,19 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/jax_compilation_cache
-          key: xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-${{ github.sha }}
+          key: xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-s${{ needs.select.outputs.shard_total }}-shard${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
+            xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-s${{ needs.select.outputs.shard_total }}-shard${{ matrix.shard }}-
             xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-
             xla-${{ runner.os }}-py3.13-
-      - name: Cache XLA compilation artifacts (main)
+      - name: Cache XLA compilation artifacts (main / schedule)
         if: github.event_name != 'pull_request'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/jax_compilation_cache
-          key: xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-shard${{ matrix.shard }}-${{ github.sha }}
+          key: xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-s${{ needs.select.outputs.shard_total }}-shard${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
-            xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-shard${{ matrix.shard }}-
+            xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-s${{ needs.select.outputs.shard_total }}-shard${{ matrix.shard }}-
             xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-
             xla-${{ runner.os }}-py3.13-
       - name: Install dependencies and run tests
@@ -150,70 +226,67 @@ jobs:
 
           # The ONNX parity tests skip (rather than error) when the toolchain is absent, so a broken install
           # would quietly turn them into skips. Fail the job instead (aminx debt #2392).
-          uv run python -c "import onnx, onnxruntime, jax2onnx; print('onnx', onnx.__version__, '| onnxruntime', onnxruntime.__version__, '| jax2onnx ok')"
+          uv run --no-sync python -c "import onnx, onnxruntime, jax2onnx; print('onnx', onnx.__version__, '| onnxruntime', onnxruntime.__version__, '| jax2onnx ok')"
 
           # redsox_gate is excluded everywhere: the knob-gate harness imports `redsox`, which is not
           # published and is installed only on the gate host, and it is driven by
           # scripts/redsox/run_gate.py rather than by this job. Its tests import redsox at call time
           # precisely so a missing install FAILS loudly where the gate actually runs -- excluding the
           # marker here keeps that signal on the gate host instead of reading as a red CI run.
-          # Mode comes from the select job (aminx debt #2691). Each mode keeps its own marker.
-          if [ "$RUN_MODE" = "pr-selected" ]; then
-            echo "Pull request, small selection: running the selected fast tests + always-run guards (excluding slow, parity_heavy, parity_audit, redsox_gate)."
-            MARKER="not slow and not parity_heavy and not parity_audit and not redsox_gate"
-            # No coverage on PRs: four #165 runs were killed by "The runner has received a shutdown
-            # signal" at ~91% of the suite, and coverage is the likeliest extra load on a 4-vCPU
-            # runner. Codecov uploads only on main anyway. Use --dist loadscope so each module's
-            # JAX compilations stay on one worker, and cap workers at -n 2 on tiny (<=25) or
-            # broad (>150 / full-suite) runs to prevent 4-worker OOM kills (aminx debt #2585, #2582).
-            COV_ARGS=""
-            uv run python scripts/ci/select_affected_tests.py \
-              --base "origin/${{ github.base_ref }}" \
-              --head HEAD \
-              --explain \
-              --write-pytest-args .pytest-targets.txt
-            mapfile -t PYTEST_TARGETS < .pytest-targets.txt
-            if [ "${#PYTEST_TARGETS[@]}" -eq 1 ] && [ "${PYTEST_TARGETS[0]}" == "." ]; then
-              WORKERS="2"
-            elif [ "${#PYTEST_TARGETS[@]}" -le 25 ] || [ "${#PYTEST_TARGETS[@]}" -gt 150 ]; then
-              WORKERS="2"
-            else
-              WORKERS="auto"
-            fi
-            uv run pytest -n "$WORKERS" --dist loadscope $COV_ARGS -m "$MARKER" "${PYTEST_TARGETS[@]}"
+          # Mode comes from the select job (aminx debt #2691, #2606). Each mode keeps its own marker.
+          case "$RUN_MODE" in
+            pr-selected)
+              echo "Pull request, bounded selection: running shard $SHARD_INDEX of $SHARD_TOTAL of selected fast tests + always-run guards (no coverage on PRs)."
+              MARKER="not slow and not parity_heavy and not parity_audit and not redsox_gate"
+              COV_ARGS=""
+              uv run --no-sync python scripts/ci/shard_tests.py \
+                --targets-file "$RUNNER_TEMP/selected-targets.txt" \
+                --index "$SHARD_INDEX" --total "$SHARD_TOTAL" \
+                --write-pytest-args .pytest-targets.txt
+              ;;
+            pr-full)
+              echo "Pull request, broad selection: running shard $SHARD_INDEX of $SHARD_TOTAL of the full suite excluding slow, parity_heavy, parity_audit and redsox_gate. No coverage on PRs."
+              MARKER="not slow and not parity_heavy and not parity_audit and not redsox_gate"
+              COV_ARGS=""
+              uv run --no-sync python scripts/ci/shard_tests.py \
+                --index "$SHARD_INDEX" --total "$SHARD_TOTAL" \
+                --write-pytest-args .pytest-targets.txt
+              ;;
+            push-full)
+              echo "Push to main / scheduled run: running shard $SHARD_INDEX of $SHARD_TOTAL of the full suite excluding parity_heavy, parity_audit (parity workflows) and redsox_gate (gate host)."
+              MARKER="not parity_heavy and not parity_audit and not redsox_gate"
+              COV_ARGS="--cov=src --cov-report=xml --cov-report=term"
+              uv run --no-sync python scripts/ci/shard_tests.py \
+                --index "$SHARD_INDEX" --total "$SHARD_TOTAL" \
+                --write-pytest-args .pytest-targets.txt
+              ;;
+            *)
+              echo "unknown RUN_MODE '$RUN_MODE' from the select job" >&2
+              exit 1
+              ;;
+          esac
+
+          mapfile -t PYTEST_TARGETS < .pytest-targets.txt
+          # An empty shard is legitimate (the sharder exits 0). Never call pytest with no paths:
+          # that would collect the whole suite.
+          if [ "${#PYTEST_TARGETS[@]}" -eq 0 ]; then
+            echo "Shard $SHARD_INDEX of $SHARD_TOTAL has no test files; nothing to run."
           else
-            case "$RUN_MODE" in
-              pr-full)
-                echo "Pull request, broad selection: running shard $SHARD_INDEX of $SHARD_TOTAL of the full suite excluding slow, parity_heavy, parity_audit and redsox_gate. No coverage on PRs."
-                MARKER="not slow and not parity_heavy and not parity_audit and not redsox_gate"
-                COV_ARGS=""
-                ;;
-              push-full)
-                echo "Push to main: running shard $SHARD_INDEX of $SHARD_TOTAL of the full suite excluding parity_heavy, parity_audit (parity workflows) and redsox_gate (gate host)."
-                MARKER="not parity_heavy and not parity_audit and not redsox_gate"
-                COV_ARGS="--cov=src --cov-report=xml --cov-report=term"
-                ;;
-              *)
-                echo "unknown RUN_MODE '$RUN_MODE' from the select job" >&2
-                exit 1
-                ;;
-            esac
-            uv run python scripts/ci/shard_tests.py \
-              --index "$SHARD_INDEX" --total "$SHARD_TOTAL" \
-              --write-pytest-args .pytest-targets.txt
-            mapfile -t PYTEST_TARGETS < .pytest-targets.txt
-            # An empty shard is legitimate (the sharder exits 0). Never call pytest with no paths:
-            # that would collect the whole suite.
-            if [ "${#PYTEST_TARGETS[@]}" -eq 0 ]; then
-              echo "Shard $SHARD_INDEX of $SHARD_TOTAL has no test files; nothing to run."
-            else
-              # Cap at -n 2 --dist loadscope on full-suite + coverage + slow runs to stay under the
-              # 16 GB runner memory ceiling (aminx debt #2585, #2582).
-              uv run pytest -n 2 --dist loadscope $COV_ARGS -m "$MARKER" "${PYTEST_TARGETS[@]}"
-            fi
+            # Cap at -n 2 --dist loadscope to stay under the 16 GB runner memory ceiling while
+            # keeping each module's JAX compilations on one worker (aminx debt #2585, #2582).
+            uv run --no-sync pytest -n 2 --dist loadscope $COV_ARGS -m "$MARKER" \
+              --junitxml="junit-shard-${SHARD_INDEX}.xml" "${PYTEST_TARGETS[@]}"
           fi
+      - name: Upload JUnit timing report
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-shard-${{ matrix.shard }}
+          path: junit-shard-${{ matrix.shard }}.xml
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Upload coverage to Codecov
-        if: github.ref == 'refs/heads/main'
+        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
         uses: codecov/codecov-action@v4
         with:
           files: ./coverage.xml
@@ -221,25 +294,89 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
+  # When push-to-main skips the 8 redundant fast shards because pr-full already verified the exact
+  # merged tree SHA, still run the @pytest.mark.slow tests that pr-full excluded so zero tests are
+  # dropped on main.
+  slow-tests:
+    needs: [already-tested]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.already-tested.outputs.skip == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: 1
+      UV_PYTHON: "3.13"
+      JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0.5"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+      - name: Set JAX compilation cache dir
+        run: echo "JAX_COMPILATION_CACHE_DIR=$RUNNER_TEMP/jax_compilation_cache" >> "$GITHUB_ENV"
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+      - name: Cache uv packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-py3.13-
+      - name: Cache XLA compilation artifacts (slow-tests)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/jax_compilation_cache
+          key: xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-slow-${{ github.sha }}
+          restore-keys: |
+            xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-slow-
+            xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-
+            xla-${{ runner.os }}-py3.13-
+      - name: Install dependencies and run slow tests
+        run: |
+          uv sync --extra cpu --group test --group lint --extra onnx --extra agent --extra laser --extra eda --extra ebm
+          uv run --no-sync python -c "import onnx, onnxruntime, jax2onnx; print('onnx', onnx.__version__, '| onnxruntime', onnxruntime.__version__, '| jax2onnx ok')"
+          uv run --no-sync pytest -n 2 --dist loadscope \
+            -m "slow and not parity_heavy and not parity_audit and not redsox_gate" \
+            --junitxml=junit-slow.xml tests/
+
   # Stable aggregate for the required status check `unit-tests` (active ruleset on main, GitHub Actions
-  # integration 15368). It runs even when an earlier job failed or was skipped, and it fails unless the
-  # select job and every shard succeeded. A matrix that was skipped because select failed therefore reads
-  # as red, not green.
+  # integration 15368). It runs even when an earlier job failed or was skipped, and it fails unless
+  # either (a) already-tested deduplicated fast shards and slow-tests succeeded, or (b) select and
+  # every shard succeeded with matching matrix length.
   unit-tests:
-    needs: [select, unit-tests-shards]
+    needs: [already-tested, select, unit-tests-shards, slow-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      ALREADY_TESTED_RESULT: ${{ needs.already-tested.result }}
+      ALREADY_TESTED_SKIP: ${{ needs.already-tested.outputs.skip }}
       SELECT_RESULT: ${{ needs.select.result }}
       SHARDS_RESULT: ${{ needs.unit-tests-shards.result }}
+      SLOW_RESULT: ${{ needs.slow-tests.result }}
       SHARD_IDS: ${{ needs.select.outputs.shards }}
       SHARD_TOTAL: ${{ needs.select.outputs.shard_total }}
     steps:
-      - name: Require select and every unit-test shard to succeed
+      - name: Require all expected unit-test legs to succeed
         run: |
+          echo "already-tested result: $ALREADY_TESTED_RESULT (skip=$ALREADY_TESTED_SKIP)"
           echo "select result: $SELECT_RESULT"
           echo "unit-tests-shards result: $SHARDS_RESULT"
+          echo "slow-tests result: $SLOW_RESULT"
+          if [ "$ALREADY_TESTED_RESULT" != "success" ]; then
+            echo "already-tested job did not succeed; failing closed" >&2
+            exit 1
+          fi
+          if [ "$ALREADY_TESTED_SKIP" = "true" ]; then
+            if [ "$SLOW_RESULT" != "success" ]; then
+              echo "already-tested skipped fast shards, but slow-tests result is '$SLOW_RESULT'" >&2
+              exit 1
+            fi
+            echo "deduplicated main push: fast suite attested on exact tree SHA and slow-tests succeeded"
+            exit 0
+          fi
           if [ "$SELECT_RESULT" != "success" ]; then
             echo "select job did not succeed, so the shard matrix could not be chosen" >&2
             exit 1
@@ -257,3 +394,25 @@ jobs:
               sys.exit(f"matrix has {len(ids)} legs but shard_total is {total}")
           print(f"all {total} shard leg(s) succeeded")
           PY
+
+  # Attest the exact tested merge tree SHA only when a trusted non-fork PR passed the FULL fast
+  # suite (pr-full). Never runs for pr-selected (subset runs cannot attest the whole tree).
+  record-tested-tree:
+    needs: [already-tested, select, unit-tests-shards, unit-tests]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.select.outputs.mode == 'pr-full' && needs.already-tested.result == 'success' && needs.select.result == 'success' && needs.unit-tests-shards.result == 'success' && needs.unit-tests.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record CI tested-tree commit status
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/ci/ci_already_tested.py record \
+            --repo "${{ github.repository }}" \
+            --commit-sha "${{ github.event.pull_request.head.sha }}" \
+            --context "ci/tested-tree" \
+            --target-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

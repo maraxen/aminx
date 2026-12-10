@@ -405,14 +405,19 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         ci_yml = (_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("concurrency:", ci_yml)
         self.assertIn(
-            "group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
+            "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}",
             ci_yml,
         )
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", ci_yml)
-        self.assertIn("timeout-minutes: 45", ci_yml)
+        self.assertIn("timeout-minutes: 30", ci_yml)
         self.assertIn('echo "JAX_COMPILATION_CACHE_DIR=$RUNNER_TEMP/jax_compilation_cache" >> "$GITHUB_ENV"', ci_yml)
-        self.assertIn("key: xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-${{ github.sha }}", ci_yml)
+        self.assertIn(
+            "key: xla-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}-s${{ needs.select.outputs.shard_total }}-shard${{ matrix.shard }}-${{ github.sha }}",
+            ci_yml,
+        )
         self.assertIn("scripts/ci/select_affected_tests.py", ci_yml)
+        self.assertIn("scripts/ci/shard_tests.py", ci_yml)
+        self.assertIn("scripts/ci/ci_already_tested.py", ci_yml)
         self.assertIn("--write-pytest-args .pytest-targets.txt", ci_yml)
 
 
