@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 0.6.2 (2026-12-10)
+
+### Added
+
+- **Single-planner `xtrax.campaign` bridge, inner-compute `unit_fn`, and domain C3 audit** (#3984, PR #349):
+  - Added `aminx.host.xtrax_campaign` (lazily re-exported from `aminx.host`) providing `spec_from_xtrax_row`, `rows_from_xtrax`, `sampling_spec_payload_from_xtrax_row`, `sampling_spec_from_payload`, `strip_xtrax_chunk_suffix`, `compute_xtrax_row_input_hash`, `attach_client_input_hashes`, picklable `AminxCampaignUnitFn` / `make_aminx_unit_fn`, and `audit_aminx_campaign_seed_policy`.
+  - Routes `xtrax.campaign.ManifestRow` records strictly through `campaign_sampling_spec_payload` (restoring `grid_v1` chunk invariance by stripping `_chunk_{chunk_id:03d}` from `job_id`, mapping `arm_id` -> `backend_arm_id` on driver-backed arms, supporting scalar `target_input` and multistate `inputs`, wiring `fixed_policy` -> `fixed_mask`/`fixed_tokens` and `state_weight_profile` -> `state_weights`, and failing loudly on unknown or conflicting knobs).
+  - `make_aminx_unit_fn` executes inner `aminx` compute (`sample`, `sample_multistate_poe_campaign_row`, or `thermompnn` `score`+`write_outputs`) directly into `xtrax`'s lease-scoped `attempt_dir`, verifies `client_input_hash`, and leaves leasing, staging, timeouts, and `.done.json` markers solely to `xtrax.campaign` executors.
+  - `audit_aminx_campaign_seed_policy` enforces domain C3 invariants across rows sharing a `seed_scope_key`: equal `decoding_order_seed`, equal `fixed_position_context`, identical structure list & order, refusal of AR-vs-PoE scope sharing, and PoE `(sample_start, noise_idx, temp_idx)` schedule alignment.
+  - Marked legacy `plan_campaign_manifest` frozen/deprecated in its docstring without altering its behavior or S0/S1 goldens.
+- **CRN `seed_scope_key` and `seed_scope_v1` PRNG scoping** (#3982, #3983, #3985, PRs #345–#346):
+  - Added `seed_scope_key: str | None = None` on `SamplingSpecification` / `GridLineageConfig` and `--seed-scope-key` on `aminx run sample` and `aminx spec emit-sample`.
+  - Under `seed_scope_key is not None`, `_grid_job_seed_hash` uses frozen `"seed_scope_v1"` keyed solely on `seed_scope_key` so paired contrast arms draw identical base PRNG keys regardless of `job_id` or conditioning labels, while `seed_scope_key=None` stays byte-identical to legacy `"grid_v1"` (pinned by S0 golden tests in `tests/host/test_seed_scope_goldens.py`).
+  - Stamped `seed_hash_schema` (`"grid_v1"` / `"seed_scope_v1"`) and `seed_scope_key` strictly inside grid-lineage Zarr `root_attrs` in both `host/streaming.py` and `sampling/multistate_poe.py`, folded `seed_scope_key` into both `_grid_manifest_row_hash` and `campaign.py::build_manifest_row`, and filtered `seed_scope_key=None` in `compute_unit_input_hash`.
+- **Per-position amino-acid omission (`omit_aa_per_position`) for PottsMPNN and ProtonPottsMPNN** (#3819, PR #347):
+  - Wired `omit_aa_per_position` end-to-end into `PottsMPNN` (`sample_host.py`: `omit_aa_mask=1.0` + `bias_by_res=-inf` with tied-group propagation across AR and refine paths) and `ProtonPottsMPNN` (`ph_plan`/`ph_descent`/`ph_greedy`/`ph_design`/`ph_sample`/`ph_methods`/`driver`: v6 canonical-letter expansion across all design methods, including excluding omitted centre AAs from automatic `center_types` placement while keeping `explicit_centers` user-pinned).
+  - Unlocked `omit_aa_per_position` for `pottsmpnn` and `protonpottsmpnn` across direct `SamplingSpecification`, CLI, and campaign planning with full bounds, alphabet, key-type, and all-20-AA omission validation.
+
+### Changed & Dependencies
+
+- **Bumped `xtrax` floor to `>=0.4.1b16`** (#3984, PR #349): updated `xtrax[io,export,pack]`, `xtrax[eda]`, and `xtrax[onnx]` to `>=0.4.1b16` (bringing model-agnostic `xtrax.campaign` manifests, per-axis `seed_policy` + C3 audit, worker timeouts, `#5031` explicit `xtrax.provenance_keys`, and `#6941` fail-closed positive tile / infeasible-budget guards).
+- **Bumped `jaxlint` dev/lint floor to `>=0.4.4`** (PR #343).
+
+### Parity & CI
+
+- **FrustraMPNN Ring 2 registry upgrade** (WP36a, PR #342): upgraded FrustraMPNN parity record to Ring 2 registry `9dc2c043`.
+- **WP48 fast/heavy evidence-tier parity CI lanes & `#2391` `padded_length=512`** (PR #344).
+- **CI speed & reliability optimization** (#2606, PR #348): 8-shard LPT duration-balanced test sharding (`scripts/ci/test_durations.json`, 53.2% reduction in slowest shard compute), smooth `pr-selected` sharding without PR coverage overhead, fail-closed post-merge `main` tested-tree deduplication (`scripts/ci/ci_already_tested.py`) preserving `slow-tests` and nightly full-suite + coverage runs, and explicit timeouts/concurrency guards across workflows.
+
 ## 0.6.1 (2026-12-03)
 
 ### Added
