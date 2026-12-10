@@ -235,9 +235,9 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "scipy", marker = "extra == 'ebm'", specifier = ">=1.12.0" },
     { name = "typer", specifier = ">=0.12.0" },
-    { name = "xtrax", extras = ["eda"], marker = "extra == 'eda'", specifier = ">=0.4.1b11" },
-    { name = "xtrax", extras = ["io", "export", "pack"], specifier = ">=0.4.1b11" },
-    { name = "xtrax", extras = ["onnx"], marker = "extra == 'onnx'", specifier = ">=0.4.1b11" },
+    { name = "xtrax", extras = ["eda"], marker = "extra == 'eda'", specifier = ">=0.4.1b16" },
+    { name = "xtrax", extras = ["io", "export", "pack"], specifier = ">=0.4.1b16" },
+    { name = "xtrax", extras = ["onnx"], marker = "extra == 'onnx'", specifier = ">=0.4.1b16" },
     { name = "zstandard", specifier = ">=0.23" },
 ]
 provides-extras = ["eda", "agent", "laser", "ebm", "onnx", "foldcomp", "cpu", "cuda12"]
@@ -1744,34 +1744,32 @@ wheels = [
 
 [[package]]
 name = "iree-base-compiler"
-version = "3.11.0"
+version = "3.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "sympy", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4c/1f/ae45ccb7edef9eead14eacb0e8b472ce3d72ee3863a0f9eb6c916e09e6e3/iree_base_compiler-3.11.0-cp312-abi3-macosx_13_0_universal2.whl", hash = "sha256:2e9fc888b9044662a14eeba01b6302d75a6118f68874699dcf8f9c7e991a4ee2", size = 71963066, upload-time = "2026-03-19T23:20:15.961Z" },
-    { url = "https://files.pythonhosted.org/packages/24/a3/67dda13e131479d17a5f8c63c0e43bd6674ddc5ff84d49f77b9155a917f8/iree_base_compiler-3.11.0-cp312-abi3-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1aea934fdc2ebe1dd64e5f2063a96de675a35f0b4856f9ddb76b2df58dfefb87", size = 82753538, upload-time = "2026-03-19T23:20:20.781Z" },
-    { url = "https://files.pythonhosted.org/packages/47/9c/f7cd82016c869ceb37b787b628608b68225c9e7bc46e0de9f18a9932ef3c/iree_base_compiler-3.11.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:99fc3369375405485f11da541a75ef2b153d529fa3712c1d9771c98a35e2669e", size = 83137835, upload-time = "2026-03-19T23:20:26.161Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/65/a3de9aef2cdc64fcde2fb13f1e3f56d874973dafecb0aa5751e52c60b05b/iree_base_compiler-3.11.0-cp313-cp313t-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3c99a4484d3e56ae9e83bc2d079e5f3d8329cd7836568b60c39cf9ff8847dd6c", size = 82806062, upload-time = "2026-03-19T23:20:35.266Z" },
-    { url = "https://files.pythonhosted.org/packages/86/1c/0d0fabfeff79b1f0b53b190dea6f5e65546f74d821693ebe200ffd195ca6/iree_base_compiler-3.11.0-cp313-cp313t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5be5421f6a447f04188a571d7e7668430b2fe1ec413fb2a3ab997fb7e4e46671", size = 83171193, upload-time = "2026-03-19T23:20:40.594Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/91/64226399b374f0d37dd497a1b35bbcdb364ba96f42dfd78524a4d5d549cd/iree_base_compiler-3.14.0-cp312-abi3-macosx_13_0_universal2.whl", hash = "sha256:26ff03072de5150bb2ef027af4d2d7e379ee438b78a374a6971404551c5c5248", size = 68208856, upload-time = "2026-11-16T10:15:53.284Z" },
+    { url = "https://files.pythonhosted.org/packages/34/3c/972935a2c28be8b35312d579d7ebfc7864a4468c043d4943330bfdaa27d5/iree_base_compiler-3.14.0-cp312-abi3-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:c423147631b93919abca5cb4a8b5d709970bc8c1ff07e770ecbdc39c2b5d4adb", size = 85003974, upload-time = "2026-11-16T10:16:06.18Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/6d/75d5b65e18c3108bfe4812234de603dd55a961a081f4a22b4178628ac7aa/iree_base_compiler-3.14.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:df19f8598fd90bdbdd5b5bc2aebb96a9b9059cbf2fb740c874eff4baea7c0955", size = 83741250, upload-time = "2026-11-16T10:16:23.023Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/e4/6a0445c7bd8fbdf8cfc69847ff8fd3d3bda3cb8f26a578c611bef0bbc5e4/iree_base_compiler-3.14.0-cp313-cp313t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ac1d24fd0af8eb08bfcbf778aad0d752da2843c308f04ffbeb422669c2308166", size = 83781156, upload-time = "2026-11-16T10:16:51.281Z" },
 ]
 
 [[package]]
 name = "iree-base-runtime"
-version = "3.11.0"
+version = "3.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ml-dtypes", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "numpy", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/57/9f/123ed3bc84f3a390ac7594a5219a70ae2ae35ac0b58ed54c0c0711c6d881/iree_base_runtime-3.11.0-cp312-abi3-macosx_13_0_universal2.whl", hash = "sha256:5f30d5666b6d007a781d9f7b6094664c64e3c30a379d1c1011b8ee299422c61e", size = 4101155, upload-time = "2026-03-19T23:20:54.707Z" },
-    { url = "https://files.pythonhosted.org/packages/10/21/4e7907106c2ebef71f607ed9b6250b6337c4fedec3a230d84b1912d04e70/iree_base_runtime-3.11.0-cp312-abi3-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7b428bebe14ba5f16f838c6651c3d3ed8ff36c1933c0ec212c2dc8d212a0e919", size = 8432745, upload-time = "2026-03-19T23:20:56.369Z" },
-    { url = "https://files.pythonhosted.org/packages/20/dc/c1db63d258ff5e484f1c739aa5cafd9ad9fcc7e8ffd914869937b6fc28ca/iree_base_runtime-3.11.0-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:b3ff2b214780871d5677994b82332f9d1bae365a2e115c928464bd15ab5a5098", size = 8308112, upload-time = "2026-03-19T23:20:58.799Z" },
-    { url = "https://files.pythonhosted.org/packages/ce/0f/9a6c9d0987c0aad5186c81df2555e997f60505b876f523fd4bb3ef983da5/iree_base_runtime-3.11.0-cp313-cp313t-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:bca18e87a606dbfa09585a5a5b86f9fa46b10b1ccbf1dec6fc0a7fdd73b0c85f", size = 8448426, upload-time = "2026-03-19T23:21:02.558Z" },
-    { url = "https://files.pythonhosted.org/packages/ef/03/3f7714c7fc09632bd79667f7b4a5cd401ee504cf8209a49c949e10fac4ae/iree_base_runtime-3.11.0-cp313-cp313t-manylinux_2_28_x86_64.whl", hash = "sha256:57c2b92a283e9d84c84f377aeea4549b7f1d3db3b5d93ca3ea984730b24e99bb", size = 8319903, upload-time = "2026-03-19T23:21:04.876Z" },
+    { url = "https://files.pythonhosted.org/packages/30/0f/9d765e6bb01326ef4e3d86ce4bf660724eced803ca9568528169c66507e5/iree_base_runtime-3.14.0-cp312-abi3-macosx_13_0_universal2.whl", hash = "sha256:92e5c97714693eb5f1a8b7f14e49d6eabe4d0000b7045b9d29bddfe00c197a08", size = 8576439, upload-time = "2026-11-16T10:17:25.72Z" },
+    { url = "https://files.pythonhosted.org/packages/55/cb/0adf1ff0c6acf2426e1628669f0447280b1159a4d8014f1caf6d8b97a9f0/iree_base_runtime-3.14.0-cp312-abi3-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2c4e85d895218880feeebe7d4a12bc6c8165b874c0d33de0bddd64e317da0f40", size = 16214555, upload-time = "2026-11-16T10:17:31.278Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/c6/19bdeb7d037d20ac4a12a40ba23fd5df9c1916c9fe88cf90573383850196/iree_base_runtime-3.14.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:cfbddc3a53346517327cd0d629842fbfb393f64b4b8743f03a59ec3e95012a52", size = 15852186, upload-time = "2026-11-16T10:17:36.792Z" },
+    { url = "https://files.pythonhosted.org/packages/62/99/3ac0b824796aed12732281412015a6849f38f2dd6002d2330a2e29388326/iree_base_runtime-3.14.0-cp313-cp313t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:73515a5cc22fe1075014c18b6256f244b921ab63dbde8f518b639a86dee99da8", size = 15866326, upload-time = "2026-11-16T10:17:48.109Z" },
 ]
 
 [[package]]
@@ -4709,7 +4707,7 @@ wheels = [
 
 [[package]]
 name = "xtrax"
-version = "0.4.1b11"
+version = "0.4.1b16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jax", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
@@ -4717,9 +4715,9 @@ dependencies = [
     { name = "jaxtyping", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "numpy", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/75/0d/859c7b91d4021e6c3e3feb6c25e77b8313f73d3badaa276834aa99ca0358/xtrax-0.4.1b11.tar.gz", hash = "sha256:f83c25a64776747cc87d86b58b28d4bd400507c7affd8ad425586b351062f5d9", size = 4705212, upload-time = "2026-11-24T23:23:35.352Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/de/6e5af16c4279e0e5223a3eb05b409ac56136331d7c01d8d5d11223b17a95/xtrax-0.4.1b16.tar.gz", hash = "sha256:a3b33dcf93051bd881b2e171f6e406cf722134b946977ece064168785e2537ee", size = 5122808, upload-time = "2026-12-10T18:05:29.625Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/ce/a4c7ffcbd4a7137e20ac6906ca4626c4147527c48dd375dd0cc64b4e06a0/xtrax-0.4.1b11-py3-none-any.whl", hash = "sha256:ec0c95c32fdaf5e2adbd05ee70cd8baa2a4d740a1c4578bfadfc3d3eab3948e2", size = 1049450, upload-time = "2026-11-24T23:23:33.641Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/43/fae84daed2959bdd9658c64cc1c02a18936ccbe015a5deea94cd0b05bf74/xtrax-0.4.1b16-py3-none-any.whl", hash = "sha256:2d0f8bb2a1c8308a2a275f6b2db7ae9874c5b09b20c20ac349083be42701b4c6", size = 1216370, upload-time = "2026-12-10T18:05:28.116Z" },
 ]
 
 [package.optional-dependencies]
