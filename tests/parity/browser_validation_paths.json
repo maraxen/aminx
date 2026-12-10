@@ -175,6 +175,18 @@
     "internal": "Multi-backend campaign planning: normalizes a backend arm spelling into BackendArmSpec. The browser runs a single ProteinMPNN model and has no campaign planner; covered by tests/host/test_multi_backend_campaign.py."
   },
   "src/aminx/host/campaign.py::row_compile_key": "P28",
+  "src/aminx/host/xtrax_campaign.py::AminxC3AuditFinding": "P28",
+  "src/aminx/host/xtrax_campaign.py::AminxC3AuditReport": "P28",
+  "src/aminx/host/xtrax_campaign.py::AminxCampaignUnitFn": "P28",
+  "src/aminx/host/xtrax_campaign.py::attach_client_input_hashes": "P28",
+  "src/aminx/host/xtrax_campaign.py::audit_aminx_campaign_seed_policy": "P28",
+  "src/aminx/host/xtrax_campaign.py::compute_xtrax_row_input_hash": "P28",
+  "src/aminx/host/xtrax_campaign.py::make_aminx_unit_fn": "P28",
+  "src/aminx/host/xtrax_campaign.py::rows_from_xtrax": "P28",
+  "src/aminx/host/xtrax_campaign.py::sampling_spec_from_payload": "P28",
+  "src/aminx/host/xtrax_campaign.py::sampling_spec_payload_from_xtrax_row": "P28",
+  "src/aminx/host/xtrax_campaign.py::spec_from_xtrax_row": "P28",
+  "src/aminx/host/xtrax_campaign.py::strip_xtrax_chunk_suffix": "P28",
   "src/aminx/host/plan.py::HoistedTopologyExecutor": {
     "internal": "Server-side XLA compile cache keyed by TopologyKey so several checkpoints share one executable. The browser exports one ONNX graph per checkpoint and has no JIT cache; covered by tests/host/test_multi_backend_campaign.py."
   },

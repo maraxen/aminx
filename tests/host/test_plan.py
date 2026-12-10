@@ -345,7 +345,7 @@ class TestExtractBatchSizes:
 
         decisions = (
             AxisDecision(spec=AxisSpec(name=AxisNames.N_STRUCTURES, cardinality=2, default_batch_size=1), batch_size=2, reasoning="vmap", strategy=Vmap()),
-            AxisDecision(spec=AxisSpec(name=AxisNames.N_SAMPLES, cardinality=16, default_batch_size=1), batch_size=0, reasoning="zero", strategy=ChunkedMap(batch_size=0)),
+            AxisDecision(spec=AxisSpec(name=AxisNames.N_SAMPLES, cardinality=16, default_batch_size=1), batch_size=0, reasoning="zero", strategy=SimpleNamespace()),
             AxisDecision(spec=AxisSpec(name=AxisNames.N_TEMPERATURES, cardinality=4, default_batch_size=1), batch_size=2, reasoning="chunk", strategy=ChunkedMap(batch_size=2)),
             AxisDecision(spec=AxisSpec(name=AxisNames.N_NOISES, cardinality=1, default_batch_size=1), batch_size=1, reasoning="vmap1", strategy=Vmap()),
         )

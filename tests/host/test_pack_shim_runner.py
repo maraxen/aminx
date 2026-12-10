@@ -77,9 +77,11 @@ def _spec(manifest_path: Path) -> dict[str, Any]:
 
 def _write_store(path: Path, *, with_array: bool = True) -> None:
   root = zarr.open_group(str(path), mode="w")
-  # Per-run provenance, as the real sink stamps it: identical data, different bytes each run.
+  # Per-run provenance, as ZarrStagingSink stamps it (xtrax >= 0.4.1b14 #5031 records
+  # sink-stamped provenance keys under "xtrax.provenance_keys" so zarr_content_digest skips them).
   root.attrs["created_at"] = uuid.uuid4().hex
   root.attrs["run_id"] = uuid.uuid4().hex
+  root.attrs["xtrax.provenance_keys"] = ["created_at", "run_id"]
   if with_array:
     root.create_array("sequences", data=np.arange(8, dtype=np.int32))
 
