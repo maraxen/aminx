@@ -81,6 +81,8 @@ def _plan_for(
   binder_mask: np.ndarray,
   res_id: np.ndarray,
   config: PHDesignConfig,
+  *,
+  omit_mask: np.ndarray | None = None,
 ) -> Plan | None:
   """Placement plan for this structure, or None when the upstream planner returns no plan.
 
@@ -126,6 +128,7 @@ def _plan_for(
     infill_scope=config.infill_scope,
     neighbour_k=config.neighbour_k,
     max_mutations=config.max_mutations,
+    omit_mask=omit_mask,
   )
 
 
@@ -399,7 +402,7 @@ def design_structure(
   # Validate omit_mask feasibility before planning so infeasible masks fail loudly even if no plan exists.
   apply_omit_to_valid_mask(valid_token_mask(config.forbidden_tokens), omit_mask)
 
-  plan = _plan_for(table_j, e_idx_np, native_np, binder_mask, res_id_np, config)
+  plan = _plan_for(table_j, e_idx_np, native_np, binder_mask, res_id_np, config, omit_mask=omit_mask)
   if plan is None or not plan.designable:
     return []
 

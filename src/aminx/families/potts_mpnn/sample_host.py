@@ -320,7 +320,7 @@ def _apply_omit_aa(
       msg = f"omit_aa_per_position must be a Mapping[int, str], got {type(per_position).__name__}"
       raise ValueError(msg)
     for raw_pos, raw_letters in per_position.items():
-      if isinstance(raw_pos, bool):
+      if isinstance(raw_pos, bool) or not isinstance(raw_pos, (int, np.integer, str)):
         msg = f"omit_aa_per_position key must be an integer, got {raw_pos!r}"
         raise ValueError(msg)  # noqa: TRY004 -- user input validation, reported as ValueError
       try:

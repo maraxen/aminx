@@ -108,7 +108,7 @@ def compile_omit_mask(
       )
       raise ValueError(msg)
     for raw_pos, raw_letters in omit_aa_per_position.items():
-      if isinstance(raw_pos, bool):
+      if isinstance(raw_pos, bool) or not isinstance(raw_pos, (int, np.integer, str)):
         msg = f"omit_aa_per_position key must be an integer, got {raw_pos!r}"
         raise ValueError(msg)  # noqa: TRY004 -- user input validation, reported as ValueError
       try:
@@ -406,6 +406,7 @@ def plan_from_center_types(
   max_mutations: int,
   selective: bool = True,
   base_sequence: np.ndarray | None = None,
+  omit_mask: np.ndarray | None = None,
 ) -> Plan | None:
   """One plan with one distinct, best-ranked centre per requested type.
 
@@ -416,13 +417,15 @@ def plan_from_center_types(
   free binder positions than types, no unused candidate, or an empty designable set.
   """
   binder_mask = np.asarray(binder_mask, dtype=bool)
+  omitted = None if omit_mask is None else np.asarray(omit_mask, dtype=bool)
   if int(binder_mask.sum()) < len(center_types):
     return None
   used: set[int] = set()
   pins: list[Pin] = []
   for ptype in center_types:
     prot_idx, dep_idxs = _pin_indices(ptype, dep_map)
-    scores = placement_scores(field, prot_idx, dep_idxs, binder_mask, selective=selective, base_sequence=base_sequence)
+    eligible = binder_mask if omitted is None else (binder_mask & (~omitted[:, prot_idx]))
+    scores = placement_scores(field, prot_idx, dep_idxs, eligible, selective=selective, base_sequence=base_sequence)
     pos = next((p for p in _ranked_positions(scores) if p not in used), None)
     if pos is None:
       return None

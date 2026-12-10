@@ -609,7 +609,14 @@ def placement_field(
 
 
 def plan_for_methods(
-  ctx: MethodContext, native: np.ndarray, binder_mask: np.ndarray, res_id: np.ndarray, e_idx_np: np.ndarray, config: PHDesignConfig,
+  ctx: MethodContext,
+  native: np.ndarray,
+  binder_mask: np.ndarray,
+  res_id: np.ndarray,
+  e_idx_np: np.ndarray,
+  config: PHDesignConfig,
+  *,
+  omit_mask: np.ndarray | None = None,
 ) -> Plan | None:  # fmt: skip
   """Placement plan for the new methods: explicit centres, or ``center_types`` ranked by ``scan_potts`` or ``scan_mpnn``.
 
@@ -628,7 +635,7 @@ def plan_for_methods(
   field, base_seq = placement_field(ctx, native, binder_mask, config.placement_by)
   return plan_from_center_types(
     field, e_idx_np, binder_mask, res_id, config.center_types, dep_map, **common,
-    selective=config.selective, base_sequence=base_seq,
+    selective=config.selective, base_sequence=base_seq, omit_mask=omit_mask,
   )  # fmt: skip
 
 
@@ -719,7 +726,9 @@ def design_methods(  # noqa: PLR0915
     for sample, seq in enumerate(seqs):
       finish(seq, sample, (), free, "", len(draws.events))
   else:
-    plan = plan_for_methods(ctx, native_np, binder_mask, np.asarray(res_id), e_idx_np, config)
+    plan = plan_for_methods(
+      ctx, native_np, binder_mask, np.asarray(res_id), e_idx_np, config, omit_mask=omit_mask,
+    )
     if plan is None or not plan.designable:
       return []
     for sample in range(n):

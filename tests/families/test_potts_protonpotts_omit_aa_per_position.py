@@ -25,6 +25,7 @@ from aminx.families.protonpotts_mpnn.decode import ProtonPottsARDecode
 from aminx.families.protonpotts_mpnn.ph_plan import (
   apply_omit_to_valid_mask,
   compile_omit_mask,
+  plan_from_center_types,
   valid_token_mask,
 )
 from aminx.families.protonpotts_mpnn.vocab import (
@@ -376,13 +377,15 @@ def test_potts_direct_spec_refuses_invalid_omit_aa_per_position(
     )
 
 
-def test_potts_prepare_sample_refuses_bool_key_and_non_string_value(toy_pdb: Path) -> None:
+def test_potts_prepare_sample_refuses_bool_float_key_and_non_string_value(toy_pdb: Path) -> None:
   parsed = parse_pdb_upstream(toy_pdb, skip_gaps=False)[0]
   features = tied_featurize_port([parsed], None)[0]
   chains = tuple((letter, str(parsed[f"seq_chain_{letter}"])) for letter in features.letter_list)
   options = PottsMPNNOptions(optimization_mode="none")
   with pytest.raises(ValueError, match="integer"):
     prepare_sample(features, chains, options, SimpleNamespace(omit_aa_per_position={True: "C"}))
+  with pytest.raises(ValueError, match="integer"):
+    prepare_sample(features, chains, options, SimpleNamespace(omit_aa_per_position={1.5: "C"}))
   with pytest.raises(ValueError, match="string of amino acid letters"):
     prepare_sample(features, chains, options, SimpleNamespace(omit_aa_per_position={0: 123}))
 
@@ -658,9 +661,70 @@ def test_protonpotts_direct_spec_refuses_invalid_omit_aa_per_position(
     )
 
 
-def test_protonpotts_compile_omit_mask_refuses_bool_key_and_non_string_value() -> None:
+def test_protonpotts_auto_center_types_relocates_away_from_omitted_centre_aa(
+  registered_drivers: None,
+  toy_pdb: Path,
+  protonpotts_model_path: Path,
+) -> None:
+  """Automatic ``center_types`` placement must respect ``omit_aa`` / ``omit_aa_per_position``."""
+  del registered_drivers
+  his_set = {token_index(t) for t in ("H", "HIS-P", "HIS-S", "HIS-A")}
+  opts = ProtonPottsOptions(
+    binder_chain="A",
+    center_types=("HIS-P",),
+    explicit_centers=(),
+    infill_scope="chain",
+    block_size=2,
+    samples_per_site=2,
+    block_max_rounds=2,
+    temperature=0.0,
+  )
+  baseline = _protonpotts_sample(toy_pdb, protonpotts_model_path, opts)
+  chosen_centre = int(baseline["center_positions"][0, 0])
+  # Planted control: baseline places HIS-P at chosen_centre.
+  assert set(baseline["sequence"][:, chosen_centre].tolist()) == {token_index("HIS-P")}
+
+  # Omitting "H" at chosen_centre forces automatic placement off chosen_centre and bans H/HIS-* there.
+  relocated = _protonpotts_sample(
+    toy_pdb,
+    protonpotts_model_path,
+    opts,
+    omit_aa_per_position={chosen_centre: "H"},
+  )
+  new_centre = int(relocated["center_positions"][0, 0])
+  assert new_centre != chosen_centre
+  assert set(relocated["sequence"][:, new_centre].tolist()) == {token_index("HIS-P")}
+  assert his_set.isdisjoint(set(relocated["sequence"][:, chosen_centre].tolist()))
+
+  # Unit check: global omit_aa=("H",) leaves no eligible HIS-P centre -> plan_from_center_types returns None.
+  length = 4
+  field = np.zeros((length, PROTONPOTTS_V6.size), dtype=np.float32)
+  e_idx = np.broadcast_to(np.arange(length, dtype=np.int32)[None, :], (length, length))
+  binder = np.ones((length,), dtype=bool)
+  res_id = np.arange(1, length + 1, dtype=np.int32)
+  omit_h = compile_omit_mask(length, omit_aa=("H",))
+  assert (
+    plan_from_center_types(
+      field,
+      e_idx,
+      binder,
+      res_id,
+      ("HIS-P",),
+      {"HIS-P": ("HIS-S",)},
+      infill_scope="chain",
+      neighbour_k=0,
+      max_mutations=0,
+      omit_mask=omit_h,
+    )
+    is None
+  )
+
+
+def test_protonpotts_compile_omit_mask_refuses_bool_float_key_and_non_string_value() -> None:
   with pytest.raises(ValueError, match="integer"):
     compile_omit_mask(4, omit_aa_per_position={True: "C"})
+  with pytest.raises(ValueError, match="integer"):
+    compile_omit_mask(4, omit_aa_per_position={1.5: "C"})
   with pytest.raises(ValueError, match="string of amino acid letters"):
     compile_omit_mask(4, omit_aa_per_position={0: 123})
 
