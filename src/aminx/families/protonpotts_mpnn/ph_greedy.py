@@ -108,16 +108,26 @@ def _check_supported(config: PHDesignConfig) -> None:
     raise NotImplementedError(msg)
 
 
+def _valid_for_positions(
+  valid_tokens: Bool[Array, " V"] | Bool[Array, "L V"],
+  positions: Int[Array, " N"],
+) -> Bool[Array, "N V"]:
+  if valid_tokens.ndim == 1:
+    return jnp.broadcast_to(valid_tokens[None, :], (positions.shape[0], valid_tokens.shape[0]))
+  return valid_tokens[positions]
+
+
 def _single_zscale(
   energies: Float[Array, "N V"],
   seq: Int[Array, " L"],
   designable: Int[Array, " N"],
-  valid_tokens: Bool[Array, " V"],
+  valid_tokens: Bool[Array, " V"] | Bool[Array, "L V"],
 ) -> Float[Array, ""]:
   """Population std of the finite valid single-mutation deltas, floored at 1e-6, else 1.0 (upstream 1995-2003)."""
   cur = seq[designable]
   deltas = energies - jnp.take_along_axis(energies, cur[:, None], axis=1)
-  finite = valid_tokens[None, :] & jnp.isfinite(deltas)
+  valid_rows = _valid_for_positions(valid_tokens, designable)
+  finite = valid_rows & jnp.isfinite(deltas)
   count = jnp.sum(finite)
   safe = jnp.maximum(count, 1).astype(energies.dtype)
   vals = jnp.where(finite, deltas, 0.0)
@@ -139,7 +149,8 @@ def _improving_block(
   Returns ``(block, block_valid, n_improving)``. Padded slots carry ``-1`` and ``block_valid`` False.
   """
   cur = seq[designable]
-  masked = jnp.where(valid_tokens[None, :], energies, jnp.inf)
+  valid_rows = _valid_for_positions(valid_tokens, designable)
+  masked = jnp.where(valid_rows, energies, jnp.inf)
   cur_energy = jnp.take_along_axis(energies, cur[:, None], axis=1)[:, 0]
   delta = jnp.min(masked, axis=1) - cur_energy
   improving = delta < -_IMPROVE_TOL
@@ -178,7 +189,8 @@ def _block_objective(
   unary, pair = block_stability_potentials(table, e_idx, seq, block_safe, block_valid)
   rep_unary, rep_pair = _repetitive(seq, block, block_valid, residue_number, rep_mask, rw, rrad)
   member = block_valid[:, None]
-  allowed = jnp.where(member, valid_tokens[None, :], (jnp.arange(vocab) == 0)[None, :])
+  valid_block = _valid_for_positions(valid_tokens, block_safe)
+  allowed = jnp.where(member, valid_block, (jnp.arange(vocab) == 0)[None, :])
   unary_tot = jnp.where(member, wh * unary + rep_unary, 0.0)
   pair_tot = wh * pair + rep_pair
   return _joint(unary_tot, pair_tot, allowed, n_block, vocab).reshape(-1)
@@ -204,7 +216,12 @@ def _canonicalise(
   """Replace each designable token by its bare parent residue when that residue is valid (upstream 2444-2448)."""
   is_designable = jnp.zeros((seq.shape[0],), dtype=bool).at[designable].set(True)
   canonical_seq = jnp.asarray(_canonical_index_table())[seq]
-  return jnp.where(is_designable & valid_tokens[canonical_seq], canonical_seq, seq)
+  canon_valid = (
+    valid_tokens[jnp.arange(seq.shape[0]), canonical_seq]
+    if valid_tokens.ndim == 2
+    else valid_tokens[canonical_seq]
+  )
+  return jnp.where(is_designable & canon_valid, canonical_seq, seq)
 
 
 def _greedy_step(
@@ -328,8 +345,18 @@ def greedy_energy_block(
     raise ValueError(msg)
 
   seq = _canonicalise(seq, designable, valid_tokens)
+  init_energies = candidate_energies_at(table, e_idx, seq, designable)
+  if valid_tokens.ndim == 2:
+    valid_designable = _valid_for_positions(valid_tokens, designable)
+    cur_tokens = seq[designable]
+    cur_valid = jnp.take_along_axis(valid_designable, cur_tokens[:, None], axis=1)[:, 0]
+    fallback = jnp.argmin(jnp.where(valid_designable, init_energies, jnp.inf), axis=1).astype(
+      seq.dtype,
+    )
+    seq = seq.at[designable].set(jnp.where(cur_valid, cur_tokens, fallback))
+    init_energies = candidate_energies_at(table, e_idx, seq, designable)
   zscale = _single_zscale(
-    candidate_energies_at(table, e_idx, seq, designable),
+    init_energies,
     seq,
     designable,
     valid_tokens,

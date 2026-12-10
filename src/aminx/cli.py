@@ -545,8 +545,7 @@ _OmitAaPerPositionOpt = Annotated[
     "--omit-aa-per-position",
     help=(
       "Per-position omit map: JSON object string (e.g. '{\"0\": \"CP\"}') or path to a JSON "
-      "file mapping 0-based residue index -> amino acid letters. Unioned with --omit-aa. "
-      "(Not yet supported for Potts-MPNN / ProtonPotts; #3819.)"
+      "file mapping 0-based residue index -> amino acid letters. Unioned with --omit-aa."
     ),
   ),
 ]

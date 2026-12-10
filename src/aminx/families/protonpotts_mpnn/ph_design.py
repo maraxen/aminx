@@ -43,6 +43,7 @@ from aminx.families.protonpotts_mpnn.ph_descent import block_descent, rep_class_
 from aminx.families.protonpotts_mpnn.ph_plan import (
   Pin,
   Plan,
+  apply_omit_to_valid_mask,
   block_table,
   knn_rank,
   plan_centre_free,
@@ -80,6 +81,8 @@ def _plan_for(
   binder_mask: np.ndarray,
   res_id: np.ndarray,
   config: PHDesignConfig,
+  *,
+  omit_mask: np.ndarray | None = None,
 ) -> Plan | None:
   """Placement plan for this structure, or None when the upstream planner returns no plan.
 
@@ -125,6 +128,7 @@ def _plan_for(
     infill_scope=config.infill_scope,
     neighbour_k=config.neighbour_k,
     max_mutations=config.max_mutations,
+    omit_mask=omit_mask,
   )
 
 
@@ -283,12 +287,13 @@ def _run_optimiser(
   draws_u: jnp.ndarray,
   cdf_order: jnp.ndarray | None,
   binder_mask: np.ndarray | None = None,
+  omit_mask: np.ndarray | None = None,
 ) -> DescentResult | GreedyResult:
   """One optimiser run for a plan: pin arrays and block table as in ``protonpotts_ph_block_parity.run_call``.
 
   ``binder_mask`` (chain-A positions) reaches ``block_descent``, which needs it only when ``global_weight != 0``.
   """
-  valid = jnp.asarray(valid_token_mask(config.forbidden_tokens))
+  valid = jnp.asarray(apply_omit_to_valid_mask(valid_token_mask(config.forbidden_tokens), omit_mask))
   rep = jnp.asarray(rep_class_mask(config.repetitive_window_parents))
   residue_j = jnp.asarray(residue, dtype=jnp.int32)
   native_j = jnp.asarray(native, dtype=jnp.int32)
@@ -349,6 +354,7 @@ def design_structure(
   key: jax.Array | None = None,
   uniforms: Sequence[np.ndarray] | None = None,
   cdf_order: jnp.ndarray | None = None,
+  omit_mask: np.ndarray | None = None,
 ) -> list[PHDesign]:
   """All pH designs of one structure, sorted by final Potts energy (ascending, stable).
 
@@ -393,7 +399,10 @@ def design_structure(
   length = native_np.shape[0]
   dtype = table_j.dtype
 
-  plan = _plan_for(table_j, e_idx_np, native_np, binder_mask, res_id_np, config)
+  # Validate omit_mask feasibility before planning so infeasible masks fail loudly even if no plan exists.
+  apply_omit_to_valid_mask(valid_token_mask(config.forbidden_tokens), omit_mask)
+
+  plan = _plan_for(table_j, e_idx_np, native_np, binder_mask, res_id_np, config, omit_mask=omit_mask)
   if plan is None or not plan.designable:
     return []
 
@@ -416,6 +425,7 @@ def design_structure(
       draws_u,
       cdf_order,
       binder_mask,
+      omit_mask=omit_mask,
     )
 
     seq = np.asarray(result.seq, dtype=np.int32)

@@ -20,11 +20,13 @@ so their ties are deterministic and are mirrored exactly.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 
-from aminx.families.protonpotts_mpnn.vocab import PROTONPOTTS_V6
+from aminx.families.protonpotts_mpnn.vocab import PROTONPOTTS_V6, canonical_letter
+from aminx.host.omit_aa_bias import omit_letter_indices
+from aminx.utils.aa_convert import MPNN_ALPHABET
 
 CENTRE_TYPES: tuple[str, ...] = ("HIS-P", "ASP-P", "GLU-P")
 """Protonation tokens that may pin a centre (spec §ph_plan; upstream accepts any dep_map key)."""
@@ -34,6 +36,10 @@ INFILL_SCOPES: tuple[str, ...] = ("neighbourhood", "chain")
 _UNK_SYMBOL = "X"
 _VOCAB: tuple[str, ...] = PROTONPOTTS_V6.symbols
 _INDEX: dict[str, int] = {symbol: i for i, symbol in enumerate(_VOCAB)}
+_LETTER_TO_V6_INDICES: dict[str, tuple[int, ...]] = {
+  letter: tuple(idx for idx in range(len(_VOCAB)) if canonical_letter(idx) == letter)
+  for letter in MPNN_ALPHABET
+}
 
 # Rank given to a designable position that appears in no centre's outgoing kNN row
 # (incoming-only neighbours). Matches upstream ``_knn_rank``; any value above K works.
@@ -70,6 +76,89 @@ def valid_token_mask(forbidden_tokens: Sequence[str]) -> np.ndarray:
     if idx is not None:
       mask[idx] = False
   return mask
+
+
+def compile_omit_mask(
+  seq_len: int,
+  *,
+  omit_aa: Sequence[str] | str = (),
+  omit_aa_per_position: Mapping[Any, Any] | None = None,
+) -> np.ndarray | None:
+  """Compile ``omit_aa`` / ``omit_aa_per_position`` into an ``(L, 30)`` bool omit mask.
+
+  Each omitted one-letter MPNN amino acid bans every v6 token whose canonical parent letter matches
+  (e.g. ``"H"`` bans ``H``, ``HIS-P``, ``HIS-S``, and ``HIS-A``). Returns ``None`` when neither
+  channel omits any letter so callers can keep the unmasked 1-D path.
+  """
+  omit_mask = np.zeros((seq_len, len(_VOCAB)), dtype=bool)
+  active = False
+
+  global_tokens: Sequence[str] = (omit_aa,) if isinstance(omit_aa, str) else tuple(omit_aa)
+  for mpnn_idx in omit_letter_indices(global_tokens):
+    letter = MPNN_ALPHABET[mpnn_idx]
+    for v6_idx in _LETTER_TO_V6_INDICES[letter]:
+      omit_mask[:, v6_idx] = True
+    active = True
+
+  if omit_aa_per_position is not None:
+    if not isinstance(omit_aa_per_position, Mapping):
+      msg = (
+        f"omit_aa_per_position must be a Mapping[int, str], got "
+        f"{type(omit_aa_per_position).__name__}"
+      )
+      raise ValueError(msg)
+    for raw_pos, raw_letters in omit_aa_per_position.items():
+      if isinstance(raw_pos, bool) or not isinstance(raw_pos, (int, np.integer, str)):
+        msg = f"omit_aa_per_position key must be an integer, got {raw_pos!r}"
+        raise ValueError(msg)  # noqa: TRY004 -- user input validation, reported as ValueError
+      try:
+        position = int(raw_pos)
+      except (TypeError, ValueError) as exc:
+        msg = f"omit_aa_per_position key must be an integer, got {raw_pos!r}"
+        raise ValueError(msg) from exc
+      if position < 0 or position >= seq_len:
+        msg = f"omit_aa_per_position key {position} is outside 0..{seq_len - 1}"
+        raise ValueError(msg)
+      if isinstance(raw_letters, str):
+        tokens: Sequence[str] = (raw_letters,)
+      elif isinstance(raw_letters, Sequence) and not isinstance(raw_letters, (bytes, bytearray)):
+        tokens = tuple(str(tok) for tok in raw_letters)
+      else:
+        msg = (
+          f"omit_aa_per_position value for position {position} must be a string of amino acid "
+          f"letters, got {raw_letters!r}"
+        )
+        raise ValueError(msg)  # noqa: TRY004 -- user input validation, reported as ValueError
+      for mpnn_idx in omit_letter_indices(tokens):
+        letter = MPNN_ALPHABET[mpnn_idx]
+        for v6_idx in _LETTER_TO_V6_INDICES[letter]:
+          omit_mask[position, v6_idx] = True
+        active = True
+
+  return omit_mask if active else None
+
+
+def apply_omit_to_valid_mask(
+  base_valid: np.ndarray,
+  omit_mask: np.ndarray | None,
+) -> np.ndarray:
+  """Combine a ``(30,)`` base valid mask with an optional ``(L, 30)`` omit mask."""
+  base = np.asarray(base_valid, dtype=bool)
+  if omit_mask is None:
+    return base
+  omitted = np.asarray(omit_mask, dtype=bool)
+  if omitted.ndim != 2 or omitted.shape[1] != base.shape[0]:
+    msg = f"omit_mask must have shape (L, {base.shape[0]}), got {omitted.shape}"
+    raise ValueError(msg)
+  combined = base[None, :] & (~omitted)
+  empty_positions = np.flatnonzero(~np.any(combined, axis=1))
+  if empty_positions.size > 0:
+    msg = (
+      "omit_aa, omit_aa_per_position, and forbidden_tokens leave no valid amino acid "
+      f"tokens at position(s) {empty_positions.tolist()}"
+    )
+    raise ValueError(msg)
+  return combined
 
 
 def neighbour_mask(
@@ -317,6 +406,7 @@ def plan_from_center_types(
   max_mutations: int,
   selective: bool = True,
   base_sequence: np.ndarray | None = None,
+  omit_mask: np.ndarray | None = None,
 ) -> Plan | None:
   """One plan with one distinct, best-ranked centre per requested type.
 
@@ -327,13 +417,15 @@ def plan_from_center_types(
   free binder positions than types, no unused candidate, or an empty designable set.
   """
   binder_mask = np.asarray(binder_mask, dtype=bool)
+  omitted = None if omit_mask is None else np.asarray(omit_mask, dtype=bool)
   if int(binder_mask.sum()) < len(center_types):
     return None
   used: set[int] = set()
   pins: list[Pin] = []
   for ptype in center_types:
     prot_idx, dep_idxs = _pin_indices(ptype, dep_map)
-    scores = placement_scores(field, prot_idx, dep_idxs, binder_mask, selective=selective, base_sequence=base_sequence)
+    eligible = binder_mask if omitted is None else (binder_mask & (~omitted[:, prot_idx]))
+    scores = placement_scores(field, prot_idx, dep_idxs, eligible, selective=selective, base_sequence=base_sequence)
     pos = next((p for p in _ranked_positions(scores) if p not in used), None)
     if pos is None:
       return None

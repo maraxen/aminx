@@ -630,9 +630,9 @@ def _parse_omit_aa_per_position(
   return _normalize_omit_aa_per_position(parsed)
 
 
-# Families whose sampler ignores ``omit_aa_per_position`` today. Refused at plan time rather than
-# silently dropped (#3819 tracks wiring it in); the global ``omit_aa`` IS honoured by both.
-_OMIT_PER_POSITION_UNSUPPORTED_FAMILIES = frozenset({"pottsmpnn", "protonpottsmpnn"})
+# Families whose sampler ignores ``omit_aa_per_position``. Empty now that Potts-MPNN and
+# ProtonPotts honour ``omit_aa_per_position`` (#3819); kept so any future family can fail closed.
+_OMIT_PER_POSITION_UNSUPPORTED_FAMILIES: frozenset[str] = frozenset()
 
 
 def _refuse_unsupported_omit_per_position(
@@ -3729,8 +3729,7 @@ def _add_omit_aa_arguments(parser: argparse.ArgumentParser) -> None:
     default=None,
     help=(
       "Per-position amino acids to omit: JSON object string (e.g. '{\"0\": \"CP\"}') or "
-      "path to a JSON file mapping 0-based residue index to amino acid letters "
-      "(not yet supported for Potts-MPNN / ProtonPotts; #3819)."
+      "path to a JSON file mapping 0-based residue index to amino acid letters."
     ),
   )
 

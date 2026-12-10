@@ -161,7 +161,21 @@ def _axis_shape(n_block: int, vocab: int, axes: tuple[int, ...]) -> tuple[int, .
   return tuple(shape)
 
 
-def _allowed_tokens(member: Bool[Array, "B 1"], valid_tokens: Bool[Array, " V"], vocab: int) -> Bool[Array, "B V"]:
+def _valid_for_positions(
+  valid_tokens: Bool[Array, " V"] | Bool[Array, "L V"],
+  positions: Int[Array, " N"],
+) -> Bool[Array, "N V"]:
+  """Select per-position valid-token rows for ``positions``, broadcasting a 1-D ``(V,)`` mask."""
+  if valid_tokens.ndim == 1:
+    return jnp.broadcast_to(valid_tokens[None, :], (positions.shape[0], valid_tokens.shape[0]))
+  return valid_tokens[positions]
+
+
+def _allowed_tokens(
+  member: Bool[Array, "B 1"],
+  valid_tokens: Bool[Array, " V"] | Bool[Array, "B V"],
+  vocab: int,
+) -> Bool[Array, "B V"]:
   """``allowed[b, a]``: a real member may take any valid token; a padded member only token 0.
 
   Boolean algebra rather than ``jnp.where`` on booleans: the same values, but it lowers to ``And``/``Or``/``Not``,
@@ -169,7 +183,8 @@ def _allowed_tokens(member: Bool[Array, "B 1"], valid_tokens: Bool[Array, " V"],
   per-block graphs; Potts spec 261007_potts-onnx-export-scope.md section 8 met the same).
   """
   first_only = (jnp.arange(vocab) == 0)[None, :]
-  return (member & valid_tokens[None, :]) | (~member & first_only)
+  valid_row = valid_tokens[None, :] if valid_tokens.ndim == 1 else valid_tokens
+  return (member & valid_row) | (~member & first_only)
 
 
 def _joint(
@@ -536,7 +551,7 @@ def block_objective(
     unary_tot = unary_tot + adj_unary
     pair_tot = pair_tot + adj_pair
   unary_tot = jnp.where(member, unary_tot, 0.0)
-  allowed = _allowed_tokens(member, valid_tokens, vocab)
+  allowed = _allowed_tokens(member, _valid_for_positions(valid_tokens, block_safe), vocab)
   return _joint(unary_tot, pair_tot, allowed, n_block, vocab).reshape(-1)
 
 
@@ -602,7 +617,8 @@ def block_zstats(
   n_block = block.shape[0]
   block_safe = jnp.where(valid, block, 0)
   member = valid[:, None]
-  allowed = _allowed_tokens(member, valid_tokens, vocab)
+  valid_block = _valid_for_positions(valid_tokens, block_safe)
+  allowed = _allowed_tokens(member, valid_block, vocab)
 
   unary, pair = block_stability_potentials(stab, e_idx, seq, block_safe, valid)
   var_h, count_h = _finite_var(_joint(unary, pair, allowed, n_block, vocab))
@@ -619,7 +635,7 @@ def block_zstats(
   )
   cur = seq[block_safe]
   sel_rel = sel_abs - jnp.take_along_axis(sel_abs, cur[:, None], axis=1)
-  sel_rel = jnp.where(member & valid_tokens[None, :], sel_rel, 0.0)
+  sel_rel = jnp.where(member & valid_block, sel_rel, 0.0)
   varies = jnp.sum(jnp.abs(sel_rel)) > 0
   joint_s = _joint(
     sel_rel,
@@ -651,10 +667,12 @@ def block_zstats_global(
   """
   vocab = table.shape[-1]
   n_block = block.shape[0]
+  block_safe = jnp.where(valid, block, 0)
   member = valid[:, None]
-  allowed = _allowed_tokens(member, valid_tokens, vocab)
+  valid_block = _valid_for_positions(valid_tokens, block_safe)
+  allowed = _allowed_tokens(member, valid_block, vocab)
   rel = _global_rel(table, e_idx, seq, block, valid, glob_masks)
-  rel = jnp.where(member & valid_tokens[None, :], rel, 0.0)
+  rel = jnp.where(member & valid_block, rel, 0.0)
   varies = jnp.sum(jnp.abs(rel)) > 0
   joint = _joint(rel, jnp.zeros((n_block, n_block, vocab, vocab), dtype=table.dtype), allowed, n_block, vocab)
   var_g, count_g = _finite_var(joint)
@@ -719,7 +737,8 @@ def _delta_std(deltas: Array, rows: Array, valid_tokens: Array) -> Array:
 
   Floored at ``1e-6``; ``1.0`` when no finite entry is selected.
   """
-  finite = rows[:, None] & valid_tokens[None, :] & jnp.isfinite(deltas)
+  valid_rows = valid_tokens[None, :] if valid_tokens.ndim == 1 else valid_tokens
+  finite = rows[:, None] & valid_rows & jnp.isfinite(deltas)
   count = jnp.sum(finite)
   safe = jnp.maximum(count, 1).astype(deltas.dtype)
   vals = jnp.where(finite, deltas, 0.0)
@@ -757,15 +776,16 @@ def single_mutation_zscales(
   all_rows = jnp.ones((n_rows,), dtype=bool)
   cur = seq[designable]
 
+  valid_designable = _valid_for_positions(valid_tokens, designable)
   e_abs = candidate_energies_at(table, e_idx, seq, designable)
   d_h = e_abs - jnp.take_along_axis(e_abs, cur[:, None], axis=1)
-  sd_h = _delta_std(d_h, all_rows, valid_tokens)
+  sd_h = _delta_std(d_h, all_rows, valid_designable)
 
   sel_abs = _selective_unary(table, e_idx, pin_positions, pin_prot, pin_dep, pin_dep_valid, designable, all_rows)
-  d_sel = jnp.where(valid_tokens[None, :], sel_abs - jnp.take_along_axis(sel_abs, cur[:, None], axis=1), 0.0)
+  d_sel = jnp.where(valid_designable, sel_abs - jnp.take_along_axis(sel_abs, cur[:, None], axis=1), 0.0)
   sel_rows = jnp.sum(jnp.abs(d_sel), axis=1) > 0
   # No varying row: upstream falls back to the whole (all-zero) table, whose std is 0 -> the 1e-6 floor, not 1.0.
-  sd_s = _delta_std(d_sel, jnp.where(jnp.any(sel_rows), sel_rows, all_rows), valid_tokens)
+  sd_s = _delta_std(d_sel, jnp.where(jnp.any(sel_rows), sel_rows, all_rows), valid_designable)
 
   if glob_masks is None:
     sd_g = jnp.asarray(1.0, dtype=dtype)
@@ -774,9 +794,9 @@ def single_mutation_zscales(
     def one_row(pos: Array) -> Array:
       return _global_rel(table, e_idx, seq, pos[None], jnp.ones((1,), dtype=bool), glob_masks)[0]
 
-    d_glob = jnp.where(valid_tokens[None, :], lax.map(one_row, designable), 0.0)
+    d_glob = jnp.where(valid_designable, lax.map(one_row, designable), 0.0)
     glob_rows = jnp.sum(jnp.abs(d_glob), axis=1) > 0
-    sd_g = jnp.where(jnp.any(glob_rows), _delta_std(d_glob, glob_rows, valid_tokens), 1.0).astype(dtype)
+    sd_g = jnp.where(jnp.any(glob_rows), _delta_std(d_glob, glob_rows, valid_designable), 1.0).astype(dtype)
   return jnp.stack([sd_h, sd_s, sd_g]).astype(dtype)
 
 

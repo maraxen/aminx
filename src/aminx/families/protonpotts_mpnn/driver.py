@@ -62,7 +62,7 @@ from aminx.families.protonpotts_mpnn.ph_design import (
   force_pins,
   selectivity_gaps,
 )
-from aminx.families.protonpotts_mpnn.ph_plan import Pin, pins_at_positions
+from aminx.families.protonpotts_mpnn.ph_plan import Pin, compile_omit_mask, pins_at_positions
 from aminx.families.protonpotts_mpnn.sequence import encode_sequence
 from aminx.families.protonpotts_mpnn.vocab import (
   PROTONPOTTS_V6,
@@ -414,26 +414,57 @@ class ProtonPottsDriver:
     config.validate_for_design()
     binder_mask = np.asarray([chain == binder for chain, *_rest in prepared.kept], dtype=bool)
     res_id = np.asarray([number for _chain, number, *_rest in prepared.kept], dtype=np.int32)
+    native = np.asarray(prepared.graph.sequences[0], dtype=np.int32)
+    omit_mask = compile_omit_mask(
+      native.shape[0],
+      omit_aa=_spec_omit_aa(spec),
+      omit_aa_per_position=_spec_omit_aa_per_position(spec),
+    )
     model = self.load(spec)
     table, e_idx = _JIT_TABLE(model, *_graph_args(prepared.graph))
-    native = np.asarray(prepared.graph.sequences[0], dtype=np.int32)
     key = jax.random.fold_in(jax.random.PRNGKey(int(spec.random_seed)), index)
     if config.method == "mpnn_sample":
       # Lazy: only this method needs the decoder (debt #2617; graded by the protonpotts_sample wave).
       from aminx.families.protonpotts_mpnn.ph_sample import mpnn_sample_designs  # noqa: PLC0415
 
       designs = mpnn_sample_designs(
-        model, _graph_args(prepared.graph), table, e_idx, native, binder_mask, config, key=key,
+        model,
+        _graph_args(prepared.graph),
+        table,
+        e_idx,
+        native,
+        binder_mask,
+        config,
+        key=key,
+        omit_mask=omit_mask,
       )
     elif config.method in HOST_METHODS:
       # Lazy: the host-loop methods (specs §56; graded by the protonpotts_ph_methods wave).
       from aminx.families.protonpotts_mpnn.ph_methods import design_methods  # noqa: PLC0415
 
       designs = design_methods(
-        model, _graph_args(prepared.graph), table, e_idx, native, binder_mask, res_id, config, key=key,
+        model,
+        _graph_args(prepared.graph),
+        table,
+        e_idx,
+        native,
+        binder_mask,
+        res_id,
+        config,
+        key=key,
+        omit_mask=omit_mask,
       )
     else:
-      designs = design_structure(table, e_idx, native, binder_mask, res_id, config, key=key)
+      designs = design_structure(
+        table,
+        e_idx,
+        native,
+        binder_mask,
+        res_id,
+        config,
+        key=key,
+        omit_mask=omit_mask,
+      )
     if not designs:
       return (
         f"no pH design plan for {path.name}: no placement plan with designable binder positions "
@@ -645,6 +676,24 @@ def _inputs(spec: Any) -> list[Any]:  # noqa: ANN401
 
 def _spec_sequences(spec: Any) -> tuple[str, ...]:  # noqa: ANN401
   return tuple(str(seq) for seq in (getattr(spec, "sequences_to_score", ()) or ()))
+
+
+def _spec_omit_aa(spec: Any) -> tuple[str, ...]:  # noqa: ANN401
+  raw = getattr(spec, "omit_aa", None)
+  if raw is None:
+    sampling = getattr(getattr(spec, "run_spec", None), "sampling", None)
+    raw = getattr(sampling, "omit_aa", ()) if sampling is not None else ()
+  if isinstance(raw, str):
+    return (raw,) if raw else ()
+  return tuple(str(token) for token in (raw or ()))
+
+
+def _spec_omit_aa_per_position(spec: Any) -> Mapping[Any, Any] | None:  # noqa: ANN401
+  raw = getattr(spec, "omit_aa_per_position", None)
+  if raw is None:
+    sampling = getattr(getattr(spec, "run_spec", None), "sampling", None)
+    raw = getattr(sampling, "omit_aa_per_position", None) if sampling is not None else None
+  return raw
 
 
 def _id_attrs(spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401

@@ -42,6 +42,7 @@ from aminx.families.protonpotts_mpnn.ph_design import PHDesign
 from aminx.families.protonpotts_mpnn.ph_plan import (
   Pin,
   Plan,
+  apply_omit_to_valid_mask,
   plan_from_center_types,
   plan_from_explicit_centers,
   valid_token_mask,
@@ -279,9 +280,13 @@ class MethodContext:
 
   table: jax.Array
   e_idx: jax.Array
-  valid: np.ndarray  # (V,) bool, upstream ``valid_aa_mask``
+  valid: np.ndarray  # (V,) or (L, V) bool, upstream ``valid_aa_mask``
   cdf_order: np.ndarray  # (V,) aminx index of the j-th upstream token
   field_mpnn: DecoderField | None = None
+
+  def valid_at(self, position: int) -> np.ndarray:
+    """Boolean ``(V,)`` valid-token mask at ``position``."""
+    return self.valid[position] if self.valid.ndim == 2 else self.valid
 
   def rows(self, seq: np.ndarray, positions: Sequence[int]) -> np.ndarray:
     """Conditional Potts energies ``(N, V)`` at ``positions`` of ``seq`` (upstream ``scorer.cond_energy_at``)."""
@@ -349,7 +354,12 @@ def sampler_zscales(
   for j in order:
     cur = int(s[j])
     base = float(nat_full[j, cur])
-    for a in valid_idx:
+    row_valid_idx = (
+      [int(a) for a in np.flatnonzero(ctx.valid_at(j))]
+      if ctx.valid.ndim == 2
+      else valid_idx
+    )
+    for a in row_valid_idx:
       nat_d.append(float(nat_full[j, a]) - base)
       s[j] = a
       sel_d.append(selective_energy_sum(ctx, s, pins) - sel0)
@@ -398,7 +408,7 @@ def masked_infill(
 ) -> MethodResult:  # fmt: skip
   """Upstream ``_masked_infill``: lock the centres, set ``order`` to ``X``, then decode ``order`` one position at a time."""
   lam = float(config.combined_lambda)
-  valid_idx = [int(a) for a in np.flatnonzero(ctx.valid)]
+  valid_idx = [int(a) for a in np.flatnonzero(ctx.valid)] if ctx.valid.ndim == 1 else []
   seq = np.array(initial, dtype=np.int32, copy=True)
   for p in pins:
     seq[p.position] = p.prot_idx
@@ -411,14 +421,16 @@ def masked_infill(
   temperature = max(float(config.temperature), MIN_TEMPERATURE)
   field = ctx.need_decoder()
   for i in order:
+    valid_i = ctx.valid_at(i)
+    valid_idx_i = [int(a) for a in np.flatnonzero(valid_i)] if ctx.valid.ndim == 2 else valid_idx
     if decoder_selective:
-      score = -selective_reward_decoder(ctx, valid_idx, seq, i, pins, lam, field.dtype)
+      score = -selective_reward_decoder(ctx, valid_idx_i, seq, i, pins, lam, field.dtype)
     else:
       nat = field(seq)[i]
-      sel = selective_row(ctx, valid_idx, seq, i, pins, nat.dtype)
+      sel = selective_row(ctx, valid_idx_i, seq, i, pins, nat.dtype)
       sd_nat, sd_sel = zscales
       score = (1.0 - lam) * (nat / sd_nat) + lam * (sel / sd_sel)
-    score = np.where(ctx.valid, score, score.dtype.type(np.inf))
+    score = np.where(valid_i, score, score.dtype.type(np.inf))
     seq[i] = pick(score, temperature, draws)
   return MethodResult(seq, tuple(draws.events), zscales)
 
@@ -430,9 +442,10 @@ def score_at(
   """Upstream ``_score_at`` (UP:1795-1820): the stability row, minus the mean deprotonated-centre row when selective (or blended by ``lam``)."""
   for p in pins:
     seq[p.position] = p.prot_idx
+  valid_i = ctx.valid_at(i)
   e_stab = np.array(field_at(seq, i), copy=True)
   if not selective and lam is None:
-    return np.where(ctx.valid, e_stab, e_stab.dtype.type(np.inf))
+    return np.where(valid_i, e_stab, e_stab.dtype.type(np.inf))
   ed = np.zeros_like(e_stab)
   for p in pins:
     c = np.zeros_like(e_stab)
@@ -443,7 +456,7 @@ def score_at(
     ed += c / len(p.dep_idxs)
   ed = ed / len(pins)
   score = (1.0 + lam) * e_stab - lam * ed if lam is not None else e_stab - ed
-  return np.where(ctx.valid, score, score.dtype.type(np.inf))
+  return np.where(valid_i, score, score.dtype.type(np.inf))
 
 
 def converge(
@@ -460,6 +473,10 @@ def converge(
   for p in pins:
     seq[p.position] = p.prot_idx
   neigh = [int(i) for i in neigh]
+  if ctx.valid.ndim == 2:
+    for i in neigh:
+      if not bool(ctx.valid_at(i)[int(seq[i])]):
+        seq[i] = int(np.argmin(score_at(ctx, field_at, seq, i, pins, selective=selective, lam=lam)))
   patience, cap = config.cv_patience * len(neigh), config.cv_max * len(neigh)
   since = step = 0
   while neigh and since < patience and step < cap:
@@ -522,7 +539,8 @@ def _gibbs_sweep(table, e_idx, seq, positions, valid, temperature, uniforms, for
   def step(carry, xs):  # noqa: ANN001, ANN202
     position, u, forced_token = xs
     row = rows_fn(table, e_idx, carry, position[None])[0]
-    row = jnp.where(valid, row, jnp.inf)
+    valid_pos = valid[position] if valid.ndim == 2 else valid
+    row = jnp.where(valid_pos, row, jnp.inf)
     z = -row / temperature
     z = z - jnp.max(z)
     probs = jnp.exp(z)
@@ -591,7 +609,14 @@ def placement_field(
 
 
 def plan_for_methods(
-  ctx: MethodContext, native: np.ndarray, binder_mask: np.ndarray, res_id: np.ndarray, e_idx_np: np.ndarray, config: PHDesignConfig,
+  ctx: MethodContext,
+  native: np.ndarray,
+  binder_mask: np.ndarray,
+  res_id: np.ndarray,
+  e_idx_np: np.ndarray,
+  config: PHDesignConfig,
+  *,
+  omit_mask: np.ndarray | None = None,
 ) -> Plan | None:  # fmt: skip
   """Placement plan for the new methods: explicit centres, or ``center_types`` ranked by ``scan_potts`` or ``scan_mpnn``.
 
@@ -610,7 +635,7 @@ def plan_for_methods(
   field, base_seq = placement_field(ctx, native, binder_mask, config.placement_by)
   return plan_from_center_types(
     field, e_idx_np, binder_mask, res_id, config.center_types, dep_map, **common,
-    selective=config.selective, base_sequence=base_seq,
+    selective=config.selective, base_sequence=base_seq, omit_mask=omit_mask,
   )  # fmt: skip
 
 
@@ -626,6 +651,7 @@ def design_methods(  # noqa: PLR0915
   *,
   key: jax.Array | None = None,
   replay: Sequence[dict] | None = None,
+  omit_mask: np.ndarray | None = None,
 ) -> list[PHDesign]:
   """All designs of one structure for ``autoregressive``, ``converged_mcmc(_combined)``, ``two_phase`` or ``gibbs``.
 
@@ -653,8 +679,9 @@ def design_methods(  # noqa: PLR0915
       msg = f"method={config.method!r} backend={config.backend!r} placement_by={config.placement_by!r} needs the model and graph arguments"
       raise ValueError(msg)
     field = DecoderField.from_model(model, graph_args)
+  valid_mask = apply_omit_to_valid_mask(valid_token_mask(config.forbidden_tokens), omit_mask)
   ctx = MethodContext(
-    table, e_idx, valid_token_mask(config.forbidden_tokens), np.asarray(_cdf_order()), field,
+    table, e_idx, valid_mask, np.asarray(_cdf_order()), field,
   )
   length = native_np.shape[0]
   n = int(config.samples_per_site)
@@ -699,7 +726,9 @@ def design_methods(  # noqa: PLR0915
     for sample, seq in enumerate(seqs):
       finish(seq, sample, (), free, "", len(draws.events))
   else:
-    plan = plan_for_methods(ctx, native_np, binder_mask, np.asarray(res_id), e_idx_np, config)
+    plan = plan_for_methods(
+      ctx, native_np, binder_mask, np.asarray(res_id), e_idx_np, config, omit_mask=omit_mask,
+    )
     if plan is None or not plan.designable:
       return []
     for sample in range(n):
