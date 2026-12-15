@@ -114,8 +114,11 @@ def classify(path: str, size: int) -> tuple[str, str, str, str]:
         "eqx_weights",
         "undecided",
         "unresolved",
-        "Working-output copy. Its decompressed bytes do not equal the raw .eqx the Hub pin "
-        "table addresses, and no consumer was found in the audit; decide move vs drop.",
+        "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against "
+        "6,867,615 for the Hub-pinned .eqx (checked offline for vanilla_20, vanilla_30, sol_30; "
+        "first byte difference at offset 61). CHANGELOG 0.2.1 says these do not deserialise as "
+        "PottsMPNN (debt #2697). No consumer found. The two MSA variants have no Hub "
+        "counterpart (debt #2067). Owner to confirm drop vs keep.",
       )
   if path.endswith(".onnx"):
     return (
