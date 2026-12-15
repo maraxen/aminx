@@ -45,8 +45,9 @@ jobs:
     steps:
       - name: Checkout Aminx repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
+
+      - name: Fetch LFS objects (cached)
+        uses: ./.github/actions/lfs-cache
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -113,7 +114,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: aminx
-          lfs: true
+
+      - name: Fetch LFS objects (cached)
+        uses: ./.github/actions/lfs-cache
+        with:
+          working-directory: aminx
 
       - name: Checkout Reference LigandMPNN
         uses: actions/checkout@v4

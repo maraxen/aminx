@@ -19,7 +19,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: aminx
-          lfs: true
+
+      - name: Fetch LFS objects (cached)
+        uses: ./.github/actions/lfs-cache
+        with:
+          working-directory: aminx
 
       - name: Checkout Reference LigandMPNN
         uses: actions/checkout@v4
