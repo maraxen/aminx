@@ -3,12 +3,12 @@
 
 The manifest is the Phase 1 artifact of the LFS -> Hugging Face Hub plan. It records, for every
 LFS object, the exact bytes (``lfs_sha256`` is the LFS oid, the sha256 of the stored bytes), where
-the owner decided it should live (``dest``: ``hub``, ``git`` or ``undecided``) and which decision
+the owner decided it should live (``dest``: ``hub``, ``git`` or ``drop``) and which decision
 said so. It changes no file, no history and no ``.gitattributes``.
 
 Field names for the Hub side follow bathos's parity declaration (``hf_repo``, ``hf_revision``,
-``*_sha256``); ``hf_revision`` and ``hf_sha256`` stay ``null`` until a file is uploaded and its
-Hub bytes are hashed.
+``*_sha256``); ``hf_revision`` and ``hf_sha256`` stay ``null`` until a file's Hub bytes are
+hashed, either at upload or offline from a local Hub snapshot (``--attest``).
 
 A ``.eqx.zst`` file also gets ``raw_sha256``/``raw_size`` (the decompressed bytes) so it can be
 compared with ``src/aminx/io/family_weights.json``, which pins raw ``.eqx`` files. A file that no
@@ -40,8 +40,9 @@ log = logging.getLogger("build_hub_assets_manifest")
 SCHEMA_VERSION = 1
 SMALL_FILE_BYTES = 1_000_000  # decimal MB, the line D4 draws between plain Git and the Hub
 MODEL_PARAMS_DIR = "src/aminx/model_params/"
-UNRESOLVED_WEIGHT_DIRS = ("weights/pottsmpnn/", "outputs/weights/pottsmpnn/")
+DROPPED_WEIGHT_DIRS = ("weights/pottsmpnn/", "outputs/weights/pottsmpnn/")
 TARBALL_NAME = "pdb_2021aug02_sample.tar.gz"
+ATTESTED_FIELDS = ("hf_revision", "hf_sha256", "license", "visibility")
 DOWNLOAD_SCRIPT = "scripts/data_processing/download_and_process.py"
 
 
@@ -90,6 +91,44 @@ def zstd_raw_sha256(path: Path) -> tuple[str, int]:
   return digest.hexdigest(), length
 
 
+def hub_revision_pin(repo: Path) -> str:
+  text = (repo / "src/aminx/io/weights.py").read_text(encoding="utf-8")
+  match = re.search(r'^HF_REVISION\s*=\s*"([0-9a-f]{40})"', text, flags=re.MULTILINE)
+  if match is None:
+    msg = "could not find HF_REVISION in src/aminx/io/weights.py"
+    raise RuntimeError(msg)
+  return match.group(1)
+
+
+def attest_from_hub_cache(repo: Path, manifest: dict[str, Any], snapshots: Path) -> int:
+  """Record Hub facts proven offline: bytes in a local Hub snapshot equal to the LFS bytes.
+
+  For each hub-bound asset whose ``hf_path`` is a file in some snapshot directory with the same
+  sha256 as ``lfs_sha256``, set ``hf_sha256`` and ``hf_revision`` (the snapshot commit). The
+  pinned ``HF_REVISION`` is preferred when it holds an identical copy. A file that differs from
+  the LFS bytes at a snapshot is never attested from it. Returns the number attested.
+  """
+  pinned = hub_revision_pin(repo)
+  attested = 0
+  for a in manifest["assets"]:
+    if a["dest"] != "hub" or not a["hf_path"] or a["hf_repo_type"] != "model":
+      continue
+    hits: list[str] = []
+    for snap in sorted(snapshots.iterdir()):
+      candidate = snap / a["hf_path"]
+      if (
+        candidate.is_file()
+        and hashlib.sha256(candidate.read_bytes()).hexdigest() == a["lfs_sha256"]
+      ):
+        hits.append(snap.name)
+    if not hits:
+      continue
+    a["hf_revision"] = pinned if pinned in hits else hits[0]
+    a["hf_sha256"] = a["lfs_sha256"]
+    attested += 1
+  return attested
+
+
 def family_pins(repo: Path) -> dict[str, str]:
   table = json.loads((repo / "src/aminx/io/family_weights.json").read_text(encoding="utf-8"))
   return {c["filename"]: c["sha256"] for c in table["checkpoints"]}
@@ -109,16 +148,16 @@ def classify(path: str, size: int) -> tuple[str, str, str, str]:
         "D1",
         "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
       )
-    if path.startswith(UNRESOLVED_WEIGHT_DIRS):
+    if path.startswith(DROPPED_WEIGHT_DIRS):
       return (
         "eqx_weights",
-        "undecided",
-        "unresolved",
+        "drop",
+        "D6",
         "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against "
-        "6,867,615 for the Hub-pinned .eqx (checked offline for vanilla_20, vanilla_30, sol_30; "
-        "first byte difference at offset 61). CHANGELOG 0.2.1 says these do not deserialise as "
-        "PottsMPNN (debt #2697). No consumer found. The two MSA variants have no Hub "
-        "counterpart (debt #2067). Owner to confirm drop vs keep.",
+        "6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at "
+        "mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same "
+        "(debt #2697). No consumer found. Owner decided drop (D6); removed from the working "
+        "tree only, Git history keeps the objects.",
       )
   if path.endswith(".onnx"):
     return (
@@ -242,8 +281,19 @@ def main() -> int:
   group = parser.add_mutually_exclusive_group(required=True)
   group.add_argument("--out", type=Path)
   group.add_argument("--check", type=Path)
+  group.add_argument("--attest", type=Path, help="existing manifest to update in place")
+  parser.add_argument("--hub-snapshots", type=Path, help="HF cache snapshots dir, for --attest")
   args = parser.parse_args()
   logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+  if args.attest:
+    if args.hub_snapshots is None:
+      parser.error("--attest needs --hub-snapshots")
+    doc = json.loads(args.attest.read_text(encoding="utf-8"))
+    count = attest_from_hub_cache(args.repo, doc, args.hub_snapshots)
+    args.attest.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    log.info("attested %d asset(s) from %s", count, args.hub_snapshots)
+    return 0
 
   manifest = build(args.repo)
   summarise(manifest)
@@ -254,9 +304,13 @@ def main() -> int:
     log.info("wrote %s", args.out)
     return 0
   on_disk = json.loads(args.check.read_text(encoding="utf-8"))
-  # The recorded commit changes with every commit, so it is not part of the comparison.
+  # Not derivable from Git: the commit changes with every commit, and the Hub-side fields are
+  # attested separately (--attest) or filled at upload.
   for doc in (on_disk, manifest):
     doc.pop("generated_from_commit", None)
+    for asset in doc["assets"]:
+      for key in ATTESTED_FIELDS:
+        asset.pop(key, None)
   if on_disk != manifest:
     log.error("%s is stale; regenerate it", args.check)
     return 1

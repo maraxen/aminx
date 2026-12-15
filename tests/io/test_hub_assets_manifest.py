@@ -52,8 +52,8 @@ def test_decision_and_dest_agree(manifest: dict) -> None:
   for a in manifest["assets"]:
     if a["decision"] in {"D1", "D2", "D3"}:
       assert a["dest"] == "hub", a["paths"]
-    elif a["decision"] == "unresolved":
-      assert a["dest"] == "undecided", a["paths"]
+    elif a["decision"] == "D6":
+      assert a["dest"] == "drop", a["paths"]
     else:
       assert a["decision"] == "D4"
       assert a["dest"] in {"git", "hub"}, a["paths"]
@@ -102,7 +102,7 @@ def test_hub_repo_is_the_resolvers_repo_or_unset(manifest: dict) -> None:
   for a in manifest["assets"]:
     if a["hf_repo"] is not None:
       assert a["hf_repo"] == match.group(1), a["paths"]
-    # Nothing is uploaded yet: a revision or Hub digest here would be a made-up value.
-    if a["current_storage"] == "lfs":
-      assert a["hf_revision"] is None
-      assert a["hf_sha256"] is None
+    # A Hub digest and revision are recorded together or not at all, and only for hub-bound files.
+    assert (a["hf_revision"] is None) == (a["hf_sha256"] is None), a["paths"]
+    if a["hf_sha256"] is not None:
+      assert a["dest"] == "hub", a["paths"]
