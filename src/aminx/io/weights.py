@@ -360,6 +360,13 @@ def _resolve_weight_path(
         f"exists to prevent. Place the file there, or unset {WEIGHTS_DIR_ENV}."
       )
       raise FileNotFoundError(msg)
+    if is_lfs_pointer(candidate):
+      msg = (
+        f"{WEIGHTS_DIR_ENV}={explicit_dir!r} holds {filename!r} as a Git LFS pointer, not "
+        f"weights. The directory is authoritative, so aminx will not fall back to the Hub: run "
+        f"`git lfs pull` there or point {WEIGHTS_DIR_ENV} at real files."
+      )
+      raise ValueError(msg)
     return "explicit_dir", str(candidate)
 
   try:
@@ -371,7 +378,15 @@ def _resolve_weight_path(
     if resource_path.is_file():
       packaged = Path(str(resource_path))
       if packaged.is_file():
-        return "packaged", str(packaged)
+        if is_lfs_pointer(packaged):
+          # An unsmudged checkout (git-lfs missing, GIT_LFS_SKIP_SMUDGE, or lfs: false in CI)
+          # leaves a ~130-byte pointer here. Treating it as the weights is the 0.5.3 failure.
+          log.warning(
+            "packaged %s is an unsmudged Git LFS pointer, not weights; falling through to the Hub",
+            filename,
+          )
+        else:
+          return "packaged", str(packaged)
   except (TypeError, ModuleNotFoundError, OSError) as exc:
     # Logged, not swallowed. Falling through to the Hub is the right recovery when the Hub is
     # reachable, but on an air-gapped compute node it turns a local, fixable PermissionError
