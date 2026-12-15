@@ -21,7 +21,7 @@ jobs:
           path: aminx
 
       - name: Fetch LFS objects (cached)
-        uses: ./.github/actions/lfs-cache
+        uses: ./aminx/.github/actions/lfs-cache
         with:
           working-directory: aminx
 

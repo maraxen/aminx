@@ -866,7 +866,10 @@ def resolve_asset(
     if not is_lfs_pointer(local):
       verify_pinned_file(local, entry["lfs_sha256"], what=f"asset {repo_path}")
       return WeightProvenance(
-        filename=repo_path, source="tree", path=str(local), sha256=entry["lfs_sha256"]
+        filename=repo_path,
+        source="tree",
+        path=str(local),
+        sha256=entry["lfs_sha256"],
       )
     log.info("%s is an unsmudged LFS pointer; trying the Hub copy", repo_path)
 
@@ -881,6 +884,18 @@ def resolve_asset(
       "record its hf_revision and hf_sha256 in the manifest."
     )
     raise FileNotFoundError(msg)
+
+  if not re.fullmatch(r"[0-9a-f]{40}", entry["hf_revision"]):
+    msg = (
+      f"hf_revision for {repo_path!r} is {entry['hf_revision']!r}: the manifest must pin a "
+      "40-character commit, since a branch or tag name can move."
+    )
+    raise ValueError(msg)
+  if entry.get("hf_repo_type") not in ("model", "dataset"):
+    msg = (
+      f"hf_repo_type for {repo_path!r} is {entry.get('hf_repo_type')!r}; use 'model' or 'dataset'."
+    )
+    raise ValueError(msg)
 
   downloaded = hf_hub_download(
     repo_id=entry["hf_repo"],

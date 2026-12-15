@@ -100,13 +100,17 @@ def hub_revision_pin(repo: Path) -> str:
   return match.group(1)
 
 
-def attest_from_hub_cache(repo: Path, manifest: dict[str, Any], snapshots: Path) -> int:
+def attest_from_hub_cache(
+  repo: Path, manifest: dict[str, Any], snapshots: Path, *, allow_older: bool = False
+) -> int:
   """Record Hub facts proven offline: bytes in a local Hub snapshot equal to the LFS bytes.
 
   For each hub-bound asset whose ``hf_path`` is a file in some snapshot directory with the same
-  sha256 as ``lfs_sha256``, set ``hf_sha256`` and ``hf_revision`` (the snapshot commit). The
-  pinned ``HF_REVISION`` is preferred when it holds an identical copy. A file that differs from
-  the LFS bytes at a snapshot is never attested from it. Returns the number attested.
+  sha256 as ``lfs_sha256``, set ``hf_sha256`` and ``hf_revision`` (the snapshot commit). Only
+  the pinned ``HF_REVISION`` is used by default, so the result does not depend on which
+  snapshots one machine happens to have cached. ``allow_older`` also accepts the first (sorted)
+  older snapshot with identical bytes. A file that differs from the LFS bytes at a snapshot is
+  never attested from it. Returns the number attested.
   """
   pinned = hub_revision_pin(repo)
   attested = 0
@@ -123,7 +127,14 @@ def attest_from_hub_cache(repo: Path, manifest: dict[str, Any], snapshots: Path)
         hits.append(snap.name)
     if not hits:
       continue
-    a["hf_revision"] = pinned if pinned in hits else hits[0]
+    if pinned in hits:
+      a["hf_revision"] = pinned
+    elif allow_older:
+      log.warning("%s: not at %s; attesting older snapshot %s", a["hf_path"], pinned[:8], hits[0][:8])
+      a["hf_revision"] = hits[0]
+    else:
+      log.info("%s: identical bytes only at older snapshots; not attested", a["hf_path"])
+      continue
     a["hf_sha256"] = a["lfs_sha256"]
     attested += 1
   return attested
@@ -283,6 +294,11 @@ def main() -> int:
   group.add_argument("--check", type=Path)
   group.add_argument("--attest", type=Path, help="existing manifest to update in place")
   parser.add_argument("--hub-snapshots", type=Path, help="HF cache snapshots dir, for --attest")
+  parser.add_argument(
+    "--allow-older-revisions",
+    action="store_true",
+    help="with --attest, also attest assets whose identical bytes are only at an older snapshot",
+  )
   args = parser.parse_args()
   logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -290,7 +306,9 @@ def main() -> int:
     if args.hub_snapshots is None:
       parser.error("--attest needs --hub-snapshots")
     doc = json.loads(args.attest.read_text(encoding="utf-8"))
-    count = attest_from_hub_cache(args.repo, doc, args.hub_snapshots)
+    count = attest_from_hub_cache(
+      args.repo, doc, args.hub_snapshots, allow_older=args.allow_older_revisions
+    )
     args.attest.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     log.info("attested %d asset(s) from %s", count, args.hub_snapshots)
     return 0

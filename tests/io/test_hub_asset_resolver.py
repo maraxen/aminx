@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -143,9 +144,29 @@ def test_pointer_without_a_verified_hub_copy_says_how_to_fix_it(
   (root / "pkg").mkdir()
   (root / "pkg" / "w.bin").write_bytes(POINTER)
 
-  with pytest.raises(FileNotFoundError, match=r"git lfs pull.*|lacks hf_revision, hf_sha256"):
+  with pytest.raises(FileNotFoundError, match=r"manifest lacks hf_revision, hf_sha256"):
     resolve_asset("pkg/w.bin", repo_root=root, manifest_path=manifest)
   assert len(hub_calls) == 1
+
+
+@pytest.mark.parametrize(
+  ("over", "match"),
+  [
+    ({"hf_revision": "main"}, "40-character commit"),
+    ({"hf_revision": "A" * 40}, "40-character commit"),
+    ({"hf_repo_type": None}, "hf_repo_type"),
+    ({"hf_repo_type": "space"}, "hf_repo_type"),
+  ],
+)
+def test_manifest_pins_that_could_move_are_refused_before_any_download(
+  tmp_path: Path, hub_calls: list[dict[str, Any]], over: dict[str, Any], match: str
+) -> None:
+  root, manifest = _setup(tmp_path, _entry("pkg/w.bin", b"weights", **over))
+  _serve(hub_calls, "w.bin", b"weights")
+
+  with pytest.raises(ValueError, match=match):
+    resolve_asset("pkg/w.bin", repo_root=root, manifest_path=manifest)
+  assert len(hub_calls) == 1  # only the served-bytes slot: hf_hub_download never ran
 
 
 def test_dropped_and_unknown_assets_are_refused(tmp_path: Path) -> None:
@@ -193,7 +214,15 @@ def test_real_manifest_resolves_a_real_tree_weight() -> None:
   repo = Path(__file__).resolve().parents[2]
   path = "src/aminx/model_params/proteinmpnn_v_48_020.eqx.zst"
   target = repo / path
-  if not target.is_file() or is_lfs_pointer(target):
+  if not target.is_file():
+    pytest.skip("weight file not present in this checkout")
+  if is_lfs_pointer(target):
+    # CI materializes LFS before testing, so a pointer there is the failure this PR guards against.
+    if os.environ.get("CI"):
+      pytest.fail(f"{path} is still an LFS pointer in CI")
     pytest.skip("LFS content not present in this checkout")
-  record = resolve_asset(path, repo_root=repo, manifest_path=repo / "manifests/hub_assets.v1.json")
+  manifest = repo / "manifests/hub_assets.v1.json"
+  record = resolve_asset(path, repo_root=repo, manifest_path=manifest)
   assert record.source == "tree"
+  entry = next(a for a in json.loads(manifest.read_text())["assets"] if path in a["paths"])
+  assert record.sha256 == entry["lfs_sha256"]
