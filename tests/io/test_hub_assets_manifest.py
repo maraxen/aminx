@@ -106,3 +106,65 @@ def test_hub_repo_is_the_resolvers_repo_or_unset(manifest: dict) -> None:
     assert (a["hf_revision"] is None) == (a["hf_sha256"] is None), a["paths"]
     if a["hf_sha256"] is not None:
       assert a["dest"] == "hub", a["paths"]
+
+
+def _load_builder():
+  import importlib.util
+
+  spec = importlib.util.spec_from_file_location(
+    "build_hub_assets_manifest", REPO / "scripts/weights/build_hub_assets_manifest.py"
+  )
+  assert spec is not None
+  assert spec.loader is not None
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
+
+
+def _attest_fixture(tmp_path: Path, builder) -> tuple[Path, dict, Path, str, bytes]:
+  pin = "5" * 40
+  repo = tmp_path / "repo"
+  (repo / "src/aminx/io").mkdir(parents=True)
+  (repo / "src/aminx/io/weights.py").write_text(f'HF_REVISION = "{pin}"\n', encoding="utf-8")
+  data = b"weights"
+  manifest = {
+    "assets": [
+      {
+        "dest": "hub",
+        "hf_path": "w.bin",
+        "hf_repo_type": "model",
+        "lfs_sha256": __import__("hashlib").sha256(data).hexdigest(),
+        "hf_revision": None,
+        "hf_sha256": None,
+      }
+    ]
+  }
+  return repo, manifest, tmp_path / "snaps", pin, data
+
+
+def test_attest_default_uses_only_the_pinned_revision(tmp_path: Path) -> None:
+  builder = _load_builder()
+  repo, manifest, snaps, pin, data = _attest_fixture(tmp_path, builder)
+  older = snaps / ("1" * 40)
+  older.mkdir(parents=True)
+  (older / "w.bin").write_bytes(data)
+  assert builder.attest_from_hub_cache(repo, manifest, snaps) == 0
+  assert manifest["assets"][0]["hf_revision"] is None
+  (snaps / pin).mkdir()
+  (snaps / pin / "w.bin").write_bytes(data)
+  assert builder.attest_from_hub_cache(repo, manifest, snaps) == 1
+  assert manifest["assets"][0]["hf_revision"] == pin
+
+
+def test_attest_ignores_non_commit_snapshot_names(tmp_path: Path) -> None:
+  builder = _load_builder()
+  repo, manifest, snaps, _, data = _attest_fixture(tmp_path, builder)
+  (snaps / "AAA-not-a-commit").mkdir(parents=True)
+  (snaps / "AAA-not-a-commit" / "w.bin").write_bytes(data)
+  assert builder.attest_from_hub_cache(repo, manifest, snaps, allow_older=True) == 0
+  assert manifest["assets"][0]["hf_revision"] is None
+  real = snaps / ("2" * 40)
+  real.mkdir()
+  (real / "w.bin").write_bytes(data)
+  assert builder.attest_from_hub_cache(repo, manifest, snaps, allow_older=True) == 1
+  assert manifest["assets"][0]["hf_revision"] == "2" * 40
