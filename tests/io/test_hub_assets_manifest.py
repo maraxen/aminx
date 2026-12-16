@@ -99,13 +99,27 @@ def test_hub_repo_is_the_resolvers_repo_or_unset(manifest: dict) -> None:
   source = (REPO / "src/aminx/io/weights.py").read_text(encoding="utf-8")
   match = re.search(r'^HF_REPO_ID\s*=\s*"([^"]+)"', source, flags=re.MULTILINE)
   assert match is not None
+  weights_repo = match.group(1)
+  dataset_repo = f"{weights_repo.split('/')[0]}/aminx-assets"
   for a in manifest["assets"]:
     if a["hf_repo"] is not None:
-      assert a["hf_repo"] == match.group(1), a["paths"]
+      # Weights and ONNX live in the resolver's model repo; data and npz in the dataset repo.
+      expected = dataset_repo if a["hf_repo_type"] == "dataset" else weights_repo
+      assert a["hf_repo"] == expected, a["paths"]
     # A Hub digest and revision are recorded together or not at all, and only for hub-bound files.
     assert (a["hf_revision"] is None) == (a["hf_sha256"] is None), a["paths"]
     if a["hf_sha256"] is not None:
       assert a["dest"] == "hub", a["paths"]
+
+
+def test_data_and_npz_assets_target_the_dataset_repo(manifest: dict) -> None:
+  hub = [a for a in manifest["assets"] if a["dest"] == "hub"]
+  for a in hub:
+    to_dataset = a["asset_class"] in ("data", "npz_fixture")
+    assert a["hf_repo_type"] == ("dataset" if to_dataset else "model"), a["paths"]
+    assert a["hf_repo"] is not None, a["paths"]  # every hub-bound row names its repo
+    assert a["hf_repo"].endswith("/aminx-assets") == to_dataset, a["paths"]
+  assert sum(a["hf_repo_type"] == "dataset" for a in hub) == 4  # 2 pdb data files + 2 npz
 
 
 def _load_builder():
