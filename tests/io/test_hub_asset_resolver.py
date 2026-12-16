@@ -215,6 +215,9 @@ def test_real_manifest_resolves_a_real_tree_weight() -> None:
   path = "src/aminx/model_params/proteinmpnn_v_48_020.eqx.zst"
   target = repo / path
   if not target.is_file():
+    # CI checks out the whole tree, so a missing weight there means the checkout is broken.
+    if os.environ.get("CI"):
+      pytest.fail(f"{path} is missing in CI")
     pytest.skip("weight file not present in this checkout")
   if is_lfs_pointer(target):
     # CI materializes LFS before testing, so a pointer there is the failure this PR guards against.

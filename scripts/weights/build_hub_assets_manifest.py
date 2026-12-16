@@ -38,6 +38,7 @@ from typing import Any
 log = logging.getLogger("build_hub_assets_manifest")
 
 SCHEMA_VERSION = 1
+SNAPSHOT_NAME = re.compile(r"[0-9a-f]{40}")
 SMALL_FILE_BYTES = 1_000_000  # decimal MB, the line D4 draws between plain Git and the Hub
 MODEL_PARAMS_DIR = "src/aminx/model_params/"
 DROPPED_WEIGHT_DIRS = ("weights/pottsmpnn/", "outputs/weights/pottsmpnn/")
@@ -119,6 +120,8 @@ def attest_from_hub_cache(
       continue
     hits: list[str] = []
     for snap in sorted(snapshots.iterdir()):
+      if not SNAPSHOT_NAME.fullmatch(snap.name):
+        continue  # a Hub snapshot directory is always a 40-hex commit; ignore anything else
       candidate = snap / a["hf_path"]
       if (
         candidate.is_file()
