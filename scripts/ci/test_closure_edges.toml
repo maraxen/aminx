@@ -39,6 +39,7 @@ files = [
   "pyproject.toml",
   "uv.lock",
   ".github/workflows/ci.yml",
+  ".github/actions/lfs-cache/action.yml",
   "tests/__init__.py",
   "tests/conftest.py",
   "tests/port_guards.py",
