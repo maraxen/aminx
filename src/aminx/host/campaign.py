@@ -2329,6 +2329,9 @@ def _collect_sink_arrays(
   return arrays
 
 
+_SHAPE_CLASS_UNSET: Any = object()
+
+
 def run_manifest_row(  # noqa: PLR0915
   manifest_path: str | Path | Sequence[dict[str, Any]],
   *,
@@ -2341,6 +2344,7 @@ def run_manifest_row(  # noqa: PLR0915
   unified_sink: UnifiedCampaignSink | None = None,
   sink_root: str | Path | None = None,
   hoisted_executor: HoistedTopologyExecutor | None = None,
+  _precomputed_shape_class: Any = _SHAPE_CLASS_UNSET,  # noqa: ANN401
 ) -> dict[str, Any]:
   """Execute one manifest row through the standard sampling or driver runtime.
 
@@ -2524,7 +2528,11 @@ def run_manifest_row(  # noqa: PLR0915
         row_hash=manifest_hash,
       )
 
-    shape_class = _shape_class_label(row_compile_key(row))
+    shape_class = (
+      _shape_class_label(row_compile_key(row))
+      if _precomputed_shape_class is _SHAPE_CLASS_UNSET
+      else _precomputed_shape_class
+    )
     first_of_class = shape_class is None or shape_class not in _SEEN_SHAPE_CLASSES
     # Count this unit's backend compiles with xtrax's counter (#3510); closed as soon as the
     # executor returns, and in ``finally`` on failure.
@@ -2831,6 +2839,7 @@ def execute_manifest(
         heartbeat_interval_seconds=heartbeat_interval_seconds,
         unified_sink=active_sink,
         hoisted_executor=active_executor,
+        _precomputed_shape_class=shape_class,
       )
       row_status = str(result.get("status", "completed"))
       results_by_index[index] = {

@@ -16,7 +16,7 @@ import jax.numpy as jnp
 from aminx.model.decoder import DecoderLayer, DecoderLayerJ
 from aminx.model.dropout import Dropout
 from aminx.model.encoder import EncoderLayer
-from aminx.model.features import top_k
+from aminx.model.features import encode_relative_positions, top_k
 from aminx.types.bundles import PackerBundle, PackerResult
 from aminx.types.configs import InferenceConfig
 from aminx.utils.concatenate import concatenate_neighbor_nodes
@@ -320,12 +320,7 @@ class PositionalEncodings(eqx.Module):
     self.linear = eqx.nn.Linear(2 * max_relative_feature + 2, num_embeddings, key=key)
 
   def __call__(self, offset: jnp.ndarray, mask: jnp.ndarray) -> jnp.ndarray:
-    d = jnp.clip(
-      offset + self.max_relative_feature,
-      0,
-      2 * self.max_relative_feature,
-    ) * mask + (1 - mask) * (2 * self.max_relative_feature + 1)
-    d_onehot = jax.nn.one_hot(d.astype(jnp.int32), 2 * self.max_relative_feature + 2)
+    d_onehot = encode_relative_positions(offset, mask, self.max_relative_feature)
     return jax.vmap(jax.vmap(self.linear))(d_onehot)
 
 
