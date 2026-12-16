@@ -18,10 +18,10 @@
       "hf_repo": "maraxen/aminx-assets",
       "hf_repo_type": "dataset",
       "hf_path": "data/pdb_2021aug02_sample.tar.gz",
-      "hf_revision": null,
-      "hf_sha256": null,
-      "license": null,
-      "visibility": null,
+      "hf_revision": "a8e6885372465e30ece85d135ebe56241a3eaa7c",
+      "hf_sha256": "44adf9867005dcd918e30c329cf9d2ff88e67dba8b51a50658167a2c7e70b239",
+      "license": "CC0-1.0",
+      "visibility": "public",
       "upstream_url": "https://files.ipd.uw.edu/pub/training_sets/pdb_2021aug02_sample.tar.gz"
     },
     {
@@ -38,10 +38,10 @@
       "hf_repo": "maraxen/aminx-assets",
       "hf_repo_type": "dataset",
       "hf_path": "data/pdb_sample.array_record",
-      "hf_revision": null,
-      "hf_sha256": null,
-      "license": null,
-      "visibility": null
+      "hf_revision": "a8e6885372465e30ece85d135ebe56241a3eaa7c",
+      "hf_sha256": "78e4948d2da8d88da84b07463d44441a50f59e66be3872714114deb90ef28097",
+      "license": "CC0-1.0",
+      "visibility": "public"
     },
     {
       "paths": [
@@ -133,10 +133,10 @@
       "hf_repo": "maraxen/aminx-assets",
       "hf_repo_type": "dataset",
       "hf_path": "outputs/parity/thermo_mpnn_f16_error_diagnostic_pairs.npz",
-      "hf_revision": null,
-      "hf_sha256": null,
-      "license": null,
-      "visibility": null
+      "hf_revision": "a8e6885372465e30ece85d135ebe56241a3eaa7c",
+      "hf_sha256": "b52610b00a909795116fee1df416ad3b5db50410055812123146ebb664e545aa",
+      "license": "MIT",
+      "visibility": "public"
     },
     {
       "paths": [
@@ -333,10 +333,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_decoder_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "fee9e48eae6670badc6b19544b3d48fb2f0c6d7aa6031fcb5d9b8fdfcd631188",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -352,10 +352,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_decoder_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "308b4f2eac42263b409eb4de290e09bb40f3cc9c5275862caad421c4c941ef6b",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -371,10 +371,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_encoder_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "1816dafed0d6a4d4f7fe4d7dcc74b1638175fb7cb1d71a7e133945eb50d09999",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -390,10 +390,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_encoder_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "1d5250499008e7da916ade7de6ab328229dff107a34894f81d68c7afad2674e0",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -409,10 +409,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_fuse_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "068387e755aaf5db3f5a88a1984a032a9c86690e17c3df739ee4746d786e9aaf",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -428,10 +428,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_fuse_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "d55850bb7f278f4230010ca4859d2b8acbdbd23ad6d9e50d540404bdef8fe83e",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -447,10 +447,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_monolith_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "310d1be47dc786a8cbe890cad3d9513a4d3af08294fa1ef61b895ea35eee5bb2",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -466,10 +466,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_monolith_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "b2ee0d253e93f1619c8d09239e48bd4ea5dd331a0b7de9859404ae9cc2e663ff",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -485,10 +485,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_wave_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "8b1cfef1a2cd85d96b84662c59afded7b65e28e50048c21c55505bdd4e866831",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -504,10 +504,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/p07_wave_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "c9cc8ef377c2a000db63afca9f5ac0bebc6161da971836ecdbd8d3bcacb1e71e",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -523,10 +523,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_decode_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "1f436348ed7a64bee04b8d24f6814da738c77e933a338d96f321bed6d175f750",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -542,10 +542,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_decode_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "68f320f2e709574be27dd472a3f02596710cd752be8e56232ca8ca8509be3f3b",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -561,10 +561,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_encode_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "eceb363a138a9b0740d9c72577a2b219647f58fa4e8e740c5be054b72d25a49b",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -580,10 +580,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_encode_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "d6136282ec810660b84dc2d32c9f6585cd3e59dd3a67df3314d5661f3e97bf65",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -599,10 +599,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_energy_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "2aaaff4eb25d6c0072d8344936121d9d377ee5e75d5963b9afe8ddf135cfbbc2",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -618,10 +618,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_energy_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "524c0e614ddad007db5eb489b18e911acaf2ed2fd1de53f3a9567daafefa045a",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -637,10 +637,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_refine_L128.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "1fbac25e4a96566b13f9953eb114d7ea8799a821bb8afe0a7a90118312efc9f7",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -656,10 +656,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/potts/pottsmpnn_refine_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "cf962a1ed031b1cd4116cf274b4afbcca831bb6e5595a184cea5fa7265e2f290",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -675,10 +675,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/decoder/protonpotts_decode_L1024.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "5becd8c3c9651991f833c5c6867efefc75f2b5d457821b5bedc66fe2c3d9a549",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -694,10 +694,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/decoder/protonpotts_decode_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "c252d9fdcc7e66751bcd60b72ecdce2ebed80f7364fc8434e9b48c4f6ce31fd5",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -713,10 +713,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/decoder/protonpotts_encode_L1024.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "252598b641ff1366710d4df5ede8d21864bc4892f9d68b29c8a6ae03b99a75e1",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -732,10 +732,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/decoder/protonpotts_encode_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "b903190d1fa16c243b6ed5c9bb734e131a044a9887fb212bb5ae95a388fc988b",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -751,10 +751,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_field_L1024.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "86ee0022e12f2cccaa0f19c182d8f7d0a33a0a80646868d0356ce2d74343b27a",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -770,10 +770,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_field_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "e3d09097e6976d0a33a2907ec9fc69dd0cee5c0fda65594cddbb3407fb30ae16",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -789,10 +789,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_pool_L1024.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "a5c66a658a69295f299906ce530e53d3fc410c815cfb4ac00e760a01168e0502",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -808,10 +808,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_pool_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "770f869ba182000b84479ca7275ccc1db18013d721952f0acd48630fb9a5e4a8",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -827,10 +827,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P1.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "62d2ad579f80a0ec2c47ebd1025ebb751e35221691e2ec8f7464307e537c4ee7",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -846,10 +846,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P2.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "c6c2f909fcefc17e3151f4e0acbe13d399234f99e1ce6f32638fa05b3e13bb96",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -865,10 +865,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P3.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "d5f4bd565fbaa0cfbf8a7bc199a0354bbbe0a9b82c8621de607ef287b8c83359",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -884,10 +884,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P1.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "95dadcf290ffd5c80127dea97301ec0e6631570a5efe90561fae2ba16d532d0e",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -903,10 +903,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P2.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "90ff9ec5903dcb5a1bdfc41b4fc655f706c05d4acc93585e698788a1f38c310a",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -922,10 +922,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P3.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "a2b733bcc4f1bc6a75250b1e45eabe4845f9fe39a2fa23e9220d5dd0d1f4c3c8",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -941,10 +941,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P1.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "25354e0ba3e21457998d8ac59a54d9f2c749a5a56f94fc90ae10375cfe92f651",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -960,10 +960,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P2.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "131e690d98ccfde53569a30392f81f7bb8432bb89b170d2cf7f443922d5bd4a8",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -979,10 +979,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P3.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "ef8ddc4f805ae7e7ffc0e6b74c310a287725269b7db6492f81049fef78433b90",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -998,10 +998,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P1.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "9b2d846c9b39cd88dd5400e4e27a725606a69d9c8490652fd1a24a06f33cfa92",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1017,10 +1017,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P2.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "071eb9b8454741be5fe52f4bf715b2ffc9318d66faf58c39564fdfc257a2b0e4",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1036,10 +1036,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P3.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "0bbb3ef1f5c44b30e40fb60483980538b62f8b336d68fd68cf7501ae19dd7baf",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1055,10 +1055,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/protonpottsmpnn_energy_L1024.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "ceb9a20925de2201eda379cc3e7999325af69b68f1eccef9d72434cc59240285",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1074,10 +1074,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/protonpottsmpnn_energy_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "06116d01957ed171044ead1d80145bbaa981715ee7752c94d3a32c0cc5f14b9d",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1093,10 +1093,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/protonpottsmpnn_table_L1024.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "0ee055812b7bdbe5803e34b99716e274bfe43017d1d8babd0a4c3cadf37afecd",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1112,10 +1112,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "release/browser/protonpotts/protonpottsmpnn_table_L256.onnx",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "753fb6448f6e6ebc67272dfcbcea8d504b491d0a",
+      "hf_sha256": "714a18a4a26e46f1a9172f2562a363b8e67796204e3b30072146455cef1085ca",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1153,10 +1153,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "antibmpnn_v_48_000.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "daef630d7ef35e862450cdc81ccdcd7ab94ecc99b36c006fe336dcd5483b2bae",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1175,10 +1175,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "antibmpnn_v_48_010.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "d9c4f2343b18e854f2a4565ab7250fc9e2538b981e5538d55af1c4bc63c16414",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1197,10 +1197,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "antibmpnn_v_48_020.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "90b2554dc20e550acca8f4e6d864264638c2fad3798e2b55d8a489a144fa0e58",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1219,10 +1219,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "antibmpnn_v_48_030.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "5c155208f707cee0d6b7733f897c503cb379c6b8a31a4bc9ccf3e7f01aa04abf",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1244,7 +1244,7 @@
       "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
       "hf_sha256": "944134b067d411974ddabb5dc70bd495fe892b2f9d56054a6c89008e9fa74ac6",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1263,10 +1263,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "ligandmpnn_sc_v_32_002_16.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "31378b886df3cddd36a2c13b63ba628175442c786ede5ad947e9c9190288a63d",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1288,7 +1288,7 @@
       "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
       "hf_sha256": "4affd5917afff2445d3cd219aebbb1ba05acc1d58e1ade8cc6945cd0766fab01",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1310,7 +1310,7 @@
       "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
       "hf_sha256": "33abf206a3dfbeac1d268b5d26e0a79a36bde400b20d10d0a94404f60873e403",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1332,7 +1332,7 @@
       "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
       "hf_sha256": "5b0dfb8fbf5d1b2d7278cb4679dd5475fc7c10dfecae4c272af86fdfa59cbddb",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1354,7 +1354,7 @@
       "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
       "hf_sha256": "8a67edea2eedf92d97728d67667082fa7c638c9ede794d2c2a9825890fdefd6e",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1376,7 +1376,7 @@
       "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
       "hf_sha256": "a60fb8c64a00cbabc36bb3ff62112f751503013c3950c149cb9604b5cfeee438",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1398,7 +1398,7 @@
       "hf_revision": "25fb7f6e985724dee7471c3bc18522fe33b9228e",
       "hf_sha256": "c6e5ff956d8bf417f1bc44dca666ad7c7dedfeb6f9d5da1c85ca9ac78fe9094c",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1417,10 +1417,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "proteinmpnn_v_48_010.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "31d5f7fff6c216b91c34214256066958593bc480b6afd6b258a6b0de7e866ee1",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1442,7 +1442,7 @@
       "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
       "hf_sha256": "3d95f0e7589a6aa89b532fa1df944c17f033a2fde6adb07c3ed949c4adfe870b",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1464,7 +1464,7 @@
       "hf_revision": "25fb7f6e985724dee7471c3bc18522fe33b9228e",
       "hf_sha256": "4593a60b93ff0624cab69d6e976d2068f8649e4581d62a9464f9032ce7c06450",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1483,10 +1483,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "solublempnn_v_48_002.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "388d36da027c59b61a26547f9bc8400f6d9a2363e86359ed502612a5898bf2d3",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1505,10 +1505,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "solublempnn_v_48_010.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "14c0b497edca59e528d841b30baf484d65222ef9782ba799b57d1ad9377aca49",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1530,7 +1530,7 @@
       "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
       "hf_sha256": "3c8e651e3be9e43a3cc9b4f9374f3abcbea5474e99aaa2a002f3726b7255da73",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1549,10 +1549,10 @@
       "hf_repo": "maraxen/aminx",
       "hf_repo_type": "model",
       "hf_path": "solublempnn_v_48_030.eqx.zst",
-      "hf_revision": null,
-      "hf_sha256": null,
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "7a6ec77f445c65717a179b757e6705f7546a62b9ce42eafef000d3bff1dedd65",
       "license": null,
-      "visibility": null
+      "visibility": "public"
     },
     {
       "paths": [
@@ -1568,10 +1568,10 @@
       "hf_repo": "maraxen/aminx-assets",
       "hf_repo_type": "dataset",
       "hf_path": "tests/data/fixtures/frustrampnn_1ubq_oracle.npz",
-      "hf_revision": null,
-      "hf_sha256": null,
-      "license": null,
-      "visibility": null
+      "hf_revision": "a8e6885372465e30ece85d135ebe56241a3eaa7c",
+      "hf_sha256": "ded4dbb6f47229d54d9bf1d65239c56069f68bdcdf37e1cd55b6d85cc69f34dc",
+      "license": "BSD-3-Clause",
+      "visibility": "public"
     },
     {
       "paths": [
