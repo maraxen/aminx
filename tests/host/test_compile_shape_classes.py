@@ -537,3 +537,131 @@ def test_scoped_host_f32_preserves_leak_in_f32_session_and_restores_f64_session(
     assert bool(jax.config.jax_enable_x64) is True
   finally:
     jax.config.update("jax_enable_x64", val=orig_x64)
+
+
+def test_score_compile_key_uses_structure_span_for_gapped_inputs(tmp_path: Path) -> None:
+  """Gapped structures key on residue span (last valid index + 1), matching ``score_rung`` (#3524)."""
+  from proxide.ops.dataset import create_protein_dataset  # noqa: PLC0415
+
+  from aminx.host.bucketing import rung_for, score_rung  # noqa: PLC0415
+
+  lines = Path(_STRUCTURE).read_text(encoding="utf-8").splitlines()
+  gapped_lines: list[str] = []
+  for ln in lines:
+    if ln.startswith("ATOM  "):
+      resseq = int(ln[22:26])
+      atom = ln[12:16].strip()
+      if resseq > 66 or (resseq <= 6 and atom == "CA"):
+        continue
+    if ln.startswith(("ATOM  ", "TER", "END")):
+      gapped_lines.append(ln)
+  gapped_pdb = tmp_path / "gapped.pdb"
+  gapped_pdb.write_text("\n".join(gapped_lines) + "\n", encoding="utf-8")
+
+  valid_len = 60
+  design = np.ones(valid_len, dtype=np.int8)
+  design[-5:] = 0
+  masks = np.zeros((2, valid_len, valid_len), dtype=np.int8)
+  for r in range(valid_len):
+    masks[:, r, :r] = 1
+  masks[:, :, -5:] = 1
+  for r in range(valid_len - 5, valid_len):
+    masks[:, r, r] = 0
+  masks_path = tmp_path / "gapped_masks.npy"
+  np.save(masks_path, masks)
+
+  (row,) = _plan(
+    tmp_path,
+    _unit(
+      tmp_path,
+      structure=str(gapped_pdb),
+      sequences=["A" * valid_len],
+      ar_masks_path=str(masks_path),
+      designable_mask=design.tolist(),
+      max_length=256,
+    ),
+  )
+  batch = next(iter(create_protein_dataset([str(gapped_pdb)], batch_size=1, max_length=256)))
+  expected_rung = score_rung(
+    batch.mask,
+    int(batch.coordinates.shape[1]),
+    max_length=256,
+    enabled=True,
+    longest_sequence=valid_len,
+  )
+  assert rung_for(valid_len, 256, enabled=True) == 64
+  assert expected_rung == 128
+  key = row_compile_key(row)
+  assert key is not None
+  assert key[3] == expected_rung == 128
+
+
+def test_score_compile_key_reads_only_row_structure_ligand_atoms(tmp_path: Path) -> None:
+  """Multi-structure ligand npz keys each unit on its own canonical structure's ``Y_m`` (#3524)."""
+  small_pdb = tmp_path / "small_struct.pdb"
+  big_pdb = tmp_path / "big_struct.pdb"
+  pdb_bytes = Path(_STRUCTURE).read_bytes()
+  small_pdb.write_bytes(pdb_bytes)
+  big_pdb.write_bytes(pdb_bytes)
+
+  lig_path = tmp_path / "multi_lig.npz"
+  np.savez(
+    lig_path,
+    **{
+      "small_struct::Y": np.zeros((_MAX_LENGTH, 10, 3), dtype=np.float32),
+      "small_struct::Y_t": np.full((_MAX_LENGTH, 10), 6, dtype=np.int32),
+      "small_struct::Y_m": np.ones((_MAX_LENGTH, 10), dtype=np.float32),
+      "big_struct::Y": np.zeros((_MAX_LENGTH, 40, 3), dtype=np.float32),
+      "big_struct::Y_t": np.full((_MAX_LENGTH, 40), 6, dtype=np.int32),
+      "big_struct::Y_m": np.ones((_MAX_LENGTH, 40), dtype=np.float32),
+    },
+  )
+
+  rows = _plan(
+    tmp_path,
+    _unit(
+      tmp_path,
+      label="small",
+      structure=str(small_pdb),
+      checkpoint_id=_LIGAND_CHECKPOINT,
+      ligand_context_path=str(lig_path),
+    ),
+    _unit(
+      tmp_path,
+      label="big",
+      structure=str(big_pdb),
+      checkpoint_id=_LIGAND_CHECKPOINT,
+      ligand_context_path=str(lig_path),
+    ),
+  )
+  small_key = row_compile_key(rows[0])
+  big_key = row_compile_key(rows[1])
+  assert small_key is not None and big_key is not None
+  assert small_key[6] == 16
+  assert big_key[6] == 64
+
+
+def test_execute_manifest_computes_row_compile_key_once_per_row(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """``execute_manifest`` passes precomputed shape class to ``run_manifest_row`` (#3524)."""
+  rows = _plan(
+    tmp_path,
+    _unit(tmp_path, label="r0", sequences=_mutants(1)),
+    _unit(tmp_path, label="r1", sequences=_mutants(3)),
+  )
+  manifest = _manifest(tmp_path, rows)
+
+  orig_row_compile_key = campaign.row_compile_key
+  calls = 0
+
+  def spy_row_compile_key(row: dict[str, Any]) -> tuple[Any, ...] | None:
+    nonlocal calls
+    calls += 1
+    return orig_row_compile_key(row)
+
+  monkeypatch.setattr(campaign, "row_compile_key", spy_row_compile_key)
+  report = execute_manifest(manifest)
+  assert report["successful_rows"] == len(rows)
+  assert calls == len(rows)
