@@ -39,6 +39,8 @@ log = logging.getLogger("build_hub_assets_manifest")
 
 SCHEMA_VERSION = 1
 SNAPSHOT_NAME = re.compile(r"[0-9a-f]{40}")
+DATASET_REPO_NAME = "aminx-assets"  # Hub dataset repo; same owner as the weights repo (owner choice 261216)
+DATASET_CLASSES = frozenset({"data", "npz_fixture"})  # hub-bound classes that live in the dataset repo
 SMALL_FILE_BYTES = 1_000_000  # decimal MB, the line D4 draws between plain Git and the Hub
 MODEL_PARAMS_DIR = "src/aminx/model_params/"
 DROPPED_WEIGHT_DIRS = ("weights/pottsmpnn/", "outputs/weights/pottsmpnn/")
@@ -186,7 +188,8 @@ def classify(path: str, size: int) -> tuple[str, str, str, str]:
       "data",
       "hub",
       "D3",
-      "Sample training data; the tarball is also re-downloadable upstream.",
+      "Sample training data; the tarball is also re-downloadable upstream. Goes to the Hub "
+      "dataset repo (owner choice 261216), not the weights repo.",
     )
   if path.endswith(".npz"):
     if path == "src/aminx/families/laser_mpnn/ideal_geometry.npz":
@@ -202,7 +205,7 @@ def classify(path: str, size: int) -> tuple[str, str, str, str]:
       "npz_fixture",
       "hub",
       "D4",
-      "Fixture over 1 MB; owner chose a Hub dataset repo (name not yet chosen).",
+      "Fixture over 1 MB; owner chose a Hub dataset repo (aminx-assets, 261216).",
     )
   msg = f"no manifest rule covers {path!r}; add a rule rather than defaulting"
   raise ValueError(msg)
@@ -210,6 +213,7 @@ def classify(path: str, size: int) -> tuple[str, str, str, str]:
 
 def build(repo: Path) -> dict[str, Any]:
   default_repo = hub_repo_id(repo)
+  dataset_repo = f"{default_repo.split('/')[0]}/{DATASET_REPO_NAME}"
   pins = family_pins(repo)
   by_oid: dict[str, list[dict[str, Any]]] = {}
   for f in lfs_files(repo):
@@ -251,11 +255,11 @@ def build(repo: Path) -> dict[str, Any]:
       hf_path = paths[0]  # proposed: mirror the repo path under the Hub repo
     else:
       hf_path = None
-    over_1mb_npz = hub and asset_class == "npz_fixture"
+    to_dataset = hub and asset_class in DATASET_CLASSES
     entry.update(
       {
-        "hf_repo": None if (not hub or over_1mb_npz) else default_repo,
-        "hf_repo_type": ("dataset" if over_1mb_npz else "model") if hub else None,
+        "hf_repo": None if not hub else (dataset_repo if to_dataset else default_repo),
+        "hf_repo_type": ("dataset" if to_dataset else "model") if hub else None,
         "hf_path": hf_path,
         "hf_revision": None,
         "hf_sha256": None,
