@@ -1,0 +1,73 @@
+name: LFS cache
+description: >-
+  Materialize Git LFS files from a cache of .git/lfs keyed on the set of LFS object ids, and record
+  how many bytes were actually downloaded. Use after actions/checkout WITHOUT `lfs: true`.
+inputs:
+  working-directory:
+    description: Repository checkout directory, relative to the workspace.
+    default: "."
+runs:
+  using: composite
+  steps:
+    - name: Compute LFS object-set key
+      id: key
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        WD: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        git lfs install --local --skip-repo
+        # The key is the set of oids, not the commit: it changes only when LFS content changes.
+        n=$(git lfs ls-files -l | cut -d' ' -f1 | sort -u | wc -l)
+        h=$(git lfs ls-files -l | cut -d' ' -f1 | sort -u | sha256sum | cut -c1-24)
+        # The cache path differs per checkout directory, so the layout must be part of the key.
+        wd=$(printf '%s' "$WD" | sha256sum | cut -c1-8)
+        echo "hash=$h" >> "$GITHUB_OUTPUT"
+        echo "wd=$wd" >> "$GITHUB_OUTPUT"
+        echo "count=$n" >> "$GITHUB_OUTPUT"
+    - name: Restore LFS object cache
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ inputs.working-directory }}/.git/lfs
+        # Exact key only: a prefix fallback could restore another generation of .git/lfs.
+        key: lfs-v2-${{ steps.key.outputs.wd }}-${{ steps.key.outputs.hash }}
+    - name: Fetch missing LFS objects and check out
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        OBJECT_COUNT: ${{ steps.key.outputs.count }}
+      run: |
+        set -euo pipefail
+        size() { du -sb .git/lfs/objects 2>/dev/null | cut -f1 || true; }
+        before=$(size); before=${before:-0}
+        git lfs pull
+        after=$(size); after=${after:-0}
+        downloaded=$((after - before))
+        # Cached objects are trusted by name only; fsck re-hashes them, and the job fails here,
+        # before the post step can save a bad .git/lfs under the key.
+        git lfs fsck
+        # `git lfs ls-files` marks objects by presence in .git/lfs, not by what the working tree
+        # holds, so inspect the files themselves: a pointer left in the tree means the checkout
+        # did not materialize it, and that should fail here rather than inside a test.
+        left=0
+        hdr="version https://git-lfs.github.com/spec/v1"
+        # Into a file, not a process substitution: a failing listing must fail the step.
+        listing=$(mktemp)
+        git lfs ls-files -n > "$listing"
+        while IFS= read -r p; do
+          if [ ! -f "$p" ]; then
+            echo "::error::LFS path is not a regular file after git lfs pull: $p" >&2
+            left=$((left + 1))
+          elif [ "$(head -c "${#hdr}" "$p" | tr -d '\000')" = "$hdr" ]; then
+            echo "::error::still an LFS pointer after git lfs pull: $p" >&2
+            left=$((left + 1))
+          fi
+        done < "$listing"
+        rm -f "$listing"
+        if [ "$left" -ne 0 ]; then exit 1; fi
+        msg="LFS objects=${OBJECT_COUNT} exact-cache-hit=${CACHE_HIT:-false} cached=${before}B downloaded=${downloaded}B"
+        echo "::notice title=LFS bandwidth::${msg}"
+        echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
