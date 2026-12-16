@@ -9,7 +9,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -181,7 +183,7 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
                     f"tests/conftest.py imports {resolved}, which must be in [global].files",
                 )
 
-        # 3. Stdlib `io` and `types` must not shadow `tests/io/__init__.py` or `tests/types/__init__.py`
+        # 3. Stdlib `io` and `types` must not shadow `tests/io/__init__.py` or `tests/types/`
         self.assertIsNone(selector.resolve_module_file(_REPO_ROOT, "io", importer_dir=_REPO_ROOT / "tests"))
         self.assertIsNone(selector.resolve_module_file(_REPO_ROOT, "types", importer_dir=_REPO_ROOT / "tests"))
         io_init_res = selector.select_tests(
@@ -191,13 +193,22 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
             closures=self.closures,
         )
         self.assertLess(len(io_init_res.implicated_tests), 25)
-        types_init_res = selector.select_tests(
-            ["tests/types/__init__.py"],
-            repo=_REPO_ROOT,
-            config=self.config,
-            closures=self.closures,
+        self.assertFalse((_REPO_ROOT / "tests/types/__init__.py").exists())
+        env = dict(os.environ)
+        env["PYTHONPATH"] = f"{_REPO_ROOT / 'src'}{os.pathsep}{_REPO_ROOT / 'tests'}"
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import types; assert hasattr(types, 'GenericAlias'); "
+                "assert 'tests/types' not in str(types.__file__)",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
         )
-        self.assertLess(len(types_init_res.implicated_tests), 15)
+        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
 
     def test_Positive_Controls_family_and_module_isolation(self) -> None:
         """Positive controls: isolated module edits select the tests that cover them and exclude unrelated suites."""
