@@ -269,7 +269,9 @@ def build(repo: Path) -> dict[str, Any]:
     "generated_from_commit": head_commit(repo),
     "generator": "scripts/weights/build_hub_assets_manifest.py",
     "note": "generated; do not edit by hand. hf_revision, hf_sha256, license and visibility are "
-    "filled when a file is uploaded.",
+    "filled when a file is uploaded. dest is the PLANNED destination: until the untrack phase, "
+    "every path with current_storage=lfs, including dest=git and dest=drop, is still tracked by "
+    "LFS in .gitattributes.",
     "assets": entries,
   }
 
