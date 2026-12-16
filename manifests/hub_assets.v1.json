@@ -1,0 +1,1672 @@
+{
+  "schema_version": 1,
+  "generated_from_commit": "821f4b91b5f1a83d00da2dff28fd6d5a9e92faa7",
+  "generator": "scripts/weights/build_hub_assets_manifest.py",
+  "note": "generated; do not edit by hand. hf_revision, hf_sha256, license and visibility are filled when a file is uploaded.",
+  "assets": [
+    {
+      "paths": [
+        "data/pdb_2021aug02_sample.tar.gz"
+      ],
+      "asset_class": "data",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D3",
+      "rationale": "Sample training data; the tarball is also re-downloadable upstream.",
+      "lfs_sha256": "44adf9867005dcd918e30c329cf9d2ff88e67dba8b51a50658167a2c7e70b239",
+      "size": 49690915,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "data/pdb_2021aug02_sample.tar.gz",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null,
+      "upstream_url": "https://files.ipd.uw.edu/pub/training_sets/pdb_2021aug02_sample.tar.gz"
+    },
+    {
+      "paths": [
+        "data/pdb_sample.array_record"
+      ],
+      "asset_class": "data",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D3",
+      "rationale": "Sample training data; the tarball is also re-downloadable upstream.",
+      "lfs_sha256": "78e4948d2da8d88da84b07463d44441a50f59e66be3872714114deb90ef28097",
+      "size": 8978432,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "data/pdb_sample.array_record",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/benchmark_fixtures/structure_L150.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "7fcbad17745a1664d7bf26636522e1caed34cc7dad359965bb5a2e74e2f56eed",
+      "size": 69418,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/benchmark_fixtures/structure_L300.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "be57a8ec4fb58a7890408a679c66dbb657a4d93cc440f97d3334f059fbd474e9",
+      "size": 137818,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/benchmark_fixtures/structure_L500.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "a6ed488c6138592f21e14dcd4926b2701f2dcd0ae7de5bd77f140d4923c1076f",
+      "size": 229018,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/benchmark_fixtures/structure_L76.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "17e9fe423f39373f96791e9fbf12ebd18403f17b7273ffca20f73d230125d23a",
+      "size": 35674,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/parity/thermo_mpnn_f16_error_diagnostic_pairs.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D4",
+      "rationale": "Fixture over 1 MB; owner chose a Hub dataset repo (name not yet chosen).",
+      "lfs_sha256": "b52610b00a909795116fee1df416ad3b5db50410055812123146ebb664e545aa",
+      "size": 1691658,
+      "hf_repo": null,
+      "hf_repo_type": "dataset",
+      "hf_path": "outputs/parity/thermo_mpnn_f16_error_diagnostic_pairs.npz",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/weights/pottsmpnn/pottsmpnn_ft.eqx.zst",
+        "weights/pottsmpnn/pottsmpnn_ft.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "drop",
+      "decision": "D6",
+      "rationale": "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against 6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same (debt #2697). No consumer found. Owner decided drop (D6); removed from the working tree only, Git history keeps the objects.",
+      "lfs_sha256": "1006119e2fdd32724203e5b9e1503e141f828a76a8c98d142a2f669633aede54",
+      "size": 3071137,
+      "raw_sha256": "d7e923ab499b50ce474f0688a1b5965280711feb34e4a8cd6095de6771264bff",
+      "raw_size": 4109784,
+      "family_pin": {
+        "filename": "pottsmpnn_ft.eqx",
+        "sha256": "dbcc9b8d2e16d15abcfbabc1e60bc78128638631ad5a99c1d718ca788a9c74e9",
+        "matches_raw": false
+      },
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/weights/pottsmpnn/pottsmpnn_sol_20.eqx.zst",
+        "weights/pottsmpnn/pottsmpnn_sol_20.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "drop",
+      "decision": "D6",
+      "rationale": "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against 6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same (debt #2697). No consumer found. Owner decided drop (D6); removed from the working tree only, Git history keeps the objects.",
+      "lfs_sha256": "3bbe255ef4434c811c09c8099e1bc73c9d6bcf3ae4445f72f243fd4bf55f3433",
+      "size": 3051487,
+      "raw_sha256": "5b22160e60065dc15544c064f80995be320535084ea0104f3dc03647733cd585",
+      "raw_size": 4109784,
+      "family_pin": {
+        "filename": "pottsmpnn_sol_20.eqx",
+        "sha256": "c5f613615314e450c9654130006fffdc81346ebe57797bdc981f84b2a729be6d",
+        "matches_raw": false
+      },
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/weights/pottsmpnn/pottsmpnn_sol_30.eqx.zst",
+        "weights/pottsmpnn/pottsmpnn_sol_30.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "drop",
+      "decision": "D6",
+      "rationale": "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against 6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same (debt #2697). No consumer found. Owner decided drop (D6); removed from the working tree only, Git history keeps the objects.",
+      "lfs_sha256": "93b53f05b3c50bc95dab505fa65219060aef32896933f84593506a594ed0be35",
+      "size": 3064621,
+      "raw_sha256": "23b241e6354bc4d8f65c45320021dc41f1c8d06f6b3bef60e141690fee8f8d4d",
+      "raw_size": 4109784,
+      "family_pin": {
+        "filename": "pottsmpnn_sol_30.eqx",
+        "sha256": "9aaf2da283b3f2ede00f4656e98f9b28f8ba00bed4f16c3145d21cd25fbe8d22",
+        "matches_raw": false
+      },
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/weights/pottsmpnn/pottsmpnn_sol_msa_20.eqx.zst",
+        "weights/pottsmpnn/pottsmpnn_sol_msa_20.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "drop",
+      "decision": "D6",
+      "rationale": "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against 6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same (debt #2697). No consumer found. Owner decided drop (D6); removed from the working tree only, Git history keeps the objects.",
+      "lfs_sha256": "af9802bffa608af71dd7e07e9f3f67e16c5e0a9ee6f9796bcc16d37e5af3bfb1",
+      "size": 2840883,
+      "raw_sha256": "064bad47e0f1050e29555bfc1bb938bca68e3e48d96ae4f2502f5b2768349974",
+      "raw_size": 4109784,
+      "family_pin": null,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/weights/pottsmpnn/pottsmpnn_vanilla_20.eqx.zst",
+        "weights/pottsmpnn/pottsmpnn_vanilla_20.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "drop",
+      "decision": "D6",
+      "rationale": "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against 6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same (debt #2697). No consumer found. Owner decided drop (D6); removed from the working tree only, Git history keeps the objects.",
+      "lfs_sha256": "e6b4f93b113566c67bb28a0d35993f76ab2496549ce5ebdd1497f7532ab531a8",
+      "size": 3044452,
+      "raw_sha256": "633903702aa8b16cbfb8190368056f9a2687639ef8ace4408dc3aa09ea892a9b",
+      "raw_size": 4109784,
+      "family_pin": {
+        "filename": "pottsmpnn_vanilla_20.eqx",
+        "sha256": "54d8007f3483cda257db5e16f67e2075b8dd03f2589e27a67525b8a9a5bf1ed7",
+        "matches_raw": false
+      },
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/weights/pottsmpnn/pottsmpnn_vanilla_30.eqx.zst",
+        "weights/pottsmpnn/pottsmpnn_vanilla_30.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "drop",
+      "decision": "D6",
+      "rationale": "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against 6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same (debt #2697). No consumer found. Owner decided drop (D6); removed from the working tree only, Git history keeps the objects.",
+      "lfs_sha256": "16ae3956becd9e71e957ccf3c9b4581c5ef2d16fc1ade97df7d9812e20a2e539",
+      "size": 3033738,
+      "raw_sha256": "2a2f78ca295a5825a8ecf2b5ea653ffccca01d9061f4d60d84522e57d5932511",
+      "raw_size": 4109784,
+      "family_pin": {
+        "filename": "pottsmpnn_vanilla_30.eqx",
+        "sha256": "05ae16a0522a5dbc991380b2c2f42a1fb9dd9fc65f9d84894e29d56184c19f27",
+        "matches_raw": false
+      },
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "outputs/weights/pottsmpnn/pottsmpnn_vanilla_msa_20.eqx.zst",
+        "weights/pottsmpnn/pottsmpnn_vanilla_msa_20.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "drop",
+      "decision": "D6",
+      "rationale": "Working-output copy, not the Hub artifact. Decompressed it is 4,109,784 bytes against 6,867,615 for the Hub-pinned .eqx, and the PottsMPNN loader rejects it at mpnn.features.norm_edges.bias (the real Hub files load). CHANGELOG 0.2.1 says the same (debt #2697). No consumer found. Owner decided drop (D6); removed from the working tree only, Git history keeps the objects.",
+      "lfs_sha256": "a5e18d5ae6a258ebf355ea0404d1821d433473c4905deff73878263a9cf5500d",
+      "size": 2838146,
+      "raw_sha256": "b53ced65e75c06c23ffc33817368126601d520bfe6e00b875ab46b4772e59ad9",
+      "raw_size": 4109784,
+      "family_pin": null,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_decoder_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "fee9e48eae6670badc6b19544b3d48fb2f0c6d7aa6031fcb5d9b8fdfcd631188",
+      "size": 2905149,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_decoder_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_decoder_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "308b4f2eac42263b409eb4de290e09bb40f3cc9c5275862caad421c4c941ef6b",
+      "size": 2970685,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_decoder_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_encoder_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "1816dafed0d6a4d4f7fe4d7dcc74b1638175fb7cb1d71a7e133945eb50d09999",
+      "size": 3970503,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_encoder_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_encoder_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "1d5250499008e7da916ade7de6ab328229dff107a34894f81d68c7afad2674e0",
+      "size": 3970503,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_encoder_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_fuse_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "068387e755aaf5db3f5a88a1984a032a9c86690e17c3df739ee4746d786e9aaf",
+      "size": 30922,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_fuse_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_fuse_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "d55850bb7f278f4230010ca4859d2b8acbdbd23ad6d9e50d540404bdef8fe83e",
+      "size": 41676,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_fuse_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_monolith_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "310d1be47dc786a8cbe890cad3d9513a4d3af08294fa1ef61b895ea35eee5bb2",
+      "size": 20374293,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_monolith_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_monolith_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "b2ee0d253e93f1619c8d09239e48bd4ea5dd331a0b7de9859404ae9cc2e663ff",
+      "size": 33046297,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_monolith_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_wave_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "8b1cfef1a2cd85d96b84662c59afded7b65e28e50048c21c55505bdd4e866831",
+      "size": 57482,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_wave_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/p07_wave_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "c9cc8ef377c2a000db63afca9f5ac0bebc6161da971836ecdbd8d3bcacb1e71e",
+      "size": 58506,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/p07_wave_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_decode_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "1f436348ed7a64bee04b8d24f6814da738c77e933a338d96f321bed6d175f750",
+      "size": 3459673,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_decode_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_decode_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "68f320f2e709574be27dd472a3f02596710cd752be8e56232ca8ca8509be3f3b",
+      "size": 3591257,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_decode_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_encode_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "eceb363a138a9b0740d9c72577a2b219647f58fa4e8e740c5be054b72d25a49b",
+      "size": 4307824,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_encode_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_encode_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "d6136282ec810660b84dc2d32c9f6585cd3e59dd3a67df3314d5661f3e97bf65",
+      "size": 4332400,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_encode_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_energy_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "2aaaff4eb25d6c0072d8344936121d9d377ee5e75d5963b9afe8ddf135cfbbc2",
+      "size": 18884,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_energy_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_energy_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "524c0e614ddad007db5eb489b18e911acaf2ed2fd1de53f3a9567daafefa045a",
+      "size": 18884,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_energy_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_refine_L128.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "1fbac25e4a96566b13f9953eb114d7ea8799a821bb8afe0a7a90118312efc9f7",
+      "size": 182546,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_refine_L128.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/potts/pottsmpnn_refine_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "cf962a1ed031b1cd4116cf274b4afbcca831bb6e5595a184cea5fa7265e2f290",
+      "size": 183570,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/potts/pottsmpnn_refine_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/decoder/protonpotts_decode_L1024.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "5becd8c3c9651991f833c5c6867efefc75f2b5d457821b5bedc66fe2c3d9a549",
+      "size": 4095096,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/decoder/protonpotts_decode_L1024.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/decoder/protonpotts_decode_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "c252d9fdcc7e66751bcd60b72ecdce2ebed80f7364fc8434e9b48c4f6ce31fd5",
+      "size": 3308664,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/decoder/protonpotts_decode_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/decoder/protonpotts_encode_L1024.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "252598b641ff1366710d4df5ede8d21864bc4892f9d68b29c8a6ae03b99a75e1",
+      "size": 4188334,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/decoder/protonpotts_encode_L1024.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/decoder/protonpotts_encode_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "b903190d1fa16c243b6ed5c9bb734e131a044a9887fb212bb5ae95a388fc988b",
+      "size": 4040842,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/decoder/protonpotts_encode_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_field_L1024.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "86ee0022e12f2cccaa0f19c182d8f7d0a33a0a80646868d0356ce2d74343b27a",
+      "size": 26125,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_field_L1024.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_field_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "e3d09097e6976d0a33a2907ec9fc69dd0cee5c0fda65594cddbb3407fb30ae16",
+      "size": 26089,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_field_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_pool_L1024.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "a5c66a658a69295f299906ce530e53d3fc410c815cfb4ac00e760a01168e0502",
+      "size": 4386,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_pool_L1024.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_pool_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "770f869ba182000b84479ca7275ccc1db18013d721952f0acd48630fb9a5e4a8",
+      "size": 4386,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_pool_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P1.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "62d2ad579f80a0ec2c47ebd1025ebb751e35221691e2ec8f7464307e537c4ee7",
+      "size": 130943,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P1.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P2.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "c6c2f909fcefc17e3151f4e0acbe13d399234f99e1ce6f32638fa05b3e13bb96",
+      "size": 130943,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P2.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P3.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "d5f4bd565fbaa0cfbf8a7bc199a0354bbbe0a9b82c8621de607ef287b8c83359",
+      "size": 130943,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L1024_P3.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P1.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "95dadcf290ffd5c80127dea97301ec0e6631570a5efe90561fae2ba16d532d0e",
+      "size": 130891,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P1.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P2.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "90ff9ec5903dcb5a1bdfc41b4fc655f706c05d4acc93585e698788a1f38c310a",
+      "size": 130891,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P2.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P3.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "a2b733bcc4f1bc6a75250b1e45eabe4845f9fe39a2fa23e9220d5dd0d1f4c3c8",
+      "size": 130891,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_visit_L256_P3.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P1.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "25354e0ba3e21457998d8ac59a54d9f2c749a5a56f94fc90ae10375cfe92f651",
+      "size": 105733,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P1.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P2.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "131e690d98ccfde53569a30392f81f7bb8432bb89b170d2cf7f443922d5bd4a8",
+      "size": 105733,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P2.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P3.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "ef8ddc4f805ae7e7ffc0e6b74c310a287725269b7db6492f81049fef78433b90",
+      "size": 105733,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L1024_P3.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P1.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "9b2d846c9b39cd88dd5400e4e27a725606a69d9c8490652fd1a24a06f33cfa92",
+      "size": 105681,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P1.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P2.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "071eb9b8454741be5fe52f4bf715b2ffc9318d66faf58c39564fdfc257a2b0e4",
+      "size": 105681,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P2.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P3.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "0bbb3ef1f5c44b30e40fb60483980538b62f8b336d68fd68cf7501ae19dd7baf",
+      "size": 105681,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/ph/protonpotts_ph_zblock_L256_P3.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/protonpottsmpnn_energy_L1024.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "ceb9a20925de2201eda379cc3e7999325af69b68f1eccef9d72434cc59240285",
+      "size": 18884,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/protonpottsmpnn_energy_L1024.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/protonpottsmpnn_energy_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "06116d01957ed171044ead1d80145bbaa981715ee7752c94d3a32c0cc5f14b9d",
+      "size": 18884,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/protonpottsmpnn_energy_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/protonpottsmpnn_table_L1024.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "0ee055812b7bdbe5803e34b99716e274bfe43017d1d8babd0a4c3cadf37afecd",
+      "size": 4697344,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/protonpottsmpnn_table_L1024.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "release/browser/protonpotts/protonpottsmpnn_table_L256.onnx"
+      ],
+      "asset_class": "onnx_browser",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D2",
+      "rationale": "Browser model; reverses the 260930 'LFS for provenance' decision. Provenance moves to this manifest's sha256 plus the Hub commit.",
+      "lfs_sha256": "714a18a4a26e46f1a9172f2562a363b8e67796204e3b30072146455cef1085ca",
+      "size": 4549818,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "release/browser/protonpotts/protonpottsmpnn_table_L256.onnx",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/families/laser_mpnn/ideal_geometry.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Wheel package data; the 0.5.3 release shipped an LFS pointer for it. Must be plain Git.",
+      "lfs_sha256": "3c71929e0965b8555589f943aaccdc7731a226747b27b2a59a06bd5ab9dbb44c",
+      "size": 11282,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/antibmpnn_v_48_000.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "daef630d7ef35e862450cdc81ccdcd7ab94ecc99b36c006fe336dcd5483b2bae",
+      "size": 6168000,
+      "raw_sha256": "894f48877615dd72a028cc8257ce07bd3950401595b82f0f46be029a9b84d2f6",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "antibmpnn_v_48_000.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/antibmpnn_v_48_010.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "d9c4f2343b18e854f2a4565ab7250fc9e2538b981e5538d55af1c4bc63c16414",
+      "size": 6169038,
+      "raw_sha256": "9e3fbf24003b4da940c2d058ba596d32689aec9ae7b06e811f92d1c537c7b455",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "antibmpnn_v_48_010.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/antibmpnn_v_48_020.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "90b2554dc20e550acca8f4e6d864264638c2fad3798e2b55d8a489a144fa0e58",
+      "size": 6167481,
+      "raw_sha256": "df68c951820e19cf2eec127d98136d7c711a1d51612859ed0836dfe80a344520",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "antibmpnn_v_48_020.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/antibmpnn_v_48_030.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "5c155208f707cee0d6b7733f897c503cb379c6b8a31a4bc9ccf3e7f01aa04abf",
+      "size": 6166101,
+      "raw_sha256": "8d0c48f61de7f90c04e84105501e2ff8e33ea7ed8a36f40e7b53e8c372566b1d",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "antibmpnn_v_48_030.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/global_label_membrane_mpnn_v_48_020.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "944134b067d411974ddabb5dc70bd495fe892b2f9d56054a6c89008e9fa74ac6",
+      "size": 6251478,
+      "raw_sha256": "7a52e0db9ff0a6d38f91e0737148079b7eccca748e1aa5554846caeab280d576",
+      "raw_size": 6730207,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "global_label_membrane_mpnn_v_48_020.eqx.zst",
+      "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
+      "hf_sha256": "944134b067d411974ddabb5dc70bd495fe892b2f9d56054a6c89008e9fa74ac6",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/ligandmpnn_sc_v_32_002_16.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "31378b886df3cddd36a2c13b63ba628175442c786ede5ad947e9c9190288a63d",
+      "size": 13268250,
+      "raw_sha256": "9580c91cbc7c522d08d68e10822706b7f36636de1e4a99cfd17da90433bbef02",
+      "raw_size": 14320008,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "ligandmpnn_sc_v_32_002_16.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/ligandmpnn_v_32_005_25.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "4affd5917afff2445d3cd219aebbb1ba05acc1d58e1ade8cc6945cd0766fab01",
+      "size": 9714981,
+      "raw_sha256": "38b9c933e89477fa3692466891b1e32ef11e65edcf894f5cae314ce44c40b1bc",
+      "raw_size": 10506252,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "ligandmpnn_v_32_005_25.eqx.zst",
+      "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
+      "hf_sha256": "4affd5917afff2445d3cd219aebbb1ba05acc1d58e1ade8cc6945cd0766fab01",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/ligandmpnn_v_32_010_25.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "33abf206a3dfbeac1d268b5d26e0a79a36bde400b20d10d0a94404f60873e403",
+      "size": 9715044,
+      "raw_sha256": "2c225cccf17ec6a5bbd2a7a27d8b5e82dee6681dc6d00d517e3294f0e25e99f5",
+      "raw_size": 10506252,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "ligandmpnn_v_32_010_25.eqx.zst",
+      "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
+      "hf_sha256": "33abf206a3dfbeac1d268b5d26e0a79a36bde400b20d10d0a94404f60873e403",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/ligandmpnn_v_32_020_25.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "5b0dfb8fbf5d1b2d7278cb4679dd5475fc7c10dfecae4c272af86fdfa59cbddb",
+      "size": 9717004,
+      "raw_sha256": "41e5c900ee790fdba64e27511fae66d357306083e793cb5cc48e02ae812eaedd",
+      "raw_size": 10506252,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "ligandmpnn_v_32_020_25.eqx.zst",
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "5b0dfb8fbf5d1b2d7278cb4679dd5475fc7c10dfecae4c272af86fdfa59cbddb",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/ligandmpnn_v_32_030_25.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "8a67edea2eedf92d97728d67667082fa7c638c9ede794d2c2a9825890fdefd6e",
+      "size": 9719871,
+      "raw_sha256": "5506151c553dd7202b57da56b5ac8e5a34c3ac740e29dccb3db835f04fc8358b",
+      "raw_size": 10506252,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "ligandmpnn_v_32_030_25.eqx.zst",
+      "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
+      "hf_sha256": "8a67edea2eedf92d97728d67667082fa7c638c9ede794d2c2a9825890fdefd6e",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/per_residue_label_membrane_mpnn_v_48_020.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "a60fb8c64a00cbabc36bb3ff62112f751503013c3950c149cb9604b5cfeee438",
+      "size": 6233247,
+      "raw_sha256": "d8221c1d08c7fb8dd0cc72963f28c0d0fae5fa4eb963ae1831e8f72450ca6a2b",
+      "raw_size": 6730207,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "per_residue_label_membrane_mpnn_v_48_020.eqx.zst",
+      "hf_revision": "aa80d0fd1b70a7b7492c3d7d877c809dfc930475",
+      "hf_sha256": "a60fb8c64a00cbabc36bb3ff62112f751503013c3950c149cb9604b5cfeee438",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/proteinmpnn_v_48_002.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "c6e5ff956d8bf417f1bc44dca666ad7c7dedfeb6f9d5da1c85ca9ac78fe9094c",
+      "size": 6185860,
+      "raw_sha256": "4a6a26858f9517a5a2c870b4764e802ba3d4884e6bb6f839b0dc41d3529d54fe",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "proteinmpnn_v_48_002.eqx.zst",
+      "hf_revision": "25fb7f6e985724dee7471c3bc18522fe33b9228e",
+      "hf_sha256": "c6e5ff956d8bf417f1bc44dca666ad7c7dedfeb6f9d5da1c85ca9ac78fe9094c",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/proteinmpnn_v_48_010.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "31d5f7fff6c216b91c34214256066958593bc480b6afd6b258a6b0de7e866ee1",
+      "size": 6184929,
+      "raw_sha256": "7ce5ba85708a50de0dcdccea34ca3659e0e891232c8c98f2eb46322dcf4ed0eb",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "proteinmpnn_v_48_010.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/proteinmpnn_v_48_020.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "3d95f0e7589a6aa89b532fa1df944c17f033a2fde6adb07c3ed949c4adfe870b",
+      "size": 6186365,
+      "raw_sha256": "0e242127b859c26c3cde21aeb9ae0f4c9262f1c958664f3fd4e29e8387707997",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "proteinmpnn_v_48_020.eqx.zst",
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "3d95f0e7589a6aa89b532fa1df944c17f033a2fde6adb07c3ed949c4adfe870b",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/proteinmpnn_v_48_030.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "4593a60b93ff0624cab69d6e976d2068f8649e4581d62a9464f9032ce7c06450",
+      "size": 6186312,
+      "raw_sha256": "704f4d94d6edad5abc99d4eff3c3ea4d79de341eb0c1e370e392a15b5d2decf5",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "proteinmpnn_v_48_030.eqx.zst",
+      "hf_revision": "25fb7f6e985724dee7471c3bc18522fe33b9228e",
+      "hf_sha256": "4593a60b93ff0624cab69d6e976d2068f8649e4581d62a9464f9032ce7c06450",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/solublempnn_v_48_002.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "388d36da027c59b61a26547f9bc8400f6d9a2363e86359ed502612a5898bf2d3",
+      "size": 6181646,
+      "raw_sha256": "d1be022c3c609efd41be7d60b81d1d9aa5515b0f1aa4a2e567ea79aa7f6f5f15",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "solublempnn_v_48_002.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/solublempnn_v_48_010.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "14c0b497edca59e528d841b30baf484d65222ef9782ba799b57d1ad9377aca49",
+      "size": 6180551,
+      "raw_sha256": "56616f8cbb88f1440d1f568a7afe59880643badd0e0d1714ddb94aff06059b03",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "solublempnn_v_48_010.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/solublempnn_v_48_020.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "3c8e651e3be9e43a3cc9b4f9374f3abcbea5474e99aaa2a002f3726b7255da73",
+      "size": 6181636,
+      "raw_sha256": "05b31dd0043935d4c17cd3d7413c1d7f00a73b49f3b784c2440ef23c9bf6171d",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "solublempnn_v_48_020.eqx.zst",
+      "hf_revision": "5ff5cf1643842ed8eb2d511d0281a5a0db14170e",
+      "hf_sha256": "3c8e651e3be9e43a3cc9b4f9374f3abcbea5474e99aaa2a002f3726b7255da73",
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "src/aminx/model_params/solublempnn_v_48_030.eqx.zst"
+      ],
+      "asset_class": "eqx_weights",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D1",
+      "rationale": "In-tree MPNN weights; the resolver already falls back to the Hub by bare filename.",
+      "lfs_sha256": "7a6ec77f445c65717a179b757e6705f7546a62b9ce42eafef000d3bff1dedd65",
+      "size": 6181924,
+      "raw_sha256": "82b023f526b7e65dda9bb7f505bec98df13a03151b9f58a09600f7fae3bd2980",
+      "raw_size": 6660959,
+      "family_pin": null,
+      "hf_repo": "maraxen/aminx",
+      "hf_repo_type": "model",
+      "hf_path": "solublempnn_v_48_030.eqx.zst",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "tests/data/fixtures/frustrampnn_1ubq_oracle.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "hub",
+      "decision": "D4",
+      "rationale": "Fixture over 1 MB; owner chose a Hub dataset repo (name not yet chosen).",
+      "lfs_sha256": "ded4dbb6f47229d54d9bf1d65239c56069f68bdcdf37e1cd55b6d85cc69f34dc",
+      "size": 7060884,
+      "hf_repo": null,
+      "hf_repo_type": "dataset",
+      "hf_path": "tests/data/fixtures/frustrampnn_1ubq_oracle.npz",
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "tests/families/laser_mpnn/rotamer_heavy_golden.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "e74309621e99f6af3f08e5659378e539739f4b832584df599b2b953e2e45445b",
+      "size": 15196,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "tests/fixtures/length_bucketing/optout_golden.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "4312c256890b7a199c41d4ab45d879568bede3e90b559575918927d4491fbf7b",
+      "size": 16581,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "tests/golden/parity/linear_layer_fixture.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "c7d989d1bde2561d5b77b4810ed48a39fc7473eb921a1f9616525f6721c998b7",
+      "size": 2118,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "tests/port/reference/port_selftest/fixture.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "523804d2c4b406bedd95b048d346895b9fd30a101b47f8a507867ef7172a3528",
+      "size": 554,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    },
+    {
+      "paths": [
+        "tests/scoring/golden_files/score_golden.npz"
+      ],
+      "asset_class": "npz_fixture",
+      "current_storage": "lfs",
+      "dest": "git",
+      "decision": "D4",
+      "rationale": "Fixture under 1 MB; plain Git by role.",
+      "lfs_sha256": "0d382b139891191e3b9e565c1716a49742272d2ec9a32fe9d3de0612174c4ebc",
+      "size": 268,
+      "hf_repo": null,
+      "hf_repo_type": null,
+      "hf_path": null,
+      "hf_revision": null,
+      "hf_sha256": null,
+      "license": null,
+      "visibility": null
+    }
+  ]
+}
