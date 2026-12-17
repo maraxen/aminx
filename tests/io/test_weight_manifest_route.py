@@ -24,6 +24,7 @@ from aminx.io.weights import (
   WEIGHTS_DIR_ENV,
   _load_weight_bytes,
   _resolve_weight_path,
+  weight_provenance,
 )
 
 # Captured at import, before the autouse fixture in conftest.py replaces it for each test.
@@ -147,7 +148,8 @@ def test_hub_bytes_that_do_not_match_the_manifest_are_refused(
   manifest_route["packaged_pointer"](_sha(WEIGHTS))
   manifest_route["served"] = b"a different file"
 
-  with pytest.raises(ValueError, match="Refusing to load it"):
+  # "Hub copy of" is resolve_asset's own check; the loader's final check says something else.
+  with pytest.raises(ValueError, match="Hub copy of"):
     _load_weight_bytes(NAME)
 
 
@@ -158,7 +160,7 @@ def test_loader_hashes_the_bytes_it_returns(
   swapped = tmp_path / "swapped.eqx.zst"
   swapped.write_bytes(b"swapped after it was hashed")
   monkeypatch.setattr(
-    weights_mod, "_resolve_weight", lambda *_a, **_k: ("hub", str(swapped), _sha(WEIGHTS))
+    weights_mod, "_resolve_weight", lambda *_a, **_k: ("hub", str(swapped), _sha(WEIGHTS), None)
   )
 
   with pytest.raises(ValueError, match="changed after it was resolved"):
@@ -241,6 +243,83 @@ def test_authoritative_weights_dir_still_outranks_the_manifest(
 
   assert _resolve_weight_path(NAME) == ("explicit_dir", str(authoritative / NAME))
   assert manifest_route["calls"] == []
+
+
+def test_provenance_on_the_manifest_route_names_the_manifest_repo_and_revision(
+  manifest_route: dict[str, Any],
+) -> None:
+  """``weight_provenance`` describes the file the manifest route actually served."""
+  manifest_route["rows"] = [_row(hf_repo="org/other-weights")]
+  manifest_route["write_manifest"]()
+  manifest_route["packaged_pointer"](_sha(WEIGHTS))
+
+  record = weight_provenance(NAME)
+
+  assert record.source == "hub"
+  assert record.hub_repo_id == "org/other-weights"  # from the row, not the global HF_REPO_ID
+  assert record.hub_revision == ROW_REVISION
+  assert record.sha256 == _sha(WEIGHTS)
+
+
+def test_family_artifacts_never_consult_the_manifest(
+  manifest_route: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+  def must_not_be_called() -> Any:
+    msg = "family artifacts (normalise=False) must not touch the hub-assets manifest"
+    raise AssertionError(msg)
+
+  monkeypatch.setattr(weights_mod, "_manifest_or_none", must_not_be_called)
+
+  source, _path = _resolve_weight_path("pottsmpnn_ft.eqx", normalise=False)
+
+  assert source == "hub"
+  (call,) = manifest_route["calls"]
+  assert call["revision"] == HF_REVISION
+  assert "repo_type" not in call
+
+
+def test_dest_drop_row_is_refused_not_served_by_the_legacy_route(
+  manifest_route: dict[str, Any],
+) -> None:
+  manifest_route["rows"] = [_row(dest="drop")]
+  manifest_route["write_manifest"]()
+
+  with pytest.raises(ValueError, match="dest=drop"):
+    _resolve_weight_path(NAME)
+  assert manifest_route["calls"] == []
+
+
+def test_pointer_with_no_oid_is_refused_before_the_hub(manifest_route: dict[str, Any]) -> None:
+  pkg = weights_mod.files("aminx.model_params")  # the patched empty directory
+  (Path(str(pkg)) / NAME).write_bytes(b"version https://git-lfs.github.com/spec/v1\nsize 16\n")
+
+  with pytest.raises(ValueError, match="no valid 'oid sha256:' line"):
+    _resolve_weight_path(NAME)
+  assert manifest_route["calls"] == []
+
+
+def test_a_colliding_tree_file_next_to_an_out_of_layout_manifest_does_not_block_the_hub(
+  manifest_route: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """resolve_asset's default root is the manifest's grandparent; the loader must not use it.
+
+  With ``AMINX_HUB_ASSETS_MANIFEST`` at ``<root>/elsewhere/hub.json`` the grandparent is
+  ``<root>``, which here holds a DIFFERENT file at the asset's repo path. Searching it would raise
+  a digest mismatch instead of using the Hub copy.
+  """
+  root = tmp_path / "odd-root"
+  (root / "elsewhere").mkdir(parents=True)
+  decoy = root / REPO_PATH
+  decoy.parent.mkdir(parents=True)
+  decoy.write_bytes(b"an unrelated file at the same repo path")
+  odd_manifest = root / "elsewhere" / "hub.json"
+  odd_manifest.write_text(json.dumps({"schema_version": 1, "assets": manifest_route["rows"]}))
+  monkeypatch.setenv(HUB_ASSETS_MANIFEST_ENV, str(odd_manifest))
+  manifest_route["packaged_pointer"](_sha(WEIGHTS))
+
+  assert _load_weight_bytes(NAME) == WEIGHTS
+  (call,) = manifest_route["calls"]
+  assert call["revision"] == ROW_REVISION
 
 
 def test_real_manifest_rows_are_all_resolved_at_their_own_revision(

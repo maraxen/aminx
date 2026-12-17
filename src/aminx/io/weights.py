@@ -335,11 +335,13 @@ def _manifest_or_none() -> tuple[dict[str, Any], Path] | None:
 def _resolve_via_manifest(
   filename: str,
   packaged_pointer: Path | None,
-) -> tuple[str, str, str] | None:
+) -> tuple[str, str, str, str | None] | None:
   """Resolve ``filename`` through :func:`resolve_asset`, or ``None`` to use the legacy route.
 
   Returns ``None`` when there is no manifest, the checkpoint is not a manifest row, or the row
   has no complete Hub record, so a wheel install and an unlisted checkpoint behave as before.
+  A row marked ``dest=drop`` is refused: it was removed on purpose, so the legacy Hub route must
+  not quietly serve it.
 
   A packaged LFS pointer is checked against the manifest first: its ``oid`` names the content
   the checkout was made for, and a manifest that disagrees means the two drifted apart. Falling
@@ -351,13 +353,28 @@ def _resolve_via_manifest(
   doc, manifest_path = loaded
   repo_path = f"{_WEIGHT_ASSET_PREFIX}{filename}"
   entry = next((a for a in doc["assets"] if repo_path in a["paths"]), None)
-  if entry is None or entry["dest"] != "hub":
+  if entry is None:
+    return None
+  if entry["dest"] == "drop":
+    msg = (
+      f"{repo_path!r} is marked dest=drop ({entry['decision']}) in {manifest_path}: "
+      f"{entry['rationale']} Refusing to resolve it."
+    )
+    raise ValueError(msg)
+  if entry["dest"] != "hub":
     return None
   if not all(entry.get(k) for k in ("hf_repo", "hf_path", "hf_revision", "hf_sha256")):
     return None
   if packaged_pointer is not None:
     oid = _lfs_pointer_oid(packaged_pointer)
-    if oid is not None and oid != entry["lfs_sha256"]:
+    if oid is None:
+      msg = (
+        f"{packaged_pointer} starts like a Git LFS pointer but has no valid 'oid sha256:' line, "
+        "so it cannot be checked against the hub-assets manifest. Refusing to fall through to "
+        "the Hub on a pointer that names no content; run `git lfs pull` or repair the file."
+      )
+      raise ValueError(msg)
+    if oid != entry["lfs_sha256"]:
       msg = (
         f"{packaged_pointer} is an LFS pointer for sha256 {oid}, but the hub-assets manifest "
         f"{manifest_path} lists {repo_path} as {entry['lfs_sha256']}. The checkout and the "
@@ -365,8 +382,13 @@ def _resolve_via_manifest(
         "checkout rather than fetching either copy."
       )
       raise ValueError(msg)
-  record = resolve_asset(repo_path, manifest_path=manifest_path)
-  return record.source, record.path, record.sha256
+  # tree=False: a real packaged file was already handled (and returned) by the caller, so the
+  # tree copy has nothing to add here, and resolve_asset's default root (the manifest's
+  # grandparent) is only the repo for a <repo>/manifests/ layout. With an
+  # AMINX_HUB_ASSETS_MANIFEST elsewhere it would search an unrelated tree and could refuse a
+  # colliding file instead of using the Hub copy.
+  record = resolve_asset(repo_path, manifest_path=manifest_path, tree=False)
+  return record.source, record.path, record.sha256, record.hub_repo_id
 
 
 def _resolve_weight_path(
@@ -376,7 +398,7 @@ def _resolve_weight_path(
   revision: str | None = None,
 ) -> tuple[str, str]:
   """Return ``(source, path)`` for ``filename``; see :func:`_resolve_weight` for the rules."""
-  source, path, _expected = _resolve_weight(filename, normalise=normalise, revision=revision)
+  source, path, _expected, _repo = _resolve_weight(filename, normalise=normalise, revision=revision)
   return source, path
 
 
@@ -385,13 +407,15 @@ def _resolve_weight(
   *,
   normalise: bool = True,
   revision: str | None = None,
-) -> tuple[str, str, str | None]:
-  """Return ``(source, path, expected_sha256)`` for ``filename``: packaged resource, then Hub.
+) -> tuple[str, str, str | None, str | None]:
+  """Return ``(source, path, expected_sha256, hub_repo_id)`` for ``filename``.
 
-  ``expected_sha256`` is the digest the manifest vouches for when resolution went through the
-  hub-assets manifest (see :func:`_resolve_via_manifest`), else ``None``. A caller that reads the
-  file should hash the bytes it deserialises against it, so the verified bytes and the loaded
-  bytes are the same bytes.
+  Packaged resource first, then the Hub. ``expected_sha256`` is the digest the manifest vouches
+  for when resolution went through the hub-assets manifest (see :func:`_resolve_via_manifest`),
+  else ``None``. A caller that reads the file should hash the bytes it deserialises against it,
+  so the verified bytes and the loaded bytes are the same bytes. ``hub_repo_id`` is the
+  repository the manifest says the file came from, else ``None`` (the legacy route's repo is
+  :data:`HF_REPO_ID`).
 
   Single source of truth for the resolution ORDER. Both :func:`_load_weight_bytes` and
   :func:`weight_provenance` go through here, so a provenance record can never describe a
@@ -441,7 +465,7 @@ def _resolve_weight(
         f"`git lfs pull` there or point {WEIGHTS_DIR_ENV} at real files."
       )
       raise ValueError(msg)
-    return "explicit_dir", str(candidate), None
+    return "explicit_dir", str(candidate), None, None
 
   packaged_pointer: Path | None = None
   try:
@@ -462,7 +486,7 @@ def _resolve_weight(
             filename,
           )
         else:
-          return "packaged", str(packaged), None
+          return "packaged", str(packaged), None, None
   except (TypeError, ModuleNotFoundError, OSError) as exc:
     # Logged, not swallowed. Falling through to the Hub is the right recovery when the Hub is
     # reachable, but on an air-gapped compute node it turns a local, fixable PermissionError
@@ -493,6 +517,7 @@ def _resolve_weight(
   return (
     "hub",
     hf_hub_download(repo_id=HF_REPO_ID, filename=filename, revision=hub_revision),
+    None,
     None,
   )
 
@@ -534,7 +559,7 @@ def weight_provenance(filename: str) -> WeightProvenance:
   that resolved through ``checkpoint_registry_path`` (which reaches the loader as a
   ``local_path``). Those routes bypass resolution by design; both log when taken.
   """
-  source, path = _resolve_weight_path(filename)
+  source, path, _expected, repo_id = _resolve_weight(filename)
   digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
   return WeightProvenance(
     # The NORMALISED name, so the record is unambiguous whether the caller passed a bare
@@ -543,7 +568,8 @@ def weight_provenance(filename: str) -> WeightProvenance:
     source=source,
     path=str(path),
     sha256=digest,
-    hub_repo_id=HF_REPO_ID if source == "hub" else None,
+    # The repo the manifest named when resolution went through it, else the legacy pin's repo.
+    hub_repo_id=(repo_id or HF_REPO_ID) if source == "hub" else None,
     hub_revision=_hub_revision_from_path(path) if source == "hub" else None,
   )
 
@@ -555,7 +581,7 @@ def _load_weight_bytes(filename: str) -> bytes:
   the digest it vouched for. They are read once and that same buffer is returned, so a file that
   changes between verification and loading cannot be deserialised unverified.
   """
-  _, path, expected = _resolve_weight(filename)
+  _, path, expected, _repo = _resolve_weight(filename)
   data = Path(path).read_bytes()
   if expected is not None:
     digest = hashlib.sha256(data).hexdigest()
@@ -931,8 +957,12 @@ def resolve_asset(
   *,
   repo_root: str | Path | None = None,
   manifest_path: str | Path | None = None,
+  tree: bool = True,
 ) -> WeightProvenance:
   """Resolve a repo-relative asset to verified local bytes and describe them.
+
+  ``tree=False`` skips step 1 (the source-tree copy) and resolves from the Hub only; the weights
+  loader uses it because it has already handled the packaged file itself.
 
   The manifest (``manifests/hub_assets.v1.json``) is authoritative; nothing here guesses.
 
@@ -963,7 +993,7 @@ def resolve_asset(
 
   root = Path(repo_root) if repo_root is not None else used.parent.parent
   local = root / repo_path
-  if local.is_file():
+  if tree and local.is_file():
     if not is_lfs_pointer(local):
       verify_pinned_file(local, entry["lfs_sha256"], what=f"asset {repo_path}")
       return WeightProvenance(
