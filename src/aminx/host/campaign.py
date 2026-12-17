@@ -868,7 +868,8 @@ class ManifestGateState:
 SCORE_CONDITIONALS_TASK = (
   "score_conditionals"  # campaign_score.SCORE_CONDITIONALS_TASK is this object
 )
-_ROW_TASKS = frozenset({SCORE_CONDITIONALS_TASK})
+PACK_RESIDUES_TASK = "pack_residues"  # campaign_pack.PACK_RESIDUES_TASK is this object
+_ROW_TASKS = frozenset({SCORE_CONDITIONALS_TASK, PACK_RESIDUES_TASK})
 
 
 def _row_task(row: Mapping[str, Any]) -> str | None:
@@ -914,6 +915,10 @@ def row_compile_key(row: Mapping[str, Any]) -> tuple[Any, ...] | None:
       from aminx.host.campaign_score import score_compile_key  # noqa: PLC0415
 
       return score_compile_key(payload)
+    if task == PACK_RESIDUES_TASK:
+      from aminx.host.campaign_pack import pack_compile_key  # noqa: PLC0415
+
+      return pack_compile_key(payload)
     return (
       "sampling",
       str(payload.get("model_family")),
@@ -1420,12 +1425,16 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
       "numerics_epoch": SAMPLING_NUMERICS_EPOCH,
     },
   }
-  # Task rows (#3486): files named in the payload whose BYTES determine the output (the mask
-  # stack, the ligand context). Added only for task payloads, so sampling-row hashes are unchanged.
+  # Task rows (#3486, #3492): files named in the payload whose BYTES determine the output.
+  # Added only for task payloads, so sampling-row hashes are unchanged.
   if sampling_spec_payload.get("task") == SCORE_CONDITIONALS_TASK:
     from aminx.host.campaign_score import task_input_files  # noqa: PLC0415
 
     components["task_files"] = task_input_files(sampling_spec_payload)
+  elif sampling_spec_payload.get("task") == PACK_RESIDUES_TASK:
+    from aminx.host.campaign_pack import task_input_files as pack_task_input_files  # noqa: PLC0415
+
+    components["task_files"] = pack_task_input_files(sampling_spec_payload)
   # Only seed 0. Adding the key for any other seed would change that unit's hash.
   recorded_seed = sampling_spec_payload.get("random_seed")
   if recorded_seed == 0 and not isinstance(recorded_seed, bool):
@@ -2611,6 +2620,11 @@ def run_manifest_row(  # noqa: PLR0915
         from aminx.host.campaign_score import execute_score_conditionals_unit  # noqa: PLC0415
 
         sample_result = execute_score_conditionals_unit(sampling_spec_payload, partial_path)
+      elif row_task == PACK_RESIDUES_TASK:
+        # Single/multi-residue side-chain packing with other coordinates held bitwise (#3492).
+        from aminx.host.campaign_pack import execute_pack_residues_unit  # noqa: PLC0415
+
+        sample_result = execute_pack_residues_unit(sampling_spec_payload, partial_path)
       elif sampling_spec is None:  # pragma: no cover - _row_task refuses unknown tasks
         msg = f"no executor for task {row_task!r}"
         raise RuntimeError(msg)
