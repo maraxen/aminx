@@ -13,7 +13,7 @@ Rules, in order, matched on the file name of the row's first path:
   "The code and model parameters are available under the MIT license"). ``antibmpnn_*`` is
   ``CC-BY-4.0``: its code repo is MIT, but the weights are distributed through Zenodo record
   13387792, whose license is ``cc-by-4.0``, which requires attribution.
-- ``onnx_browser``: ``p07*`` is exported from ``proteinmpnn_v_48_020`` (MIT). ``pottsmpnn*`` is
+- ``onnx_browser``: ``p07_*`` is exported from ``proteinmpnn_v_48_020`` (MIT). ``pottsmpnn*`` is
   MIT (KeatingLab/PottsMPNN). ``protonpotts*`` is MIT (Proton-PottsMPNN; its grant covers the
   ``checkpoints/`` directory, see ``NOTICE-weights.md``).
 
@@ -39,7 +39,8 @@ log = logging.getLogger("apply_hub_asset_licenses")
 MIT = "MIT"
 CC_BY = "CC-BY-4.0"
 
-# (asset_class, file-name prefix) -> SPDX id. First match wins; order matters only for readers.
+# (asset_class, file-name prefix) -> SPDX id. The first matching rule wins, so a more specific
+# prefix must come before a shorter one it starts with.
 RULES: tuple[tuple[str, str, str], ...] = (
   ("eqx_weights", "proteinmpnn_", MIT),
   ("eqx_weights", "solublempnn_", MIT),
@@ -47,7 +48,7 @@ RULES: tuple[tuple[str, str, str], ...] = (
   ("eqx_weights", "global_label_membrane_mpnn_", MIT),
   ("eqx_weights", "per_residue_label_membrane_mpnn_", MIT),
   ("eqx_weights", "antibmpnn_", CC_BY),
-  ("onnx_browser", "p07", MIT),
+  ("onnx_browser", "p07_", MIT),
   ("onnx_browser", "pottsmpnn", MIT),
   ("onnx_browser", "protonpotts", MIT),
 )
