@@ -97,6 +97,7 @@ def manifest_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str,
   monkeypatch.setattr(weights_mod, "hf_hub_download", fake_download)
   state["write_manifest"] = write_manifest
   state["packaged_pointer"] = lambda oid: _packaged(tmp_path, monkeypatch, _pointer(oid))
+  state["packaged_file"] = lambda content: _packaged(tmp_path, monkeypatch, content)
   write_manifest()
   return state
 
@@ -290,8 +291,7 @@ def test_dest_drop_row_is_refused_not_served_by_the_legacy_route(
 
 
 def test_pointer_with_no_oid_is_refused_before_the_hub(manifest_route: dict[str, Any]) -> None:
-  pkg = weights_mod.files("aminx.model_params")  # the patched empty directory
-  (Path(str(pkg)) / NAME).write_bytes(b"version https://git-lfs.github.com/spec/v1\nsize 16\n")
+  manifest_route["packaged_file"](b"version https://git-lfs.github.com/spec/v1\nsize 16\n")
 
   with pytest.raises(ValueError, match="no valid 'oid sha256:' line"):
     _resolve_weight_path(NAME)
