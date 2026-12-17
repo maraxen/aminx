@@ -73,6 +73,27 @@ def test_onnx_licenses_and_family_counts_match_an_independent_table() -> None:
   assert counts == EXPECTED_ONNX_FAMILIES
 
 
+def test_every_hub_weight_checkpoint_is_named_in_the_notice_file() -> None:
+  """Each license recorded in the manifest is backed by a notice that names the checkpoint."""
+  notice = (REPO / "NOTICE-weights.md").read_text(encoding="utf-8")
+  missing = [
+    checkpoint
+    for checkpoint in (
+      Path(a["paths"][0]).name.removesuffix(".eqx.zst") for a in _hub_rows("eqx_weights")
+    )
+    if f"`{checkpoint}`" not in notice
+  ]
+  assert not missing, f"checkpoints with a manifest license but no NOTICE-weights.md entry: {missing}"
+
+
+def test_notice_states_the_same_antibmpnn_license_as_the_manifest() -> None:
+  notice = (REPO / "NOTICE-weights.md").read_text(encoding="utf-8")
+  antib = [a for a in _hub_rows("eqx_weights") if "antibmpnn_" in a["paths"][0]]
+  assert {a["license"] for a in antib} == {"CC-BY-4.0"}
+  assert "weights: CC BY 4.0" in notice
+  assert "CC BY 4.0 / MIT" not in notice
+
+
 def test_committed_manifest_is_byte_identical_to_the_scripts_serialisation() -> None:
   """The script rewrites the whole file, so its serialiser must reproduce the committed bytes."""
   text = MANIFEST.read_text(encoding="utf-8")
