@@ -30,6 +30,8 @@ from typing import NamedTuple
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
+from alphex import Policy, known, perm
 from jaxtyping import Array, Float, Int, PRNGKeyArray
 
 from aminx.potts._trw import DifferentiableTRW
@@ -38,16 +40,15 @@ from aminx.potts._trw_spec import PottsTRWRunSpec
 # Canonical Potts amino acid alphabet (20 standard amino acids + unknown).
 # Standard ordering: A C D E F G H I K L M N P Q R S T V W Y X
 # q=21 total (X represents unknown/gap indicator, aligning with MPNN alphabet)
-POTTS_ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
+POTTS_ALPHABET = f"{known.MPNN_X_21.symbols}X"
 if len(POTTS_ALPHABET) != 21:
   raise ValueError(f"POTTS_ALPHABET must have length 21, got {len(POTTS_ALPHABET)}")
 
 # Permutation array mapping Potts indices to MPNN indices.
 # Since both use the same alphabet, this is the identity permutation.
 # dtype=jnp.int32 is required for cross-platform type stability (see ADR 260605_potts-alphabet-alignment:76-78)
-POTTS_TO_MPNN_ALPHABET_MAP = jnp.array(
-  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-  dtype=jnp.int32,
+POTTS_TO_MPNN_ALPHABET_MAP = jnp.asarray(
+  perm(known.MPNN_X_21, known.MPNN_X_21, policy=Policy.RAISE, dtype=np.int32),
 )
 
 
