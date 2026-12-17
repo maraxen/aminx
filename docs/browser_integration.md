@@ -399,6 +399,8 @@ were validated.
 ## Licensing
 
 The aminx code is MIT. The weights are converted from upstream ProteinMPNN
-(dauparas) and distributed through Hugging Face `maraxen/aminx`. **Confirm the
-upstream weights license allows redistribution before serving them publicly**, and
-credit ProteinMPNN (Dauparas et al., *Science* 2022) on the page.
+(dauparas) and distributed through Hugging Face `maraxen/aminx`. ProteinMPNN is
+MIT-licensed, and the upstream LigandMPNN repository states that its model
+parameters are MIT too, so redistribution is allowed; the MIT notice in
+`NOTICE-weights.md` must travel with any copy. Credit ProteinMPNN (Dauparas et al.,
+*Science* 2022) on the page.
