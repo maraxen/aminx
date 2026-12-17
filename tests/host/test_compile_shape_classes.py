@@ -665,3 +665,134 @@ def test_execute_manifest_computes_row_compile_key_once_per_row(
   report = execute_manifest(manifest)
   assert report["successful_rows"] == len(rows)
   assert calls == len(rows)
+
+
+def test_score_compile_key_accepts_path_input_and_validates_chain_id(tmp_path: Path) -> None:
+  """Direct score_compile_key handles bare Path inputs and validates chain_id (#4169)."""
+  from aminx.host.campaign_score import score_compile_key  # noqa: PLC0415
+
+  masks_path = tmp_path / "masks.npy"
+  np.save(masks_path, _masks(2))
+  base_payload: dict[str, Any] = {
+    "model_family": "proteinmpnn",
+    "checkpoint_id": _CHECKPOINT,
+    "inputs": [str(_STRUCTURE)],
+    "sequences": _mutants(2),
+    "ar_masks_path": str(masks_path),
+    "logits_memory_budget_mb": 64,
+    "max_length": _MAX_LENGTH,
+  }
+  expected_key = score_compile_key(base_payload)
+
+  path_key = score_compile_key({**base_payload, "inputs": Path(_STRUCTURE)})
+  assert path_key == expected_key
+
+  tuple_chain_key = score_compile_key({**base_payload, "chain_id": ("A",)})
+  list_chain_key = score_compile_key({**base_payload, "chain_id": ["A"]})
+  assert tuple_chain_key == list_chain_key
+
+  bad_payload = {**base_payload, "chain_id": {"A": 1}}
+  with pytest.raises(TypeError, match="chain_id must be"):
+    score_compile_key(bad_payload)
+  assert row_compile_key({"task": "score_conditionals", "unit_spec": bad_payload}) is None
+
+
+def test_score_compile_key_and_spec_align_truncation_strategy(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """score_compile_key and scoring_spec_for_unit align truncation_strategy (#4169)."""
+  import proxide.ops.dataset as proxide_dataset  # noqa: PLC0415
+
+  from aminx.host.campaign_score import (  # noqa: PLC0415
+    _cached_structure_span_and_len,
+    score_compile_key,
+    scoring_spec_for_unit,
+  )
+
+  _cached_structure_span_and_len.cache_clear()
+  seen_strategies: list[str] = []
+  orig_create = proxide_dataset.create_protein_dataset
+
+  def spy_create(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    seen_strategies.append(kwargs["truncation_strategy"])
+    return orig_create(*args, **kwargs)
+
+  monkeypatch.setattr(proxide_dataset, "create_protein_dataset", spy_create)
+
+  masks_path = tmp_path / "masks.npy"
+  masks = _masks(2)
+  np.save(masks_path, masks)
+  payload: dict[str, Any] = {
+    "model_family": "proteinmpnn",
+    "checkpoint_id": _CHECKPOINT,
+    "inputs": [str(_STRUCTURE)],
+    "sequences": _mutants(2),
+    "ar_masks_path": str(masks_path),
+    "designable_mask": _designable().tolist(),
+    "logits_memory_budget_mb": 64,
+    "random_seed": 0,
+    "max_length": _MAX_LENGTH,
+  }
+  score_compile_key(payload)
+  score_compile_key({**payload, "truncation_strategy": "center_crop"})
+  assert seen_strategies == ["random_crop", "center_crop"]
+
+  spec_default = scoring_spec_for_unit(payload, masks)
+  spec_override = scoring_spec_for_unit({**payload, "truncation_strategy": "center_crop"}, masks)
+  assert spec_default.truncation_strategy == "random_crop"
+  assert spec_override.truncation_strategy == "center_crop"
+
+
+def test_execute_manifest_allows_shared_multi_structure_ligand_npz(tmp_path: Path) -> None:
+  """execute_manifest succeeds when multiple units share one keyed multi-structure .npz (#4171)."""
+  small_pdb = tmp_path / "small_struct.pdb"
+  big_pdb = tmp_path / "big_struct.pdb"
+  pdb_bytes = Path(_STRUCTURE).read_bytes()
+  small_pdb.write_bytes(pdb_bytes)
+  big_pdb.write_bytes(pdb_bytes)
+
+  lig_path = tmp_path / "multi_lig.npz"
+  np.savez(
+    lig_path,
+    **{
+      "small_struct::Y": np.zeros((_MAX_LENGTH, 10, 3), dtype=np.float32),
+      "small_struct::Y_t": np.full((_MAX_LENGTH, 10), 6, dtype=np.int32),
+      "small_struct::Y_m": np.ones((_MAX_LENGTH, 10), dtype=np.float32),
+      "big_struct::Y": np.zeros((_MAX_LENGTH, 40, 3), dtype=np.float32),
+      "big_struct::Y_t": np.full((_MAX_LENGTH, 40), 6, dtype=np.int32),
+      "big_struct::Y_m": np.ones((_MAX_LENGTH, 40), dtype=np.float32),
+    },
+  )
+
+  sc_fixed = np.zeros(_L, dtype=np.int8)
+  sc_fixed[_PEPTIDE] = 1
+  rows = _plan(
+    tmp_path,
+    _unit(
+      tmp_path,
+      label="small_plain",
+      structure=str(small_pdb),
+      checkpoint_id=_LIGAND_CHECKPOINT,
+      ligand_context_path=str(lig_path),
+    ),
+    _unit(
+      tmp_path,
+      label="big_sc",
+      structure=str(big_pdb),
+      checkpoint_id=_LIGAND_CHECKPOINT,
+      ligand_context_path=str(lig_path),
+      fixed_mask=sc_fixed.tolist(),
+    ),
+  )
+  manifest = _manifest(tmp_path, rows)
+  report = execute_manifest(manifest)
+  assert report["successful_rows"] == len(rows)
+  small_key = row_compile_key(rows[0])
+  big_key = row_compile_key(rows[1])
+  assert small_key is not None and big_key is not None
+  assert small_key[6] == 16
+  assert big_key[6] == 64
+  for row in rows:
+    loaded = read_score_conditionals_store(row["output_h5_path"])
+    assert loaded["logits"].shape == (2, 2, _L, 21)

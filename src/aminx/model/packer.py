@@ -18,7 +18,6 @@ from aminx.model.dropout import Dropout
 from aminx.model.encoder import EncoderLayer
 from aminx.model.features import encode_relative_positions, top_k
 from aminx.types.bundles import PackerBundle, PackerResult
-from aminx.types.configs import InferenceConfig
 from aminx.utils.concatenate import concatenate_neighbor_nodes
 from aminx.utils.coordinates import apply_noise_to_coordinates
 
@@ -26,6 +25,7 @@ if TYPE_CHECKING:
   from aminx.types.arrays import (
     PRNGKeyArray,
   )
+  from aminx.types.configs import InferenceConfig
 
 # Praxia debt that carries the packer_chi_sampling waiver (chi sampling + NeRF reconstruction).
 # The packer probe reads these so the declared id lives in one place.
@@ -315,7 +315,13 @@ class PositionalEncodings(eqx.Module):
   linear: eqx.nn.Linear
   max_relative_feature: int = eqx.field(static=True)
 
-  def __init__(self, num_embeddings: int, max_relative_feature: int = 32, *, key: PRNGKeyArray):
+  def __init__(
+    self,
+    num_embeddings: int,
+    max_relative_feature: int = 32,
+    *,
+    key: PRNGKeyArray,
+  ) -> None:
     self.max_relative_feature = max_relative_feature
     self.linear = eqx.nn.Linear(2 * max_relative_feature + 2, num_embeddings, key=key)
 
@@ -373,7 +379,7 @@ class PackerProteinFeatures(eqx.Module):
     *,
     atom37_order: bool = False,
     key: PRNGKeyArray,
-  ):
+  ) -> None:
     self.top_k = top_k
     self.num_rbf = num_rbf
     self.atom_context_num = atom_context_num
@@ -397,11 +403,17 @@ class PackerProteinFeatures(eqx.Module):
     dec_edge_in = num_rbf * 14 * 14 + 42
     self.w_xy_project_down1 = eqx.nn.Linear(num_rbf + 120, num_rbf, key=keys[2])
     self.dec_edge_embedding1 = eqx.nn.Linear(
-      dec_edge_in, edge_features, use_bias=False, key=keys[3],
+      dec_edge_in,
+      edge_features,
+      use_bias=False,
+      key=keys[3],
     )
     self.dec_norm_edges1 = eqx.nn.LayerNorm(edge_features)
     self.dec_node_embedding1 = eqx.nn.Linear(
-      dec_node_in, node_features, use_bias=False, key=keys[4],
+      dec_node_in,
+      node_features,
+      use_bias=False,
+      key=keys[4],
     )
     self.dec_norm_nodes1 = eqx.nn.LayerNorm(node_features)
 
@@ -446,7 +458,12 @@ class PackerProteinFeatures(eqx.Module):
     Returns: [L, M, 4] features (f1, f2, f3, f4)
     """
 
-    def _get_angles(n_pos, ca_pos, c_pos, y_all):
+    def _get_angles(
+      n_pos: jax.Array,
+      ca_pos: jax.Array,
+      c_pos: jax.Array,
+      y_all: jax.Array,
+    ) -> jax.Array:
       # Build local coordinate frame via Gram-Schmidt
       v1 = n_pos - ca_pos  # N-CA vector
       v2 = c_pos - ca_pos  # C-CA vector
@@ -475,6 +492,63 @@ class PackerProteinFeatures(eqx.Module):
       return jnp.stack([f1, f2, f3, f4], axis=-1)  # [M, 4]
 
     return jax.vmap(_get_angles)(atom_n, atom_ca, atom_c, ligand_atom_coords)
+
+  def _encode_ligand_features(
+    self,
+    n: jax.Array,
+    ca: jax.Array,
+    c: jax.Array,
+    o: jax.Array,
+    cb: jax.Array,
+    y: jax.Array,
+    y_t: jax.Array,
+  ) -> tuple[jax.Array, jax.Array, jax.Array]:
+    y_t = y_t.astype(jnp.int32)
+    y_t_g = PERIODIC_TABLE_FEATURES[1][y_t]
+    y_t_p = PERIODIC_TABLE_FEATURES[2][y_t]
+
+    y_t_g_1hot = jax.nn.one_hot(y_t_g, 19)
+    y_t_p_1hot = jax.nn.one_hot(y_t_p, 8)
+    y_t_1hot_base = jax.nn.one_hot(y_t, 120)
+
+    y_t_1hot_all = jnp.concatenate([y_t_1hot_base, y_t_g_1hot, y_t_p_1hot], axis=-1)
+    y_t_1hot = jax.vmap(jax.vmap(self.type_linear))(y_t_1hot_all)
+
+    def _get_y_dist_rbf(coords: jax.Array, y_coords: jax.Array) -> jax.Array:
+      d_y = jnp.sqrt(jnp.sum(jnp.square(coords[:, None, :] - y_coords), axis=-1) + 1e-6)
+      return compute_rbf(d_y, self.lower_bound, self.upper_bound, self.num_rbf)
+
+    d_n_y = _get_y_dist_rbf(n, y)
+    d_ca_y = _get_y_dist_rbf(ca, y)
+    d_c_y = _get_y_dist_rbf(c, y)
+    d_o_y = _get_y_dist_rbf(o, y)
+    d_cb_y = _get_y_dist_rbf(cb, y)
+
+    f_angles = self._make_angle_features(n, ca, c, y)
+
+    d_all = jnp.concatenate([d_n_y, d_ca_y, d_c_y, d_o_y, d_cb_y, y_t_1hot, f_angles], axis=-1)
+    e_context = jax.vmap(jax.vmap(self.node_project_down))(d_all)
+    e_shape = e_context.shape
+    e_context = jax.vmap(self.norm_nodes)(e_context.reshape(-1, e_shape[-1])).reshape(e_shape)
+
+    # y is [L, M, 3], y_diff should be [L, M, M, 3]
+    y_diff = y[:, :, None, :] - y[:, None, :, :]  # [L, M, M, 3]
+    y_dist = jnp.sqrt(jnp.sum(jnp.square(y_diff), axis=-1) + 1e-6)  # [L, M, M]
+    y_edges_rbf = jax.vmap(
+      lambda d: compute_rbf(d, self.lower_bound, self.upper_bound, self.num_rbf),
+    )(y_dist)  # [L, M, M, num_rbf]
+    y_edges = jax.vmap(jax.vmap(jax.vmap(self.y_edges)))(y_edges_rbf)  # [L, M, M, hidden_dim]
+    y_nodes = jax.vmap(jax.vmap(self.y_nodes))(y_t_1hot_all)
+
+    y_edges_shape = y_edges.shape
+    y_edges = jax.vmap(self.norm_y_edges)(y_edges.reshape(-1, y_edges_shape[-1])).reshape(
+      y_edges_shape,
+    )
+    y_nodes_shape = y_nodes.shape
+    y_nodes = jax.vmap(self.norm_y_nodes)(y_nodes.reshape(-1, y_nodes_shape[-1])).reshape(
+      y_nodes_shape,
+    )
+    return y_nodes, y_edges, e_context
 
   def features_encode(self, prng_key: PRNGKeyArray, bundle: PackerBundle) -> tuple:
     s = bundle.sequence
@@ -523,51 +597,7 @@ class PackerProteinFeatures(eqx.Module):
     e_shape = e.shape
     e = jax.vmap(self.enc_norm_edges)(e.reshape(-1, e_shape[-1])).reshape(e_shape)
 
-    y_t = y_t.astype(jnp.int32)
-    y_t_g = PERIODIC_TABLE_FEATURES[1][y_t]
-    y_t_p = PERIODIC_TABLE_FEATURES[2][y_t]
-
-    y_t_g_1hot = jax.nn.one_hot(y_t_g, 19)
-    y_t_p_1hot = jax.nn.one_hot(y_t_p, 8)
-    y_t_1hot_base = jax.nn.one_hot(y_t, 120)
-
-    y_t_1hot_all = jnp.concatenate([y_t_1hot_base, y_t_g_1hot, y_t_p_1hot], axis=-1)
-    y_t_1hot = jax.vmap(jax.vmap(self.type_linear))(y_t_1hot_all)
-
-    def _get_y_dist_rbf(coords, y_coords):
-      d_y = jnp.sqrt(jnp.sum(jnp.square(coords[:, None, :] - y_coords), axis=-1) + 1e-6)
-      return compute_rbf(d_y, self.lower_bound, self.upper_bound, self.num_rbf)
-
-    d_n_y = _get_y_dist_rbf(n, y)
-    d_ca_y = _get_y_dist_rbf(ca, y)
-    d_c_y = _get_y_dist_rbf(c, y)
-    d_o_y = _get_y_dist_rbf(o, y)
-    d_cb_y = _get_y_dist_rbf(cb, y)
-
-    f_angles = self._make_angle_features(n, ca, c, y)
-
-    d_all = jnp.concatenate([d_n_y, d_ca_y, d_c_y, d_o_y, d_cb_y, y_t_1hot, f_angles], axis=-1)
-    e_context = jax.vmap(jax.vmap(self.node_project_down))(d_all)
-    e_shape = e_context.shape
-    e_context = jax.vmap(self.norm_nodes)(e_context.reshape(-1, e_shape[-1])).reshape(e_shape)
-
-    # y is [L, M, 3], y_diff should be [L, M, M, 3]
-    y_diff = y[:, :, None, :] - y[:, None, :, :]  # [L, M, M, 3]
-    y_dist = jnp.sqrt(jnp.sum(jnp.square(y_diff), axis=-1) + 1e-6)  # [L, M, M]
-    y_edges_rbf = jax.vmap(
-      lambda d: compute_rbf(d, self.lower_bound, self.upper_bound, self.num_rbf),
-    )(y_dist)  # [L, M, M, num_rbf]
-    y_edges = jax.vmap(jax.vmap(jax.vmap(self.y_edges)))(y_edges_rbf)  # [L, M, M, hidden_dim]
-    y_nodes = jax.vmap(jax.vmap(self.y_nodes))(y_t_1hot_all)
-
-    y_edges_shape = y_edges.shape
-    y_edges = jax.vmap(self.norm_y_edges)(y_edges.reshape(-1, y_edges_shape[-1])).reshape(
-      y_edges_shape,
-    )
-    y_nodes_shape = y_nodes.shape
-    y_nodes = jax.vmap(self.norm_y_nodes)(y_nodes.reshape(-1, y_nodes_shape[-1])).reshape(
-      y_nodes_shape,
-    )
+    y_nodes, y_edges, e_context = self._encode_ligand_features(n, ca, c, o, cb, y, y_t)
 
     v = jax.nn.one_hot(s, 21)
     v = jax.vmap(self.enc_node_embedding)(v)
@@ -594,7 +624,7 @@ class PackerProteinFeatures(eqx.Module):
     # Match PyTorch _get_rbf: compute full distance matrix then gather
     for i in range(14):
       for j in range(14):
-        # Compute full L×L distance matrix for atoms i and j
+        # Compute full LxL distance matrix for atoms i and j
         atom_i = x[:, i, :]  # [L, 3]
         atom_j = x[:, j, :]  # [L, 3]
         d_full = jnp.sqrt(
@@ -605,7 +635,10 @@ class PackerProteinFeatures(eqx.Module):
         d_neighbors = gather_edges(d_full[..., None], E_idx)[..., 0]  # [L, K]
 
         rbf_features = compute_rbf(
-          d_neighbors, self.lower_bound, self.upper_bound, self.num_rbf,
+          d_neighbors,
+          self.lower_bound,
+          self.upper_bound,
+          self.num_rbf,
         )  # [L, K, num_rbf]
         rbf_features = rbf_features * x_m[:, i, None, None] * x_m_gathered[:, :, j, None]
         rbf_sidechain.append(rbf_features)
@@ -618,7 +651,10 @@ class PackerProteinFeatures(eqx.Module):
       jnp.sum(jnp.square(x[:, :, None, :] - y[:, None, :, :]), axis=-1) + 1e-6,
     )  # [L, 14, M]
     xy_features = compute_rbf(
-      d_xy, self.lower_bound, self.upper_bound, self.num_rbf,
+      d_xy,
+      self.lower_bound,
+      self.upper_bound,
+      self.num_rbf,
     )  # [L, 14, M, num_rbf]
     xy_features = xy_features * x_m[:, :, None, None] * y_m[:, None, :, None]
 
@@ -656,7 +692,7 @@ class PackerProteinFeatures(eqx.Module):
 class Packer(eqx.Module):
   """Side-chain torsion angle packer from LigandMPNN.
 
-  Predicts von Mises–Fisher (VMF) mixture parameters for chi1–chi4 torsion angles
+  Predicts von Mises-Fisher (VMF) mixture parameters for chi1-chi4 torsion angles
   given backbone and ligand context. Uses dual-encoder cross-attention architecture
   matching the reference LigandMPNN implementation.
 
@@ -840,7 +876,11 @@ class Packer(eqx.Module):
     )
 
   def encode(
-    self, bundle: PackerBundle, *, key: PRNGKeyArray | None = None, inference: bool = False,
+    self,
+    bundle: PackerBundle,
+    *,
+    key: PRNGKeyArray | None = None,
+    inference: bool = False,
   ) -> tuple:
     """Encode protein structure with ligand context via message-passing layers.
 
@@ -894,11 +934,20 @@ class Packer(eqx.Module):
 
     for i in range(2):
       y_nodes = self.y_context_encoder_layers[i](
-        y_nodes, y_edges, y_m, y_m_edges, inference=inference, key=keys[5 + i],
+        y_nodes,
+        y_edges,
+        y_m,
+        y_m_edges,
+        inference=inference,
+        key=keys[5 + i],
       )
       h_e_context_cat = jnp.concatenate([h_e_context, y_nodes], axis=-1)
       h_v_c = self.context_encoder_layers[i](
-        h_v_c, h_e_context_cat, mask, inference=inference, key=keys[7 + i],
+        h_v_c,
+        h_e_context_cat,
+        mask,
+        inference=inference,
+        key=keys[7 + i],
       )
 
     h_v_c = jax.vmap(self.v_c)(h_v_c)
@@ -937,7 +986,7 @@ class Packer(eqx.Module):
     -------
     PackerResult
         VMF mixture parameters: ``mean``, ``concentration``, ``mix_logits``.
-        - ``mean``: Shape ``(L, 4, num_mix)`` — VMF means for chi1–chi4.
+        - ``mean``: Shape ``(L, 4, num_mix)`` — VMF means for chi1-chi4.
         - ``concentration``: Shape ``(L, 4, num_mix)`` — VMF concentration parameters.
         - ``mix_logits``: Shape ``(L, 4, num_mix)`` — Mixture logits.
 
@@ -994,7 +1043,7 @@ class Packer(eqx.Module):
     -------
     PackerResult
         VMF mixture parameters for side-chain torsion angles:
-        - ``mean``: Shape ``(L, 4, num_mix)`` — VMF means for chi1–chi4.
+        - ``mean``: Shape ``(L, 4, num_mix)`` — VMF means for chi1-chi4.
         - ``concentration``: Shape ``(L, 4, num_mix)`` — VMF concentration.
         - ``mix_logits``: Shape ``(L, 4, num_mix)`` — Mixture logits.
 
@@ -1005,5 +1054,6 @@ class Packer(eqx.Module):
 
     """
     keys = jax.random.split(prng_key, 2)
+    del config
     h_v, h_e, E_idx = self.encode(bundle, key=keys[0])
     return self.decode(bundle, h_v, h_e, E_idx, key=keys[1])

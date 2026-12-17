@@ -561,8 +561,7 @@ def sidechain_pack(
       raise ValueError(msg)
 
   msg = (
-    f"sidechain_pack runner: model_family={spec.model_family!r} does not support "
-    "sidechain_pack."
+    f"sidechain_pack runner: model_family={spec.model_family!r} does not support sidechain_pack."
   )
   raise ValueError(msg)
 
@@ -837,7 +836,14 @@ def _candidate_activation_bytes(
     ch: jax.Array,
   ) -> tuple[jax.Array, jax.Array, jax.Array]:
     return split_fns.score_candidate(
-      key, jax.nn.one_hot(seq, 21), enc, c, m, r, ch, multi_state_strategy=multi_state_strategy,
+      key,
+      jax.nn.one_hot(seq, 21),
+      enc,
+      c,
+      m,
+      r,
+      ch,
+      multi_state_strategy=multi_state_strategy,
     )
 
   args = (sample_key, sample_sequence, encoding, coords, mask, residue_index, chain_index)
@@ -860,9 +866,10 @@ def _candidate_activation_bytes(
         "score runner: backend gave no memory analysis; using an analytic lower bound "
         "(encoder tensors + logits) for the candidate-axis memory estimate.",
       )
-      per_structure = sum(
-        int(leaf.size) * leaf.dtype.itemsize for leaf in jax.tree.leaves(encoding)
-      ) + int(coords.shape[0]) * 21 * 4
+      per_structure = (
+        sum(int(leaf.size) * leaf.dtype.itemsize for leaf in jax.tree.leaves(encoding))
+        + int(coords.shape[0]) * 21 * 4
+      )
     if len(_ACTIVATION_ESTIMATE_CACHE) >= _ACTIVATION_ESTIMATE_CACHE_MAX:
       _ACTIVATION_ESTIMATE_CACHE.pop(next(iter(_ACTIVATION_ESTIMATE_CACHE)))
     _ACTIVATION_ESTIMATE_CACHE[cache_key] = per_structure
@@ -1000,6 +1007,7 @@ def _score_prob_modes(  # noqa: PLR0915
   *,
   noise_levels: tuple[float, ...],
   ligand_requested: bool,
+  allow_extra_ligand_structure_ids: bool = False,
 ) -> dict[str, Any]:
   """Run ``unconditional_probs``, ``conditional_probs_backbone``, or ``conditional_probs``."""
   from aminx.scoring.score import (  # noqa: PLC0415
@@ -1088,6 +1096,7 @@ def _score_prob_modes(  # noqa: PLR0915
         canonical_structure_ids=canonical_structure_ids,
         batch_structure_ids=batch_structure_ids,
         ablate_ligand=False,
+        allow_extra_structure_ids=allow_extra_ligand_structure_ids,
       )
       batch_ligand: tuple[jax.Array | None, jax.Array | None, jax.Array | None] = (
         ligand_context["Y"],
@@ -1249,7 +1258,9 @@ def _score_prob_modes(  # noqa: PLR0915
           if _stacked_sequences is not None:
             scores = jax.vmap(
               lambda cand_seq, _lg=logits, _sm=struct_mask: _nll_from_logits(
-                _lg, jax.nn.one_hot(cand_seq, 21), _sm,
+                _lg,
+                jax.nn.one_hot(cand_seq, 21),
+                _sm,
               ),
             )(_stacked_sequences)
           else:
@@ -1286,7 +1297,9 @@ def _score_prob_modes(  # noqa: PLR0915
             return scores[:0], logits[0], log_p[0], probs[0]
           return scores, logits, log_p, probs
 
-        if _stacked_sequences is None or _ar_masks is None or _pos_arr is None or _probe_mask is None:
+        if (
+          _stacked_sequences is None or _ar_masks is None or _pos_arr is None or _probe_mask is None
+        ):
           msg = "conditional_probs missing required sequence or mask tensors."
           raise ValueError(msg)
         _, pair_logits, _ = split_fns.score_pairs(
@@ -1305,9 +1318,15 @@ def _score_prob_modes(  # noqa: PLR0915
         c_seq = _stacked_sequences.shape[0]
         pair_logits_kc = pair_logits.reshape(k_masks, c_seq, _work_len, 21)
         probed_rows = pair_logits_kc[jnp.arange(k_masks), :, _pos_arr, :]
-        cond_logits = jnp.zeros((c_seq, _work_len, 21), dtype=pair_logits.dtype).at[
-          :, _pos_arr, :,
-        ].set(jnp.moveaxis(probed_rows, 0, 1))
+        cond_logits = (
+          jnp.zeros((c_seq, _work_len, 21), dtype=pair_logits.dtype)
+          .at[
+            :,
+            _pos_arr,
+            :,
+          ]
+          .set(jnp.moveaxis(probed_rows, 0, 1))
+        )
         eval_mask = struct_mask * _probe_mask
         valid = eval_mask[None, :, None] > 0
         log_p = jnp.where(valid, jax.nn.log_softmax(cond_logits, axis=-1), 0.0)
@@ -1323,7 +1342,9 @@ def _score_prob_modes(  # noqa: PLR0915
       key = struct_noise_key if any_noise else None
       levels = jnp.asarray(noise_levels, dtype=jnp.float32)
       out = jax.vmap(lambda level: _run_level(level, key))(levels)
-      if kind == "unconditional_probs" or (kind == "conditional_probs_backbone" and not has_sequences):
+      if kind == "unconditional_probs" or (
+        kind == "conditional_probs_backbone" and not has_sequences
+      ):
         # scores (if present) still has candidate axis; logits/log_p/probs do not.
         sc, lg, lp, pr = out
         return jnp.moveaxis(sc, 0, 1), lg, lp, pr
@@ -1376,12 +1397,22 @@ def _score_prob_modes(  # noqa: PLR0915
         _cutoff: float = cutoff,
       ) -> tuple[jax.Array, jax.Array, jax.Array]:
         res = evaluate_ligand_cutoff_candidates(
-          coords, _seqs, logits_struct, res_mask, yc, ym, cutoff=_cutoff,
+          coords,
+          _seqs,
+          logits_struct,
+          res_mask,
+          yc,
+          ym,
+          cutoff=_cutoff,
         )
         return res.loss_xy, res.ligand_confidence, res.mask_xy[0]
 
       b_loss_xy, b_conf, b_mask_xy = jax.vmap(_calc_xy)(
-        batched_ensemble.coordinates, batched_ensemble.mask, logits_for_xy, y_c, y_m,
+        batched_ensemble.coordinates,
+        batched_ensemble.mask,
+        logits_for_xy,
+        y_c,
+        y_m,
       )
       all_loss_xy.append(b_loss_xy)
       all_conf_xy.append(b_conf)
@@ -1432,6 +1463,7 @@ def _score_multi_order(  # noqa: PLR0915
   *,
   noise_levels: tuple[float, ...],
   ligand_requested: bool,
+  allow_extra_ligand_structure_ids: bool = False,
 ) -> dict[str, Any]:
   """Run opt-in multi-order causal probability-averaged scoring (#3214).
 
@@ -1516,6 +1548,7 @@ def _score_multi_order(  # noqa: PLR0915
         canonical_structure_ids=canonical_structure_ids,
         batch_structure_ids=batch_structure_ids,
         ablate_ligand=False,
+        allow_extra_structure_ids=allow_extra_ligand_structure_ids,
       )
       batch_ligand: tuple[jax.Array | None, jax.Array | None, jax.Array | None] = (
         ligand_context["Y"],
@@ -1827,6 +1860,7 @@ def score(  # noqa: PLR0915
       If sequence length doesn't match structure length.
 
   """
+  allow_extra_ligand_structure_ids = bool(kwargs.pop("_allow_extra_ligand_structure_ids", False))
   if spec is None:
     spec = ScoringSpecification(**kwargs)
 
@@ -2060,6 +2094,7 @@ def score(  # noqa: PLR0915
       sequence_indices_list,
       noise_levels=noise_levels,
       ligand_requested=ligand_requested,
+      allow_extra_ligand_structure_ids=allow_extra_ligand_structure_ids,
     )
 
   if spec.multi_order_num_orders is not None:
@@ -2070,6 +2105,7 @@ def score(  # noqa: PLR0915
       sequence_indices_list,
       noise_levels=noise_levels,
       ligand_requested=ligand_requested,
+      allow_extra_ligand_structure_ids=allow_extra_ligand_structure_ids,
     )
 
   # spec.state_position_map's ONLY sensible purpose is cross-state residue alignment
@@ -2184,7 +2220,9 @@ def score(  # noqa: PLR0915
       # count after chain selection. A longer structure would score its extra residues against X
       # padding (inside the NLL denominator); a shorter one would silently drop trailing letters.
       mask_len = int(np.asarray(spec.ar_masks).shape[-1])
-      valid = [int(v) for v in np.asarray(batched_ensemble.mask).reshape(batch_size, -1).sum(axis=1)]
+      valid = [
+        int(v) for v in np.asarray(batched_ensemble.mask).reshape(batch_size, -1).sum(axis=1)
+      ]
       if any(v != mask_len for v in valid):
         msg = (
           f"score runner: ar_masks cover {mask_len} positions but the structure batch starting at "
@@ -2231,6 +2269,7 @@ def score(  # noqa: PLR0915
         # required" (a ligand_context_path alone requests the ligand); it is not the sampling
         # tri-state's ablate switch.
         ablate_ligand=False,
+        allow_extra_structure_ids=allow_extra_ligand_structure_ids,
       )
       batch_ligand = (ligand_context["Y"], ligand_context["Y_t"], ligand_context["Y_m"])
     else:
@@ -2443,12 +2482,22 @@ def score(  # noqa: PLR0915
         # at None: score() refuses every fixed position above, so the designable-chain mask
         # is all-ones here and the library default is exactly equivalent.
         scores = evaluate_ligand_cutoff_candidates(
-          coords, _seqs, logits_struct, res_mask, yc, ym, cutoff=_cutoff,
+          coords,
+          _seqs,
+          logits_struct,
+          res_mask,
+          yc,
+          ym,
+          cutoff=_cutoff,
         )
         return scores.loss_xy, scores.ligand_confidence, scores.mask_xy[0]
 
       b_loss_xy, b_conf, b_mask_xy = jax.vmap(_calc_struct_loss_xy)(
-        batched_ensemble.coordinates, batched_ensemble.mask, batch_logits, y_c, y_m,
+        batched_ensemble.coordinates,
+        batched_ensemble.mask,
+        batch_logits,
+        y_c,
+        y_m,
       )
       all_loss_xy.append(b_loss_xy)
       all_conf_xy.append(b_conf)
