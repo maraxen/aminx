@@ -8,14 +8,13 @@ alphabet) reads it from here rather than repeating a literal ``20``.
 The ``name`` field is required on purpose: two vocabularies can share a width
 and collide index-for-index, so a code path must name the alphabet it uses and
 must never infer it from the number of symbols.
-
-This is plain ``src`` code. The ``alphex`` library is a dev-only dependency of
-this repository and is not importable from ``src``, so nothing here depends on it.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from alphex import SpecialKind, known
 
 
 @dataclass(frozen=True)
@@ -84,9 +83,9 @@ class PottsAlphabet:
 # Shipped PottsMPNN: 20 standard letters, then X. The etab alphabet adds "-" before X.
 POTTS_MPNN = PottsAlphabet(
   name="pottsmpnn_21",
-  symbols=tuple("ACDEFGHIKLMNPQRSTVWYX"),
-  x_index=20,
+  symbols=(*known.MPNN_X_21.symbols, "X"),
+  x_index=known.MPNN_X_21.specials[SpecialKind.UNKNOWN],
   pair_side=20,
-  etab_symbols=tuple("ACDEFGHIKLMNPQRSTVWY-X"),
-  standard_symbols=tuple("ACDEFGHIKLMNPQRSTVWY"),
+  etab_symbols=(*known.MPNN_X_21.symbols, "-", "X"),
+  standard_symbols=tuple(known.MPNN_X_21.symbols),
 )
