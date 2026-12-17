@@ -823,5 +823,19 @@
   "src/aminx/host/campaign_score.py::validate_mpnn_sequences": "P28",
   "src/aminx/host/campaign_score.py::write_score_conditionals_store": "P28",
   "src/aminx/host/campaign_score.py::score_compile_key": "P28",
-  "src/aminx/host/campaign_score.py::sequence_bucket": "P28"
+  "src/aminx/host/campaign_score.py::sequence_bucket": "P28",
+  "src/aminx/host/campaign_pack.py::PackResiduesUnit": "P28",
+  "src/aminx/host/campaign_pack.py::build_pack_residues_row": "P28",
+  "src/aminx/host/campaign_pack.py::execute_pack_residues_unit": "P28",
+  "src/aminx/host/campaign_pack.py::export_packed_sample_pdb": "P28",
+  "src/aminx/host/campaign_pack.py::pack_compile_key": "P28",
+  "src/aminx/host/campaign_pack.py::pack_model_family_for_checkpoint": "P28",
+  "src/aminx/host/campaign_pack.py::packed_atom37_to_pdb_text": "P28",
+  "src/aminx/host/campaign_pack.py::packing_spec_for_unit": "P28",
+  "src/aminx/host/campaign_pack.py::plan_pack_residues_manifest": "P28",
+  "src/aminx/host/campaign_pack.py::read_pack_residues_store": "P28",
+  "src/aminx/host/campaign_pack.py::resolve_pack_targets": "P28",
+  "src/aminx/host/campaign_pack.py::task_input_files": "P28",
+  "src/aminx/host/campaign_pack.py::validate_pack_mutations": "P28",
+  "src/aminx/host/campaign_pack.py::write_pack_residues_store": "P28"
 }
