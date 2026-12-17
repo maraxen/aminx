@@ -65,6 +65,8 @@ REVISION_ENV = "AMINX_WEIGHTS_REVISION"
 HUB_ASSETS_MANIFEST_ENV = "AMINX_HUB_ASSETS_MANIFEST"
 _MANIFEST_RELATIVE = Path("manifests") / "hub_assets.v1.json"
 _LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
+_LFS_POINTER_OID = re.compile(r"^oid sha256:([0-9a-f]{64})$", re.MULTILINE)
+_WEIGHT_ASSET_PREFIX = "src/aminx/model_params/"
 
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -312,20 +314,92 @@ def _reject_unsafe_filename(filename: str) -> None:
     raise ValueError(msg)
 
 
+def _lfs_pointer_oid(path: str | Path) -> str | None:
+  """The ``oid sha256:`` digest an LFS pointer file names, or ``None`` if it has none."""
+  match = _LFS_POINTER_OID.search(Path(path).read_text(encoding="ascii", errors="replace"))
+  return match.group(1) if match else None
+
+
+def _manifest_or_none() -> tuple[dict[str, Any], Path] | None:
+  """The hub-assets manifest, or ``None`` when no layer supplies one (a built wheel).
+
+  Only the *absence* of a manifest is tolerated. A manifest that exists but cannot be read, or
+  has the wrong schema, raises: silently dropping to the unverified route would hide it.
+  """
+  try:
+    return load_hub_assets_manifest()
+  except FileNotFoundError:
+    return None
+
+
+def _resolve_via_manifest(
+  filename: str,
+  packaged_pointer: Path | None,
+) -> tuple[str, str, str] | None:
+  """Resolve ``filename`` through :func:`resolve_asset`, or ``None`` to use the legacy route.
+
+  Returns ``None`` when there is no manifest, the checkpoint is not a manifest row, or the row
+  has no complete Hub record, so a wheel install and an unlisted checkpoint behave as before.
+
+  A packaged LFS pointer is checked against the manifest first: its ``oid`` names the content
+  the checkout was made for, and a manifest that disagrees means the two drifted apart. Falling
+  through to the Hub would then fetch a file nobody asked for.
+  """
+  loaded = _manifest_or_none()
+  if loaded is None:
+    return None
+  doc, manifest_path = loaded
+  repo_path = f"{_WEIGHT_ASSET_PREFIX}{filename}"
+  entry = next((a for a in doc["assets"] if repo_path in a["paths"]), None)
+  if entry is None or entry["dest"] != "hub":
+    return None
+  if not all(entry.get(k) for k in ("hf_repo", "hf_path", "hf_revision", "hf_sha256")):
+    return None
+  if packaged_pointer is not None:
+    oid = _lfs_pointer_oid(packaged_pointer)
+    if oid is not None and oid != entry["lfs_sha256"]:
+      msg = (
+        f"{packaged_pointer} is an LFS pointer for sha256 {oid}, but the hub-assets manifest "
+        f"{manifest_path} lists {repo_path} as {entry['lfs_sha256']}. The checkout and the "
+        "manifest disagree about which file this is; regenerate the manifest or update the "
+        "checkout rather than fetching either copy."
+      )
+      raise ValueError(msg)
+  record = resolve_asset(repo_path, manifest_path=manifest_path)
+  return record.source, record.path, record.sha256
+
+
 def _resolve_weight_path(
   filename: str,
   *,
   normalise: bool = True,
   revision: str | None = None,
 ) -> tuple[str, str]:
-  """Return ``(source, path)`` for ``filename``: packaged resource first, then the Hub.
+  """Return ``(source, path)`` for ``filename``; see :func:`_resolve_weight` for the rules."""
+  source, path, _expected = _resolve_weight(filename, normalise=normalise, revision=revision)
+  return source, path
+
+
+def _resolve_weight(
+  filename: str,
+  *,
+  normalise: bool = True,
+  revision: str | None = None,
+) -> tuple[str, str, str | None]:
+  """Return ``(source, path, expected_sha256)`` for ``filename``: packaged resource, then Hub.
+
+  ``expected_sha256`` is the digest the manifest vouches for when resolution went through the
+  hub-assets manifest (see :func:`_resolve_via_manifest`), else ``None``. A caller that reads the
+  file should hash the bytes it deserialises against it, so the verified bytes and the loaded
+  bytes are the same bytes.
 
   Single source of truth for the resolution ORDER. Both :func:`_load_weight_bytes` and
   :func:`weight_provenance` go through here, so a provenance record can never describe a
   different file from the one that was loaded.
 
   Order: an authoritative ``AMINX_WEIGHTS_DIR`` (fails closed), then packaged resources, then
-  the Hub. Hub revision precedence is the per-row ``revision`` argument, then
+  the hub-assets manifest when one is available and no revision override is in play, then the
+  Hub at the global pin. Hub revision precedence is the per-row ``revision`` argument, then
   ``AMINX_WEIGHTS_REVISION``, then :data:`HF_REVISION`. A per-row revision that overrides a
   set ``AMINX_WEIGHTS_REVISION`` is logged. Callers other than family-checkpoint resolution
   pass ``revision=None`` and keep the env-or-global behaviour.
@@ -367,8 +441,9 @@ def _resolve_weight_path(
         f"`git lfs pull` there or point {WEIGHTS_DIR_ENV} at real files."
       )
       raise ValueError(msg)
-    return "explicit_dir", str(candidate)
+    return "explicit_dir", str(candidate), None
 
+  packaged_pointer: Path | None = None
   try:
     resource_path = files("aminx.model_params").joinpath(filename)
     # ``str()`` on a Traversable is only openable when it is backed by a real file. Check that
@@ -379,6 +454,7 @@ def _resolve_weight_path(
       packaged = Path(str(resource_path))
       if packaged.is_file():
         if is_lfs_pointer(packaged):
+          packaged_pointer = packaged
           # An unsmudged checkout (git-lfs missing, GIT_LFS_SKIP_SMUDGE, or lfs: false in CI)
           # leaves a ~130-byte pointer here. Treating it as the weights is the 0.5.3 failure.
           log.warning(
@@ -386,7 +462,7 @@ def _resolve_weight_path(
             filename,
           )
         else:
-          return "packaged", str(packaged)
+          return "packaged", str(packaged), None
   except (TypeError, ModuleNotFoundError, OSError) as exc:
     # Logged, not swallowed. Falling through to the Hub is the right recovery when the Hub is
     # reachable, but on an air-gapped compute node it turns a local, fixable PermissionError
@@ -401,13 +477,24 @@ def _resolve_weight_path(
       env_revision,
       filename,
     )
+  # The manifest pins each file at the commit it was uploaded in, which is not always the global
+  # HF_REVISION. An explicit revision (per-row or AMINX_WEIGHTS_REVISION) is the caller choosing
+  # a snapshot, so it keeps the legacy route; so do family artifacts (normalise=False).
+  if normalise and revision is None and env_revision is None:
+    via_manifest = _resolve_via_manifest(filename, packaged_pointer)
+    if via_manifest is not None:
+      return via_manifest
   log.info(
     "Resolving %s from %s at %s (cached after first use)",
     filename,
     HF_REPO_ID,
     hub_revision,
   )
-  return "hub", hf_hub_download(repo_id=HF_REPO_ID, filename=filename, revision=hub_revision)
+  return (
+    "hub",
+    hf_hub_download(repo_id=HF_REPO_ID, filename=filename, revision=hub_revision),
+    None,
+  )
 
 
 def _hub_revision_from_path(path: str) -> str | None:
@@ -462,9 +549,23 @@ def weight_provenance(filename: str) -> WeightProvenance:
 
 
 def _load_weight_bytes(filename: str) -> bytes:
-  """Return raw bytes for a weight file, trying local resources before HF Hub."""
-  _, path = _resolve_weight_path(filename)
-  return Path(path).read_bytes()
+  """Return raw bytes for a weight file, trying local resources before HF Hub.
+
+  When resolution went through the hub-assets manifest, the bytes returned are hashed against
+  the digest it vouched for. They are read once and that same buffer is returned, so a file that
+  changes between verification and loading cannot be deserialised unverified.
+  """
+  _, path, expected = _resolve_weight(filename)
+  data = Path(path).read_bytes()
+  if expected is not None:
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != expected:
+      msg = (
+        f"{filename!r} at {path} has sha256 {digest}, but the hub-assets manifest pins "
+        f"{expected}. Refusing to load it: the file changed after it was resolved."
+      )
+      raise ValueError(msg)
+  return data
 
 
 def load_weights(
