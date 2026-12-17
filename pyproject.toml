@@ -251,7 +251,7 @@ markers = [
 target = "tests/port/targets/port_selftest.toml"
 
 [tool.bathos.parity]
-store = ".bth/parity"
+store = "~/.aminx/parity_store"
 
 [tool.ty.environment]
 root = ["src/aminx"]

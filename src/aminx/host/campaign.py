@@ -81,8 +81,6 @@ GateCellKey = tuple[str, str, str, tuple[str, ...], tuple[str, ...], bool, bool]
 ScaleStageResult = dict[str, Any]
 
 
-
-
 @dataclass(frozen=True)
 class BackendArmSpec:
   """Specification for a single backend arm in a multi-backend campaign.
@@ -127,7 +125,12 @@ _VANILLA_ARM_DEFAULTS: dict[str, tuple[str, str, str, str]] = {
   "campnn": ("proteinmpnn", "ca_v_48_020", "ca", "v_48_020"),
   "mem": ("membrane", "global_label_membrane_mpnn_v_48_020", "membrane", "v_48_020"),
   "membrane": ("membrane", "global_label_membrane_mpnn_v_48_020", "membrane", "v_48_020"),
-  "global_label_membrane_mpnn": ("membrane", "global_label_membrane_mpnn_v_48_020", "membrane", "v_48_020"),
+  "global_label_membrane_mpnn": (
+    "membrane",
+    "global_label_membrane_mpnn_v_48_020",
+    "membrane",
+    "v_48_020",
+  ),
   "ligand": ("ligandmpnn", "ligandmpnn_v_32_010_25", "ligand", "v_32_010_25"),
   "ligandmpnn": ("ligandmpnn", "ligandmpnn_v_32_010_25", "ligand", "v_32_010_25"),
   "sidechain": ("ligandmpnn", "ligandmpnn_sc_v_32_002_16", "sc", "v_32_002_16"),
@@ -173,7 +176,9 @@ def normalize_backend_arm(spec_or_id: str | BackendArmSpec) -> BackendArmSpec:
     return spec_or_id
 
   if not isinstance(spec_or_id, str) or not spec_or_id.strip():
-    msg = f"Backend arm identifier must be a non-empty string or BackendArmSpec, got {spec_or_id!r}."
+    msg = (
+      f"Backend arm identifier must be a non-empty string or BackendArmSpec, got {spec_or_id!r}."
+    )
     raise ValueError(msg)
 
   key = spec_or_id.strip()
@@ -598,8 +603,10 @@ def _parse_omit_aa_per_position(
     return None
   if isinstance(raw, Mapping):
     return _normalize_omit_aa_per_position(raw)
-  usage = "pass a JSON object string (e.g. '{\"0\": \"CP\"}') or the path to a JSON file"
-  if isinstance(raw, Path) or (isinstance(raw, str) and raw.strip() and not raw.strip().startswith("{")):
+  usage = 'pass a JSON object string (e.g. \'{"0": "CP"}\') or the path to a JSON file'
+  if isinstance(raw, Path) or (
+    isinstance(raw, str) and raw.strip() and not raw.strip().startswith("{")
+  ):
     candidate = raw if isinstance(raw, Path) else Path(raw.strip())
     if candidate.is_file():
       parsed = _load_omit_json(candidate.read_text(encoding="utf-8"), origin=f"file {candidate}")
@@ -701,8 +708,7 @@ def _validate_sampling_spec_logits(spec_payload: Mapping[str, Any], *, row_hash:
     return
   if not bool(spec_payload.get("allow_logits_in_campaign")):
     msg = (
-      f"Row {row_hash} sets sampling_spec.return_logits=True without "
-      "allow_logits_in_campaign=True."
+      f"Row {row_hash} sets sampling_spec.return_logits=True without allow_logits_in_campaign=True."
     )
     raise ValueError(msg)
   budget = spec_payload.get("logits_memory_budget_mb")
@@ -764,7 +770,9 @@ def validate_manifest_rows(rows: list[dict[str, Any]]) -> None:
     if _row_task(row) is not None:
       unit_payload = _row_unit_payload(row)
       if not isinstance(unit_payload, dict) or not unit_payload.get("output_h5_path"):
-        msg = f"Row {row_hash} (task={row.get('task')!r}) must carry a unit_spec with output_h5_path."
+        msg = (
+          f"Row {row_hash} (task={row.get('task')!r}) must carry a unit_spec with output_h5_path."
+        )
         raise ValueError(msg)
       if str(fixed_policy).strip() != _NO_ARM:
         msg = f"Row {row_hash} (task={row.get('task')!r}) fixes nothing; its fixed_policy must be {_NO_ARM!r}."
@@ -857,7 +865,9 @@ class ManifestGateState:
 # Row kinds (#3486). A row without ``task`` is a sampling row (``sampling_spec`` payload), exactly
 # as before; its hashes and dispatch are untouched. Other kinds carry a ``unit_spec`` payload and
 # are executed by their own handler, under the same lock / done-marker / input-hash semantics.
-SCORE_CONDITIONALS_TASK = "score_conditionals"  # campaign_score.SCORE_CONDITIONALS_TASK is this object
+SCORE_CONDITIONALS_TASK = (
+  "score_conditionals"  # campaign_score.SCORE_CONDITIONALS_TASK is this object
+)
 _ROW_TASKS = frozenset({SCORE_CONDITIONALS_TASK})
 
 
@@ -1233,7 +1243,12 @@ def _hash_input_entry(entry: str) -> dict[str, Any]:
   path = Path(entry).expanduser()
   try:
     if path.is_file():
-      return {"value": entry, "kind": "file", "bytes": path.stat().st_size, "sha256": _file_identity(path)}
+      return {
+        "value": entry,
+        "kind": "file",
+        "bytes": path.stat().st_size,
+        "sha256": _file_identity(path),
+      }
     if path.is_dir():
       files = sorted(f for f in path.rglob("*") if f.is_file())
       if len(files) > _MAX_HASHED_DIR_FILES:
@@ -1248,11 +1263,19 @@ def _hash_input_entry(entry: str) -> dict[str, Any]:
   except OSError as exc:
     msg = f"cannot read input {entry!r} to hash it: {exc}"
     raise InputHashUnavailableError(msg) from exc
-  return {"value": entry, "kind": "unresolved"}  # an id, a URL, or a path that does not exist: identity by string only
+  return {
+    "value": entry,
+    "kind": "unresolved",
+  }  # an id, a URL, or a path that does not exist: identity by string only
 
 
 @lru_cache(maxsize=16)
-def _checkpoint_id_identity(checkpoint_id: str, weights_dir_env: str | None, revision_env: str | None) -> dict[str, Any]:  # noqa: ARG001
+def _checkpoint_id_identity(
+  checkpoint_id: str,
+  weights_dir_env: str | None,
+  revision_env: str | None,
+) -> dict[str, Any]:
+  del weights_dir_env, revision_env
   try:
     wp = weight_provenance(checkpoint_id)
   except Exception as exc:
@@ -1267,7 +1290,11 @@ def _checkpoint_id_identity(checkpoint_id: str, weights_dir_env: str | None, rev
         "sha256": entry.sha256,
       }
     ensemble_members = {
-      "thermo_mpnn_v2_ensemble": ("thermo_mpnn_v2_ens1", "thermo_mpnn_v2_ens2", "thermo_mpnn_v2_ens3"),
+      "thermo_mpnn_v2_ensemble": (
+        "thermo_mpnn_v2_ens1",
+        "thermo_mpnn_v2_ens2",
+        "thermo_mpnn_v2_ens3",
+      ),
       "thermo_mpnn_d_ensemble": ("thermo_mpnn_d_ens1", "thermo_mpnn_d_ens2", "thermo_mpnn_d_ens3"),
     }.get(checkpoint_id)
     if ensemble_members and all(m in fam_table for m in ensemble_members):
@@ -1314,7 +1341,11 @@ def _checkpoint_identity(payload: Mapping[str, Any]) -> dict[str, Any]:
       "checkpoint_id": checkpoint_id,
     }
   if checkpoint_id:
-    return _checkpoint_id_identity(str(checkpoint_id), os.environ.get(WEIGHTS_DIR_ENV), os.environ.get(REVISION_ENV))
+    return _checkpoint_id_identity(
+      str(checkpoint_id),
+      os.environ.get(WEIGHTS_DIR_ENV),
+      os.environ.get(REVISION_ENV),
+    )
   return {
     "route": "model_weights_version",
     "model_weights": payload.get("model_weights", "original"),
@@ -1374,7 +1405,10 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
   )
   components: dict[str, Any] = {
     "spec_sha256": hashlib.sha256(canonical_json_bytes(spec_without_output)).hexdigest(),
-    "inputs": [_hash_input_entry(entry) for entry in _normalize_inputs(sampling_spec_payload.get("inputs", []))]
+    "inputs": [
+      _hash_input_entry(entry)
+      for entry in _normalize_inputs(sampling_spec_payload.get("inputs", []))
+    ]
     if sampling_spec_payload.get("inputs")
     else [],
     "checkpoint": _checkpoint_identity(sampling_spec_payload),
@@ -1453,7 +1487,12 @@ def _producer_info() -> dict[str, str]:
   return {"aminx": aminx_version, "xtrax": xtrax_version}
 
 
-def _quarantine_output(*, marker_path: Path, output_h5_path: Path, reason: str) -> dict[str, str | None]:
+def _quarantine_output(
+  *,
+  marker_path: Path,
+  output_h5_path: Path,
+  reason: str,
+) -> dict[str, str | None]:
   """Move a superseded output and its marker aside (never delete): the operator decides when to reclaim the space."""
   suffix = f".superseded.{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.{uuid.uuid4().hex[:6]}"
   moved: dict[str, str | None] = {"output": None, "marker": None, "reason": reason}
@@ -2036,101 +2075,113 @@ def plan_campaign_manifest(  # noqa: PLR0915
     for fixed_policy, (arm_mask, arm_tokens) in resolved_arms.items():
       for state_weight_profile, profile_weights in resolved_profiles.items():
         for ligand_on, sidechain_on in conditioning_pairs:
-            # sidechain_conditioning=True only does anything if the MODEL was built with the
-            # side-chain branch (`ligand_mpnn_use_side_chain_context`) -- two switches for one
-            # capability (#115). The planner owns the sidechain axis, so it owns the derivation
-            # too: a sidechain-on row on a LigandMPNN model states the model-level flag in its
-            # own sampling_spec rather than relying on prep.py to imply it at load time. (prep
-            # still implies it, so sampled output is unchanged; this makes the manifest
-            # self-describing and lets the knob harness observe it.) An EXPLICIT caller value is
-            # never overridden -- a contradiction (False with sidechain on) still raises in
-            # prep_protein_stream_and_model. No CLI flag is exposed for it on purpose: the 2x2
-            # grid always contains both a sidechain-on and a sidechain-off row, and True would
-            # crash the off rows (the branch needs atom_37) while False would contradict the
-            # on rows, so any explicit campaign-wide value could only be wrong for half the grid.
-            eff_family = backend_arm.model_family if backend_arm is not None else base_spec.model_family
-            side_chain_context = base_spec.ligand_mpnn_use_side_chain_context
-            if sidechain_on and side_chain_context is None and eff_family == "ligandmpnn":
-              side_chain_context = True
-            backend_overrides: dict[str, Any] = {}
-            if backend_arm is not None:
-              backend_overrides["checkpoint_id"] = backend_arm.checkpoint_id
-              if backend_arm.model_family in ("proteinmpnn", "ligandmpnn", "membrane", "pottsmpnn", "protonpottsmpnn", "lasermpnn", "thermompnn", "caliby", "fampnn"):
-                backend_overrides["model_family"] = backend_arm.model_family
-              if backend_arm.model_weights is not None:
-                backend_overrides["model_weights"] = backend_arm.model_weights
-              if backend_arm.model_version is not None:
-                backend_overrides["model_version"] = backend_arm.model_version
-            spec_variant = replace(
-              base_spec,
-              inputs=_normalize_inputs(base_spec.inputs),
-              campaign_mode=True,
-              return_logits=resolved_return_logits,
-              allow_logits_in_campaign=resolved_allow_logits,
-              logits_memory_budget_mb=resolved_logits_budget,
-              ligand_conditioning=ligand_on,
-              sidechain_conditioning=sidechain_on,
-              ligand_mpnn_use_side_chain_context=side_chain_context,
-              fixed_mask=arm_mask if arm_mask is not None else base_spec.fixed_mask,
-              fixed_tokens=arm_tokens if arm_tokens is not None else base_spec.fixed_tokens,
-              state_weights=(
-                profile_weights if profile_weights is not None else base_spec.state_weights
-              ),
-              omit_aa=resolved_omit_aa,
-              omit_aa_per_position=resolved_omit_aa_per_position,
-              **backend_overrides,
-            )
-            for chunk_index, sample_start in enumerate(
-              range(0, designs_per_library_type, samples_chunk_size),
+          # sidechain_conditioning=True only does anything if the MODEL was built with the
+          # side-chain branch (`ligand_mpnn_use_side_chain_context`) -- two switches for one
+          # capability (#115). The planner owns the sidechain axis, so it owns the derivation
+          # too: a sidechain-on row on a LigandMPNN model states the model-level flag in its
+          # own sampling_spec rather than relying on prep.py to imply it at load time. (prep
+          # still implies it, so sampled output is unchanged; this makes the manifest
+          # self-describing and lets the knob harness observe it.) An EXPLICIT caller value is
+          # never overridden -- a contradiction (False with sidechain on) still raises in
+          # prep_protein_stream_and_model. No CLI flag is exposed for it on purpose: the 2x2
+          # grid always contains both a sidechain-on and a sidechain-off row, and True would
+          # crash the off rows (the branch needs atom_37) while False would contradict the
+          # on rows, so any explicit campaign-wide value could only be wrong for half the grid.
+          eff_family = (
+            backend_arm.model_family if backend_arm is not None else base_spec.model_family
+          )
+          side_chain_context = base_spec.ligand_mpnn_use_side_chain_context
+          if sidechain_on and side_chain_context is None and eff_family == "ligandmpnn":
+            side_chain_context = True
+          backend_overrides: dict[str, Any] = {}
+          if backend_arm is not None:
+            backend_overrides["checkpoint_id"] = backend_arm.checkpoint_id
+            if backend_arm.model_family in (
+              "proteinmpnn",
+              "ligandmpnn",
+              "membrane",
+              "pottsmpnn",
+              "protonpottsmpnn",
+              "lasermpnn",
+              "thermompnn",
+              "caliby",
+              "fampnn",
             ):
-              sample_count = min(samples_chunk_size, designs_per_library_type - sample_start)
-              row = build_manifest_row(
-                spec_variant,
-                campaign_id=campaign_id,
-                job_index=job_index,
-                chunk_id=chunk_index,
-                sample_start=sample_start,
-                sample_count=sample_count,
-                fixed_policy=fixed_policy,
-                state_weight_profile=state_weight_profile,
-                planner_version=planner_version,
-                dataset_fingerprint=dataset_fingerprint,
-                environment_image=environment_image,
-                git_sha=resolved_sha,
-                git_provenance_source=resolved_source,
-                config_hash=config_hash,
-                job_id=f"{campaign_id}-job-{job_index}",
-                declared_state_weights=profile_weights,
-                backend_arm=backend_arm,
-              )
-              row["output_h5_path"] = _row_output_path(
-                output_root_path,
-                campaign_id=campaign_id,
-                row_hash=row["manifest_row_hash"],
-              )
-              # Built from dataclasses.fields(), NOT hand-listed. The hand-written 23-key literal
-              # this replaces drifted from an 88-field dataclass with nothing enforcing the sync,
-              # which is the single root cause of all twelve silently-dropped knobs -- including
-              # fixed_mask, i.e. no residue was ever actually held fixed in any produced design.
-              # spec_partition raises at import if any field is classified nowhere.
-              row["sampling_spec"] = campaign_sampling_spec_payload(
-                spec_variant,
-                campaign_owned={
-                  "grid_mode": True,
-                  # The planner owns chunking; the caller's samples_chunk_size is replaced, not
-                  # dropped -- this row covers exactly sample_count designs.
-                  "samples_chunk_size": sample_count,
-                  "job_id": row["job_id"],
-                  "chunk_id": row["chunk_id"],
-                  "sample_start": row["sample_start"],
-                  "sample_count": row["sample_count"],
-                  "output_path": row["output_h5_path"],
-                  "output_zarr_path": row["output_h5_path"],
-                  "output_h5_path": row["output_h5_path"],
-                },
-              )
-              rows.append(row)
-            job_index += 1
+              backend_overrides["model_family"] = backend_arm.model_family
+            if backend_arm.model_weights is not None:
+              backend_overrides["model_weights"] = backend_arm.model_weights
+            if backend_arm.model_version is not None:
+              backend_overrides["model_version"] = backend_arm.model_version
+          spec_variant = replace(
+            base_spec,
+            inputs=_normalize_inputs(base_spec.inputs),
+            campaign_mode=True,
+            return_logits=resolved_return_logits,
+            allow_logits_in_campaign=resolved_allow_logits,
+            logits_memory_budget_mb=resolved_logits_budget,
+            ligand_conditioning=ligand_on,
+            sidechain_conditioning=sidechain_on,
+            ligand_mpnn_use_side_chain_context=side_chain_context,
+            fixed_mask=arm_mask if arm_mask is not None else base_spec.fixed_mask,
+            fixed_tokens=arm_tokens if arm_tokens is not None else base_spec.fixed_tokens,
+            state_weights=(
+              profile_weights if profile_weights is not None else base_spec.state_weights
+            ),
+            omit_aa=resolved_omit_aa,
+            omit_aa_per_position=resolved_omit_aa_per_position,
+            **backend_overrides,
+          )
+          for chunk_index, sample_start in enumerate(
+            range(0, designs_per_library_type, samples_chunk_size),
+          ):
+            sample_count = min(samples_chunk_size, designs_per_library_type - sample_start)
+            row = build_manifest_row(
+              spec_variant,
+              campaign_id=campaign_id,
+              job_index=job_index,
+              chunk_id=chunk_index,
+              sample_start=sample_start,
+              sample_count=sample_count,
+              fixed_policy=fixed_policy,
+              state_weight_profile=state_weight_profile,
+              planner_version=planner_version,
+              dataset_fingerprint=dataset_fingerprint,
+              environment_image=environment_image,
+              git_sha=resolved_sha,
+              git_provenance_source=resolved_source,
+              config_hash=config_hash,
+              job_id=f"{campaign_id}-job-{job_index}",
+              declared_state_weights=profile_weights,
+              backend_arm=backend_arm,
+            )
+            row["output_h5_path"] = _row_output_path(
+              output_root_path,
+              campaign_id=campaign_id,
+              row_hash=row["manifest_row_hash"],
+            )
+            # Built from dataclasses.fields(), NOT hand-listed. The hand-written 23-key literal
+            # this replaces drifted from an 88-field dataclass with nothing enforcing the sync,
+            # which is the single root cause of all twelve silently-dropped knobs -- including
+            # fixed_mask, i.e. no residue was ever actually held fixed in any produced design.
+            # spec_partition raises at import if any field is classified nowhere.
+            row["sampling_spec"] = campaign_sampling_spec_payload(
+              spec_variant,
+              campaign_owned={
+                "grid_mode": True,
+                # The planner owns chunking; the caller's samples_chunk_size is replaced, not
+                # dropped -- this row covers exactly sample_count designs.
+                "samples_chunk_size": sample_count,
+                "job_id": row["job_id"],
+                "chunk_id": row["chunk_id"],
+                "sample_start": row["sample_start"],
+                "sample_count": row["sample_count"],
+                "output_path": row["output_h5_path"],
+                "output_zarr_path": row["output_h5_path"],
+                "output_h5_path": row["output_h5_path"],
+              },
+            )
+            rows.append(row)
+          job_index += 1
 
   validate_manifest_rows(rows)
   return rows
@@ -2404,7 +2455,11 @@ def run_manifest_row(  # noqa: PLR0915
 
   # Everything that determines this unit's output, hashed up front: reuse is only valid if it matches the stamp.
   input_hash, input_hash_components = compute_unit_input_hash(sampling_spec_payload)
-  reuse: dict[str, Any] = {"decision": "computed", "reason": "no_prior_artifact", "input_hash": input_hash}
+  reuse: dict[str, Any] = {
+    "decision": "computed",
+    "reason": "no_prior_artifact",
+    "input_hash": input_hash,
+  }
   compile_telemetry: dict[str, Any] | None = None
 
   existing_marker = _read_done_marker(done_marker_path)
@@ -2465,7 +2520,9 @@ def run_manifest_row(  # noqa: PLR0915
           "reason": "legacy_v2_marker",
           "input_hash": input_hash,
           "quarantined": _quarantine_output(
-            marker_path=done_marker_path, output_h5_path=output_h5_path, reason="legacy_v2_marker",
+            marker_path=done_marker_path,
+            output_h5_path=output_h5_path,
+            reason="legacy_v2_marker",
           ),
         }
       except InputHashMismatchError as exc:
@@ -2476,7 +2533,9 @@ def run_manifest_row(  # noqa: PLR0915
           "input_hash": input_hash,
           "stamped_input_hash": existing_marker.get("input_hash"),
           "quarantined": _quarantine_output(
-            marker_path=done_marker_path, output_h5_path=output_h5_path, reason="input_hash_mismatch",
+            marker_path=done_marker_path,
+            output_h5_path=output_h5_path,
+            reason="input_hash_mismatch",
           ),
         }
       except StaleDoneMarkerSchemaError as exc:
@@ -2486,7 +2545,11 @@ def run_manifest_row(  # noqa: PLR0915
           exc,
         )
         _invalidate_stale_output(marker_path=done_marker_path, output_h5_path=output_h5_path)
-        reuse = {"decision": "recomputed", "reason": "stale_marker_schema", "input_hash": input_hash}
+        reuse = {
+          "decision": "recomputed",
+          "reason": "stale_marker_schema",
+          "input_hash": input_hash,
+        }
       else:
         return _already_done_result(
           existing_marker,
@@ -2634,10 +2697,14 @@ def run_manifest_row(  # noqa: PLR0915
     )
   if active_sink is not None:
     sink_family = (
-      sampling_spec.model_family if sampling_spec is not None else sampling_spec_payload.get("model_family")
+      sampling_spec.model_family
+      if sampling_spec is not None
+      else sampling_spec_payload.get("model_family")
     )
     sink_checkpoint = (
-      sampling_spec.checkpoint_id if sampling_spec is not None else sampling_spec_payload.get("checkpoint_id")
+      sampling_spec.checkpoint_id
+      if sampling_spec is not None
+      else sampling_spec_payload.get("checkpoint_id")
     )
     arm_id = str(row.get("backend_arm_id") or row.get("label") or sink_family or "default")
     sink_arrays = _collect_sink_arrays(output_h5_path, sample_result)
@@ -2811,7 +2878,8 @@ def execute_manifest(
   failed_rows = 0
 
   keyed = [
-    (index, row, _shape_class_label(row_compile_key(row))) for index, row in enumerate(selected_rows)
+    (index, row, _shape_class_label(row_compile_key(row)))
+    for index, row in enumerate(selected_rows)
   ]
   if group_by_shape_class:
     class_order: dict[str, int] = {}
@@ -2879,8 +2947,12 @@ def execute_manifest(
     "selected_rows": len(selected_rows),
     "successful_rows": successful_rows,
     "failed_rows": failed_rows,
-    "reused_rows": sum(1 for r in row_results if (r.get("reuse") or {}).get("decision") == "reused"),
-    "recomputed_rows": sum(1 for r in row_results if (r.get("reuse") or {}).get("decision") == "recomputed"),
+    "reused_rows": sum(
+      1 for r in row_results if (r.get("reuse") or {}).get("decision") == "reused"
+    ),
+    "recomputed_rows": sum(
+      1 for r in row_results if (r.get("reuse") or {}).get("decision") == "recomputed"
+    ),
     "hoisted_compiles": active_executor.total_compiles(),
     "shape_classes": _summarize_shape_classes(row_results),
     "row_results": row_results,
@@ -3749,7 +3821,7 @@ def _add_omit_aa_arguments(parser: argparse.ArgumentParser) -> None:
     "--omit-aa-per-position",
     default=None,
     help=(
-      "Per-position amino acids to omit: JSON object string (e.g. '{\"0\": \"CP\"}') or "
+      'Per-position amino acids to omit: JSON object string (e.g. \'{"0": "CP"}\') or '
       "path to a JSON file mapping 0-based residue index to amino acid letters."
     ),
   )
@@ -3825,14 +3897,25 @@ def _add_run_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPars
   )
 
 
-def _add_adopt_legacy_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _add_adopt_legacy_parser(
+  subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
   parser = subparsers.add_parser(
     "adopt-legacy",
     help="Upgrade valid v2 done markers to v3 (operator attests the outputs match the current manifest).",
   )
   parser.add_argument("--manifest-path", required=True)
-  parser.add_argument("--row-hash", action="append", default=[], help="Row hash filter (repeatable)")
-  parser.add_argument("--dry-run", action="store_true", help="Report what would be adopted without changing anything")
+  parser.add_argument(
+    "--row-hash",
+    action="append",
+    default=[],
+    help="Row hash filter (repeatable)",
+  )
+  parser.add_argument(
+    "--dry-run",
+    action="store_true",
+    help="Report what would be adopted without changing anything",
+  )
   parser.add_argument("--summary-path", default=None)
 
 
@@ -3926,7 +4009,8 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
     output_root=args.output_root,
     fixed_arms=parse_fixed_arms(args.fixed_arm),
     state_weight_profiles=parse_state_weight_profiles(
-      args.state_weight_profiles, args.state_weight_profile,
+      args.state_weight_profiles,
+      args.state_weight_profile,
     ),
     campaign_output_mode=args.campaign_output_mode,
     return_logits=args.return_logits,
@@ -4006,7 +4090,8 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
     samples_chunk_size=args.samples_chunk_size,
     fixed_arms=parse_fixed_arms(args.fixed_arm),
     state_weight_profiles=parse_state_weight_profiles(
-      args.state_weight_profiles, args.state_weight_profile,
+      args.state_weight_profiles,
+      args.state_weight_profile,
     ),
     campaign_output_mode=args.campaign_output_mode,
     return_logits=args.return_logits,

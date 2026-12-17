@@ -494,6 +494,20 @@ def _ligand_atom_count(
   )
 
 
+def _normalize_chain_id_key(chain_id: Any) -> str | tuple[str, ...] | None:  # noqa: ANN401
+  """Validate and hashably normalize ``chain_id`` for compile-key structure caching."""
+  if chain_id is None or isinstance(chain_id, str):
+    return chain_id
+  if isinstance(chain_id, Sequence) and not isinstance(chain_id, (bytes, bytearray)):
+    items = tuple(chain_id)
+    if not all(isinstance(item, str) for item in items):
+      msg = f"chain_id sequence entries must be str, got {[type(i).__name__ for i in items]}"
+      raise TypeError(msg)
+    return items
+  msg = f"chain_id must be str, sequence of str, or None, got {type(chain_id).__name__}"
+  raise TypeError(msg)
+
+
 @lru_cache(maxsize=256)
 def _cached_structure_span_and_len(
   resolved_path: str,
@@ -501,6 +515,7 @@ def _cached_structure_span_and_len(
   size: int,
   chain_id_key: str | tuple[str, ...] | None,
   max_length: int | None,
+  truncation_strategy: str = "random_crop",
 ) -> tuple[int, int]:
   """Read and cache ``(batch_span(mask), struct_len)`` for one input structure (#3524)."""
   del mtime_ns, size
@@ -532,6 +547,7 @@ def _cached_structure_span_and_len(
       batch_size=1,
       parse_kwargs=parse_kwargs,
       max_length=max_length,
+      truncation_strategy=truncation_strategy,
     )
     for batch in dataset:
       spans.append(batch_span(batch.mask))
@@ -547,11 +563,10 @@ def _structure_span_and_len(
   *,
   chain_id: str | Sequence[str] | None,
   max_length: int | None,
+  truncation_strategy: str = "random_crop",
 ) -> tuple[int, int]:
   """Compute ``(max_span, max_struct_len)`` over ``inputs`` using the host mask span cache."""
-  chain_id_key: str | tuple[str, ...] | None = (
-    tuple(chain_id) if isinstance(chain_id, (list, tuple)) else chain_id
-  )
+  chain_id_key = _normalize_chain_id_key(chain_id)
   spans: list[int] = []
   lens: list[int] = []
   for raw_input in inputs:
@@ -563,6 +578,7 @@ def _structure_span_and_len(
       stat.st_size,
       chain_id_key,
       max_length,
+      truncation_strategy,
     )
     spans.append(span)
     lens.append(struct_len)
@@ -604,12 +620,16 @@ def score_compile_key(payload: Mapping[str, Any]) -> tuple[Any, ...]:
   raw_max_length = payload.get("max_length")
   max_length_int = None if raw_max_length is None else int(raw_max_length)
   raw_inputs = payload.get("inputs") or []
-  inputs = [raw_inputs] if isinstance(raw_inputs, str) else [str(item) for item in raw_inputs]
+  inputs = (
+    [str(raw_inputs)] if isinstance(raw_inputs, (str, Path)) else [str(item) for item in raw_inputs]
+  )
+  truncation_strategy = str(payload.get("truncation_strategy") or "random_crop")
   if inputs:
     span, struct_len = _structure_span_and_len(
       inputs,
       chain_id=payload.get("chain_id"),
       max_length=max_length_int,
+      truncation_strategy=truncation_strategy,
     )
     effective_span = max(span, length)
     rung = (
@@ -654,13 +674,17 @@ def scoring_spec_for_unit(
 
   ligand = payload.get("ligand_context_path")
   fixed_mask = payload.get("fixed_mask")
-  sc_kwargs: dict[str, Any] = {}
+  extra_kwargs: dict[str, Any] = {}
+  if payload.get("truncation_strategy") is not None:
+    extra_kwargs["truncation_strategy"] = str(payload["truncation_strategy"])
   if fixed_mask is not None:
-    sc_kwargs = {
-      "fixed_mask": np.asarray(fixed_mask, np.int8),
-      "sidechain_conditioning": True,
-      "ligand_mpnn_use_side_chain_context": True,
-    }
+    extra_kwargs.update(
+      {
+        "fixed_mask": np.asarray(fixed_mask, np.int8),
+        "sidechain_conditioning": True,
+        "ligand_mpnn_use_side_chain_context": True,
+      },
+    )
   return ScoringSpecification(
     inputs=list(payload["inputs"]),
     chain_id=payload.get("chain_id"),
@@ -675,7 +699,7 @@ def scoring_spec_for_unit(
     backbone_noise=0.0,
     random_seed=int(payload["random_seed"]),
     max_length=int(payload["max_length"]),
-    **sc_kwargs,
+    **extra_kwargs,
   )
 
 
@@ -874,6 +898,7 @@ def _prepare_sc_batch_tensors(
     canonical_structure_ids=canonical_structure_ids,
     batch_structure_ids=batch_structure_ids,
     ablate_ligand=not bool(spec.ligand_context_path),
+    allow_extra_structure_ids=True,
   )
   score_coords = batched_ensemble.coordinates
   score_mask = batched_ensemble.mask
@@ -1152,7 +1177,9 @@ def execute_score_conditionals_unit(
     raise ValueError(msg)
   spec = scoring_spec_for_unit(payload, masks, padded_sequences)
   result = (
-    _score_sidechain_conditioned_unit(spec, masks) if fixed_mask_list is not None else score(spec)
+    _score_sidechain_conditioned_unit(spec, masks)
+    if fixed_mask_list is not None
+    else score(spec, _allow_extra_ligand_structure_ids=True)
   )
   n_structures = int(np.asarray(result["scores"]).shape[0])
   if n_structures != 1:
