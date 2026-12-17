@@ -93,6 +93,22 @@ def test_tree_file_with_matching_digest_is_used_without_the_hub(
   assert len(hub_calls) == 1  # only the served-map slot: hf_hub_download was never called
 
 
+def test_tree_false_skips_the_source_tree_and_uses_the_hub(
+  tmp_path: Path, hub_calls: list[dict[str, Any]]
+) -> None:
+  data = b"weights"
+  root, manifest = _setup(tmp_path, _entry("pkg/w.bin", data))
+  (root / "pkg").mkdir()
+  (root / "pkg" / "w.bin").write_bytes(b"a different file that tree=True would refuse")
+  _serve(hub_calls, "w.bin", data)
+
+  record = resolve_asset("pkg/w.bin", repo_root=root, manifest_path=manifest, tree=False)
+
+  assert (record.source, record.sha256) == ("hub", _sha(data))
+  with pytest.raises(ValueError, match="Refusing to load it"):
+    resolve_asset("pkg/w.bin", repo_root=root, manifest_path=manifest)
+
+
 def test_edited_tree_file_is_refused_not_replaced_from_the_hub(
   tmp_path: Path, hub_calls: list[dict[str, Any]]
 ) -> None:
