@@ -827,6 +827,7 @@
   "src/aminx/host/campaign_pack.py::PackResiduesUnit": "P28",
   "src/aminx/host/campaign_pack.py::build_pack_residues_row": "P28",
   "src/aminx/host/campaign_pack.py::execute_pack_residues_unit": "P28",
+  "src/aminx/host/campaign_pack.py::export_packed_sample_mmcif": "P28",
   "src/aminx/host/campaign_pack.py::export_packed_sample_pdb": "P28",
   "src/aminx/host/campaign_pack.py::pack_compile_key": "P28",
   "src/aminx/host/campaign_pack.py::pack_model_family_for_checkpoint": "P28",

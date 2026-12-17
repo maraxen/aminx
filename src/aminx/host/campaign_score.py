@@ -1242,19 +1242,13 @@ def write_score_conditionals_store(
   nll: np.ndarray,
   attrs: Mapping[str, Any],
 ) -> None:
-  """Write the unit store (Zarr v2 layout, as the other campaign stores)."""
+  """Write the unit store in Zarr v3 layout."""
   import zarr  # noqa: PLC0415
 
-  try:
-    group = zarr.open_group(str(path), mode="w", zarr_format=2)
-  except TypeError:  # zarr 2
-    group = zarr.open_group(str(path), mode="w")
+  group = zarr.open_group(str(path), mode="w", zarr_format=3)
   group.attrs.update(dict(attrs))
   for name, data in (("logits", logits), ("nll", nll)):
-    if hasattr(group, "create_array"):  # zarr 3
-      group.create_array(name, data=data)
-    else:
-      group.create_dataset(name, data=data)
+    group.create_array(name, data=data)
 
 
 def read_score_conditionals_store(path: str | Path) -> dict[str, Any]:

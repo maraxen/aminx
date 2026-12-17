@@ -24,10 +24,13 @@ from aminx.host.campaign_pack import (
   PACK_RESIDUES_TASK,
   PackResiduesUnit,
   execute_pack_residues_unit,
+  export_packed_sample_mmcif,
   export_packed_sample_pdb,
+  packed_atom37_to_pdb_text,
   plan_pack_residues_manifest,
   read_pack_residues_store,
   resolve_pack_targets,
+  write_pack_residues_store,
 )
 
 _CHAIN_A = ("ALA", "CYS", "ASP", "GLU", "PHE", "GLY")
@@ -364,6 +367,85 @@ def test_export_packed_sample_pdb_roundtrip(
 
   with pytest.raises(IndexError, match="out of range"):
     export_packed_sample_pdb(store_path, tmp_path / "bad.pdb", sample_index=2)
+
+  # Direct mmCIF export roundtrips cleanly through read_fampnn_pdb
+  out_cif = export_packed_sample_mmcif(store_path, tmp_path / "sample1.cif", sample_index=1)
+  reparsed_cif = read_fampnn_pdb(out_cif)
+  assert reparsed_cif.chain_id_mapping == {"A": 0, "B": 1}
+  assert reparsed_cif.residue_index.tolist() == [1, 2, 3, 4, 5, 6, 5, 6, 7, 8]
+  assert int(reparsed_cif.aatype[8]) == glu_fampnn
+  np.testing.assert_allclose(
+    reparsed_cif.atom37_xyz[mask],
+    store["packed_atom37_xyz"][1][mask],
+    atol=1e-3,
+  )
+
+  # Zarr v3 metadata is written at root and read back; legacy Zarr v2 stores also read back
+  assert (Path(store_path) / "zarr.json").exists()
+  assert not (Path(store_path) / ".zgroup").exists()
+
+
+def test_export_packed_sample_mmcif_fallback_and_zarr_v2_read_compat(tmp_path: Path) -> None:
+  """Overflowing PDB fields fall back to mmCIF when requested, and legacy v2 stores still load."""
+  import zarr
+
+  # Store with residue_index=10000 (> 9999 fixed-width PDB limit)
+  overflow_store_path = tmp_path / "overflow.zarr"
+  xyz = np.zeros((1, 1, 37, 3), dtype=np.float32)
+  xyz[0, 0, :4] = [[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [2.0, 1.2, 0.0], [1.5, 2.3, 0.0]]
+  mask = np.zeros((1, 37), dtype=np.float32)
+  mask[0, :4] = 1.0
+  write_pack_residues_store(
+    overflow_store_path,
+    packed_atom37_xyz=xyz,
+    atom37_mask=mask,
+    sequences=np.array([[0]], dtype=np.int32),
+    psce=np.zeros((1, 1, 37), dtype=np.float32),
+    residue_index=np.array([10000], dtype=np.int32),
+    chain_index=np.array([0], dtype=np.int32),
+    packed_mask=np.array([1], dtype=np.int8),
+    attrs={"chain_id_mapping": {"A": 0}},
+  )
+
+  with pytest.raises(ValueError, match="write_mmcif"):
+    export_packed_sample_pdb(overflow_store_path, tmp_path / "overflow.pdb")
+
+  fallback_path = export_packed_sample_pdb(
+    overflow_store_path,
+    tmp_path / "overflow.pdb",
+    fallback_mmcif=True,
+  )
+  assert fallback_path == tmp_path / "overflow.cif"
+  assert fallback_path.exists()
+  reparsed = read_fampnn_pdb(fallback_path)
+  assert reparsed.residue_index.tolist() == [10000]
+
+  # Blank-chain PDB formatting via packed_atom37_to_pdb_text succeeds through proxide.write_pdb
+  blank_text = packed_atom37_to_pdb_text(
+    {
+      "packed_atom37_xyz": xyz,
+      "atom37_mask": mask,
+      "sequences": np.array([[0]], dtype=np.int32),
+      "residue_index": np.array([1], dtype=np.int32),
+      "chain_index": np.array([0], dtype=np.int32),
+      "attrs": {"chain_id_mapping": {" ": 0}},
+    },
+  )
+  assert "ATOM      1  N   ALA     1" in blank_text
+
+  # Legacy Zarr v2 fixture remains readable by read_pack_residues_store
+  v2_path = tmp_path / "legacy_v2.zarr"
+  grp = zarr.open_group(str(v2_path), mode="w", zarr_format=2)
+  grp.attrs.update({"chain_id_mapping": {"A": 0}})
+  grp.create_array("packed_atom37_xyz", data=xyz)
+  grp.create_array("atom37_mask", data=mask)
+  grp.create_array("sequences", data=np.array([[0]], dtype=np.int32))
+  grp.create_array("psce", data=np.zeros((1, 1, 37), dtype=np.float32))
+  grp.create_array("residue_index", data=np.array([1], dtype=np.int32))
+  grp.create_array("chain_index", data=np.array([0], dtype=np.int32))
+  grp.create_array("packed_mask", data=np.array([1], dtype=np.int8))
+  loaded_v2 = read_pack_residues_store(v2_path)
+  np.testing.assert_array_equal(loaded_v2["packed_atom37_xyz"], xyz)
 
 
 def test_pack_compile_key_and_row_compile_key_never_raises(tmp_path: Path) -> None:

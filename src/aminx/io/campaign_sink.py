@@ -210,7 +210,7 @@ class UnifiedCampaignSink:
         return json.loads(raw[len(b"JSON_PARQUET_V1\n") :].decode("utf-8"))
       return []
 
-  def write_arm_results(  # noqa: PLR0915
+  def write_arm_results(
     self,
     *,
     arm_id: str,
@@ -245,30 +245,27 @@ class UnifiedCampaignSink:
     _validate_safe_segment(arm_id, "arm_id")
     _validate_safe_segment(manifest_row_hash, "manifest_row_hash")
 
+    import zarr  # noqa: PLC0415
+
     arm_dir = self.root_path / "arms" / arm_id
     arm_dir.mkdir(parents=True, exist_ok=True)
     final_zarr = arm_dir / "samples.zarr"
-    final_zarr.mkdir(parents=True, exist_ok=True)
-    zgroup = final_zarr / ".zgroup"
-    if not zgroup.exists():
-      zgroup.write_text(json.dumps({"zarr_format": 2}, indent=2) + "\n", encoding="utf-8")
+    is_legacy_v2 = (final_zarr / ".zgroup").exists() and not (final_zarr / "zarr.json").exists()
+    store_format = 2 if is_legacy_v2 else 3
+    zarr.open_group(str(final_zarr), mode="a", zarr_format=store_format)
 
     staging_row = arm_dir / f".staging_{manifest_row_hash}_{uuid.uuid4().hex}"
     target_row = final_zarr / manifest_row_hash
 
     try:
-      staging_row.mkdir(parents=True, exist_ok=True)
-      (staging_row / ".zgroup").write_text(
-        json.dumps({"zarr_format": 2}, indent=2) + "\n", encoding="utf-8",
-      )
-      attrs = {
-        "arm_id": arm_id,
-        "model_family": model_family,
-        "checkpoint_id": checkpoint_id,
-        "manifest_row_hash": manifest_row_hash,
-      }
-      (staging_row / ".zattrs").write_text(
-        json.dumps(attrs, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+      row_grp = zarr.open_group(str(staging_row), mode="w", zarr_format=store_format)
+      row_grp.attrs.update(
+        {
+          "arm_id": arm_id,
+          "model_family": model_family,
+          "checkpoint_id": checkpoint_id,
+          "manifest_row_hash": manifest_row_hash,
+        },
       )
 
       if arrays:
@@ -278,25 +275,7 @@ class UnifiedCampaignSink:
           if np_arr.dtype.hasobject:
             msg = f"array {name!r} has object dtype and cannot be stored as a Zarr array"
             raise ValueError(msg)
-          arr_dir = staging_row / name
-          arr_dir.mkdir(parents=True, exist_ok=True)
-          zarray_meta = {
-            # Zarr v2 requires positive chunk sizes; a zero-size axis gets chunk 1 and no chunk file.
-            "chunks": [max(int(d), 1) for d in np_arr.shape] if np_arr.ndim > 0 else [1],
-            "compressor": None,
-            "dtype": np_arr.dtype.str,
-            "fill_value": 0,
-            "filters": None,
-            "order": "C",
-            "shape": list(np_arr.shape),
-            "zarr_format": 2,
-          }
-          (arr_dir / ".zarray").write_text(
-            json.dumps(zarray_meta, indent=2, sort_keys=True) + "\n", encoding="utf-8",
-          )
-          if np_arr.size > 0:
-            chunk_key = ".".join("0" for _ in range(max(np_arr.ndim, 1)))
-            (arr_dir / chunk_key).write_bytes(np_arr.tobytes(order="C"))
+          row_grp.create_array(str(name), data=np_arr)
 
       # Atomic replace of only the target_row subgroup
       backup_row = arm_dir / f".backup_{manifest_row_hash}_{uuid.uuid4().hex}"
@@ -313,9 +292,7 @@ class UnifiedCampaignSink:
     self._records = [
       r
       for r in self._records
-      if not (
-        r.get("backend_arm_id") == arm_id and r.get("manifest_row_hash") == manifest_row_hash
-      )
+      if not (r.get("backend_arm_id") == arm_id and r.get("manifest_row_hash") == manifest_row_hash)
     ]
 
     zarr_rel = f"arms/{arm_id}/samples.zarr/{manifest_row_hash}"
@@ -340,9 +317,7 @@ class UnifiedCampaignSink:
         "sequence_length": int(rec.get("sequence_length", len(seq_str))),
         "score_nll": nll_float,
         "sequence_recovery": (
-          float(rec["sequence_recovery"])
-          if rec.get("sequence_recovery") is not None
-          else None
+          float(rec["sequence_recovery"]) if rec.get("sequence_recovery") is not None else None
         ),
         "perplexity": float(ppl_val) if ppl_val is not None else None,
         "sc_rmsd": float(rec["sc_rmsd"]) if rec.get("sc_rmsd") is not None else None,
@@ -408,7 +383,9 @@ class UnifiedCampaignSink:
 
     if not wrote_pyarrow:
       payload = b"JSON_PARQUET_V1\n" + json.dumps(
-        self._records, indent=2, sort_keys=True,
+        self._records,
+        indent=2,
+        sort_keys=True,
       ).encode("utf-8")
       tmp_pq.write_bytes(payload)
 
@@ -717,9 +694,7 @@ class CampaignSinkInspector:
       for arm_id, arm_info in self._meta.get("arms", {}).items():
         zarr_dir = self.sink_path / str(arm_info.get("zarr_path", f"arms/{arm_id}/samples.zarr"))
         expected_zarr_sha = arm_info.get("zarr_sha256")
-        results[f"arm:{arm_id}"] = (
-          zarr_dir.exists() and _tree_digest(zarr_dir) == expected_zarr_sha
-        )
+        results[f"arm:{arm_id}"] = zarr_dir.exists() and _tree_digest(zarr_dir) == expected_zarr_sha
 
     results["all_valid"] = all(results.values())
     return results

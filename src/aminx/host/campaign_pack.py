@@ -14,6 +14,7 @@ import logging
 import math
 import numbers
 import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,8 @@ from aminx.host.campaign import PACK_RESIDUES_TASK
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
+
+  from proxide.core.containers import Protein
 
 logger = logging.getLogger(__name__)
 
@@ -43,30 +46,6 @@ _REFUSED_PAYLOAD_KEYS = (
 )
 _BB_ATOM37_IDXS = (0, 1, 2, 4)  # N, CA, C, O
 _SELECTOR_RE = re.compile(r"^([A-Za-z])?(\d+)$")
-
-_ONE_TO_THREE: dict[str, str] = {
-  "A": "ALA",
-  "R": "ARG",
-  "N": "ASN",
-  "D": "ASP",
-  "C": "CYS",
-  "Q": "GLN",
-  "E": "GLU",
-  "G": "GLY",
-  "H": "HIS",
-  "I": "ILE",
-  "L": "LEU",
-  "K": "LYS",
-  "M": "MET",
-  "F": "PHE",
-  "P": "PRO",
-  "S": "SER",
-  "T": "THR",
-  "W": "TRP",
-  "Y": "TYR",
-  "V": "VAL",
-  "X": "UNK",
-}
 
 
 @dataclass(frozen=True)
@@ -767,13 +746,10 @@ def write_pack_residues_store(
   packed_mask: np.ndarray,
   attrs: Mapping[str, Any],
 ) -> None:
-  """Write a ``pack_residues`` unit store in Zarr v2 layout."""
+  """Write a ``pack_residues`` unit store in Zarr v3 layout."""
   import zarr  # noqa: PLC0415
 
-  try:
-    group = zarr.open_group(str(path), mode="w", zarr_format=2)
-  except TypeError:
-    group = zarr.open_group(str(path), mode="w")
+  group = zarr.open_group(str(path), mode="w", zarr_format=3)
   group.attrs.update(dict(attrs))
   arrays = (
     ("packed_atom37_xyz", packed_atom37_xyz),
@@ -785,10 +761,7 @@ def write_pack_residues_store(
     ("packed_mask", packed_mask),
   )
   for name, data in arrays:
-    if hasattr(group, "create_array"):
-      group.create_array(name, data=data)
-    else:
-      group.create_dataset(name, data=data)
+    group.create_array(name, data=data)
 
 
 def read_pack_residues_store(path: str | Path) -> dict[str, Any]:
@@ -810,62 +783,96 @@ def read_pack_residues_store(path: str | Path) -> dict[str, Any]:
   return out
 
 
-def packed_atom37_to_pdb_text(
+def _packed_sample_protein(
   store: Mapping[str, Any],
   *,
   sample_index: int = 0,
-) -> str:
-  """Format one packed sample from a ``pack_residues`` store dict as PDB text."""
-  from aminx.families.fampnn.constants import AMINX_ALPHABET  # noqa: PLC0415
-  from aminx.families.fampnn.pdb import ATOM_TYPES  # noqa: PLC0415
+) -> Protein:
+  """Construct an Atom37 ``proxide.core.containers.Protein`` for one packed sample."""
+  from proxide.core.containers import Protein  # noqa: PLC0415
+
+  from aminx.families.fampnn.constants import AMINX_TO_FAMPNN_PERM  # noqa: PLC0415
 
   xyz_all = np.asarray(store["packed_atom37_xyz"], dtype=np.float32)
-  mask = np.asarray(store["atom37_mask"], dtype=np.float32)
-  seqs = np.asarray(store["sequences"], dtype=np.int32)
-  res_idx = np.asarray(store["residue_index"], dtype=np.int32)
-  chain_idx = np.asarray(store["chain_index"], dtype=np.int32)
-  attrs = store.get("attrs") or {}
-
   num_samples = int(xyz_all.shape[0])
   if sample_index < 0 or sample_index >= num_samples:
     msg = f"pack_residues: sample_index={sample_index} out of range for num_samples={num_samples}."
     raise IndexError(msg)
 
+  mask = np.asarray(store["atom37_mask"], dtype=np.float32)
+  if mask.ndim == 3:
+    mask = mask[sample_index]
+  atom_mask = (mask > 0.0).astype(np.float32)
+
+  seq = np.asarray(store["sequences"][sample_index], dtype=np.int32)
+  perm = np.asarray(AMINX_TO_FAMPNN_PERM, dtype=np.int32)
+  safe_seq = np.where((seq >= 0) & (seq < len(perm)), seq, len(perm) - 1)
+  aatype = perm[safe_seq]
+
+  residue_index = np.asarray(store["residue_index"], dtype=np.int32)
+  raw_chain_idx = np.asarray(store["chain_index"], dtype=np.int32)
+
+  attrs = store.get("attrs") or {}
   raw_map = attrs.get("chain_id_mapping") or {}
   inv_chain = {int(cid): str(letter) for letter, cid in raw_map.items()}
-  xyz = xyz_all[sample_index]
-  seq = seqs[sample_index]
-  lines: list[str] = []
-  serial = 1
-  prev_cid: int | None = None
+  unique_cids = sorted({int(c) for c in raw_chain_idx.tolist()})
+  cid_to_pos = {cid: pos for pos, cid in enumerate(unique_cids)}
+  chain_index = np.asarray([cid_to_pos[int(c)] for c in raw_chain_idx.tolist()], dtype=np.int32)
+  chain_ids = [inv_chain.get(cid, chr(ord("A") + (cid % 26))) for cid in unique_cids]
 
-  for pos in range(int(xyz.shape[0])):
-    cid = int(chain_idx[pos])
-    if prev_cid is not None and cid != prev_cid:
-      lines.append("TER")
-    prev_cid = cid
-    chain_char = inv_chain.get(cid, chr(ord("A") + (cid % 26)))
-    aa_idx = int(seq[pos])
-    aa_letter = AMINX_ALPHABET[aa_idx] if 0 <= aa_idx < len(AMINX_ALPHABET) else "X"
-    resname = _ONE_TO_THREE.get(aa_letter, "UNK")
-    resseq = int(res_idx[pos])
-    for atom_idx, atom_name in enumerate(ATOM_TYPES):
-      if mask[pos, atom_idx] <= 0.0:
-        continue
-      ax, ay, az = (float(v) for v in xyz[pos, atom_idx])
-      atom_field = f"{atom_name:<4s}" if len(atom_name) >= 4 else f" {atom_name:<3s}"
-      element = atom_name[0]
-      serial_num = ((serial - 1) % 99999) + 1
-      lines.append(
-        f"ATOM  {serial_num:5d} {atom_field} {resname:>3s} {chain_char:1s}{resseq:4d}    "
-        f"{ax:8.3f}{ay:8.3f}{az:8.3f}  1.00  0.00          {element:>2s}",
-      )
-      serial += 1
+  return Protein(
+    coordinates=xyz_all[sample_index],
+    aatype=aatype,
+    residue_index=residue_index,
+    chain_index=chain_index,
+    atom_mask=atom_mask,
+    chain_ids=chain_ids,
+    format="Atom37",
+  )
 
-  if lines:
-    lines.append("TER")
-  lines.append("END")
-  return "\n".join(lines) + "\n"
+
+def packed_atom37_to_pdb_text(
+  store: Mapping[str, Any],
+  *,
+  sample_index: int = 0,
+) -> str:
+  """Format one packed sample from a ``pack_residues`` store dict as PDB text via ``proxide``."""
+  from proxide import write_pdb  # noqa: PLC0415
+
+  protein = _packed_sample_protein(store, sample_index=sample_index)
+  with tempfile.TemporaryDirectory() as tmpdir:
+    tmp_pdb = Path(tmpdir) / "sample.pdb"
+    write_pdb(
+      protein,
+      tmp_pdb,
+      record_type="source",
+      insertion_codes="write",
+      provenance="none",
+    )
+    return tmp_pdb.read_text(encoding="utf-8")
+
+
+def export_packed_sample_mmcif(
+  store_path: str | Path,
+  output_mmcif_path: str | Path,
+  *,
+  sample_index: int = 0,
+) -> Path:
+  """Read a ``pack_residues`` Zarr store and write sample ``sample_index`` to an mmCIF file."""
+  from proxide import write_mmcif  # noqa: PLC0415
+
+  store = read_pack_residues_store(store_path)
+  protein = _packed_sample_protein(store, sample_index=sample_index)
+  out_path = Path(output_mmcif_path)
+  out_path.parent.mkdir(parents=True, exist_ok=True)
+  write_mmcif(
+    protein,
+    out_path,
+    record_type="source",
+    insertion_codes="write",
+    provenance="none",
+  )
+  return out_path
 
 
 def export_packed_sample_pdb(
@@ -873,11 +880,42 @@ def export_packed_sample_pdb(
   output_pdb_path: str | Path,
   *,
   sample_index: int = 0,
+  fallback_mmcif: bool = False,
 ) -> Path:
-  """Read a ``pack_residues`` Zarr store and write sample ``sample_index`` to a PDB file."""
+  """Read a ``pack_residues`` Zarr store and write sample ``sample_index`` to a PDB (or mmCIF) file."""
+  from proxide import write_mmcif, write_pdb  # noqa: PLC0415
+
   store = read_pack_residues_store(store_path)
-  text = packed_atom37_to_pdb_text(store, sample_index=sample_index)
+  protein = _packed_sample_protein(store, sample_index=sample_index)
   out_path = Path(output_pdb_path)
   out_path.parent.mkdir(parents=True, exist_ok=True)
-  out_path.write_text(text, encoding="utf-8")
+  if out_path.suffix.lower() in {".cif", ".mmcif"}:
+    write_mmcif(
+      protein,
+      out_path,
+      record_type="source",
+      insertion_codes="write",
+      provenance="none",
+    )
+    return out_path
+  try:
+    write_pdb(
+      protein,
+      out_path,
+      record_type="source",
+      insertion_codes="write",
+      provenance="none",
+    )
+  except ValueError:
+    if not fallback_mmcif:
+      raise
+    cif_path = out_path.with_suffix(".cif")
+    write_mmcif(
+      protein,
+      cif_path,
+      record_type="source",
+      insertion_codes="write",
+      provenance="none",
+    )
+    return cif_path
   return out_path
