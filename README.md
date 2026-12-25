@@ -9,7 +9,7 @@
 > [!NOTE]
 > **Beta, and still largely experimental.** aminx is under active development. The core `sample()` / `score()` API is functional, but parity with the LigandMPNN reference is only partly established (see below), and the API may change between releases. PottsMPNN, ProtonPottsMPNN and LASErMPNN are new in 0.2.0; their checkpoints resolve by id from 0.2.1 (see [Where model weights come from](#where-model-weights-come-from)). You may encounter bugs or rough edges; please open an issue if something breaks.
 
-Aminx is a JAX/Equinox reimplementation of the [LigandMPNN](https://github.com/dauparas/LigandMPNN) codebase. A graded literature-parity audit against LigandMPNN@`26ec57ac` (2026-09-26) found several paths that match the reference to within 1e-4 nats, and confirmed defects in the ligand, membrane and conditional-scoring paths. The global grade is **FAIL** for now; see the [verdict](.praxia/docs/audits/260926_mpnn-reference-parity-verdict.md) and the per-path table below. It runs 8–61× faster on a single structure (H200) by trading eager dispatch for `jit`/`vmap`/`scan` kernels.
+Aminx is a JAX/Equinox reimplementation of the [LigandMPNN](https://github.com/dauparas/LigandMPNN) codebase. A graded literature-parity audit against LigandMPNN@`26ec57ac` (2026-09-26) found several paths that match the reference to within 1e-4 nats, and confirmed defects in the ligand, membrane and conditional-scoring paths. The global grade is **FAIL** for now; see the [verdict](.praxia/docs/audits/260926_mpnn-reference-parity-verdict.md) and the per-path table below. It trades eager dispatch for `jit`/`vmap`/`scan` kernels; its speed against the original is being measured again (see [Performance](#performance)).
 
 What you get:
 
@@ -21,6 +21,9 @@ What you get:
 The batching point is worth unpacking: in vanilla JAX, running N temperatures requires either a Python loop (N separate compiled calls, or worse, N retraces) or manually writing a `vmap`. aminx has already done that work. Passing `temperature=[0.1, 0.3, 0.7]` vmaps over the temperature axis in one compiled call; scoring a mixed-length library reuses a compiled kernel per length bucket rather than recompiling per structure. The speedups in the tables below come from applying this pattern consistently to the operations most commonly written as loops in protein design workflows.
 
 ## Performance
+
+> [!IMPORTANT]
+> **These speed figures are being measured again. Please do not rely on them until then.** They date from June 2026, and the raw timings were not kept. In the committed benchmark scripts, several rows compare scoring in aminx with sampling in the other programs, and the June sampler did not yet take earlier letters into account (fixed in `0be59efe`). This applies to every speed figure in this README and in the benchmark report. New measurements with recorded runs will replace them.
 
 Benchmarked on H200 (NVIDIA SXM5), A100 (PCIe), L40s, and Blackwell (SM120). All figures are warm-call medians; see the [full benchmark report](reports/benchmark_report.md) for every hardware and configuration.
 
