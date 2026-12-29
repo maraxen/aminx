@@ -194,7 +194,7 @@ def test_the_improper_coloring_arm_still_decodes(model: Aminx) -> None:
 
 def test_coloring_refuses_states_in_different_numberings() -> None:
   shifted = np.stack([np.arange(LENGTH), np.roll(np.arange(LENGTH), 1)])
-  with pytest.raises(ValueError, match="renumbers or drops"):
+  with pytest.raises(ValueError, match="one numbering"):
     _bundle(
       _two_structures(), schedule="chromatic", state_position_map=jnp.asarray(shifted),
     )
