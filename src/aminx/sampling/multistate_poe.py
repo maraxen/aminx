@@ -476,7 +476,11 @@ def sample_multistate_poe_bead(
       seq_len=seq_len,
     )
 
+  # A caller's schedule, in reference order. Without one, each sample draws its own order.
+  wave = spec.wave if spec.wave is not None else spec.run_spec.sampling.wave
+
   bundle, config = build_inference_bundle(
+    wave=wave,
     coords=batched_ensemble.coordinates,
     mask=batched_ensemble.mask,
     residue_index=batched_ensemble.residue_index,
@@ -550,6 +554,8 @@ def sample_multistate_poe_bead(
     stage_set,
     prng_key,
     n_samples,
+    # A new order per sample would replace a supplied wave.
+    randomize_decoding_order=wave is None,
     decoding_order_seed=spec.run_spec.sampling.decoding_order_seed,
     fixed_position_context=spec.run_spec.sampling.fixed_position_context,
     max_positions_per_wave=max_tie_group_size,

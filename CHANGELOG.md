@@ -17,6 +17,8 @@
 - **Padding to a bucket no longer joins the padded positions to the first tie group.** With
   `bucket_config`, padded results differed from unpadded ones, with or without ties. Unbucketed
   results do not change. In autoregressive output, padded positions are now undrawn (-1).
+- **Fused multi-state sampling uses a supplied `wave`.** It was ignored, and each sample drew its
+  own order. Campaign manifests cannot carry a wave and planning still refuses one.
 - **A non-identity `state_position_map` now reaches the decoder of each state.** The sequence and
   visibility mask are in reference order, but each state's neighbour indices are in its own, so a
   state stored in another order was decoded against the wrong tokens (autoregressive and
