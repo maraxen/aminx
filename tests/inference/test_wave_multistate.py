@@ -6,6 +6,8 @@ wave only if no member of one is a model neighbour of a member of the other, in 
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -14,7 +16,7 @@ import pytest
 from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
 
 from aminx.inference.bundle_builder import build_inference_bundle, with_neighbor_coloring
-from aminx.inference.decode.autoregressive import AutoregressiveDecode
+from aminx.inference.decode.autoregressive import AutoregressiveDecode, _wave_holds_neighbors
 from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import make_stage_set
 from aminx.inference.schedule_selector import (
@@ -269,3 +271,45 @@ def test_a_schedule_can_be_coloured_from_the_neighbors_the_model_chose_under_noi
     results.append((np.asarray(result.sequence), np.asarray(result.logits)))
   np.testing.assert_array_equal(results[0][0], results[1][0])
   np.testing.assert_array_equal(results[0][1], results[1][1])
+
+
+# --- the decoder's own check, on hand-written neighbor tables -----------------------------------
+
+# Four positions, untied, waves {0, 1} and {2, 3}; each row lists one neighbor.
+CLEAN = [[2], [3], [0], [1]]
+CONFLICT_IN_ROW_0 = [[1], [3], [0], [1]]
+
+
+def _guard(tables: list, mask: list, spm: list | None = None) -> bool:
+  neighbors = jnp.asarray(tables, jnp.int32)
+  states, length = neighbors.shape[:2]
+  identity = np.broadcast_to(np.arange(length), (states, length))
+  return bool(
+    _wave_holds_neighbors(
+      enc=SimpleNamespace(neighbor_indices=neighbors, mask=jnp.asarray(mask, jnp.float32)),
+      cond=SimpleNamespace(
+        tie_group_map=jnp.broadcast_to(jnp.arange(length), (states, length)),
+        state_position_map=jnp.asarray(identity if spm is None else spm, jnp.int32),
+      ),
+      group_first_rank=jnp.asarray([0, 1, 2, 3]),
+      max_groups_per_wave=2,
+      unscheduled_rank=4,
+    ),
+  )
+
+
+def test_the_check_reads_every_state() -> None:
+  ones = [[1] * 4] * 2
+  assert not _guard([CLEAN, CLEAN], ones)
+  assert _guard([CLEAN, CONFLICT_IN_ROW_0], ones)
+
+
+def test_the_check_refuses_a_non_identity_position_map() -> None:
+  assert _guard([CLEAN, CLEAN], [[1] * 4] * 2, spm=[[0, 1, 2, 3], [1, 0, 2, 3]])
+
+
+def test_the_check_masks_by_the_row_that_reads() -> None:
+  # A masked row reads nothing, even if its neighbor is present.
+  assert not _guard([CONFLICT_IN_ROW_0, CLEAN], [[0, 1, 1, 1], [1] * 4])
+  # A present row reads a masked neighbor, which the model's kNN can select.
+  assert _guard([CONFLICT_IN_ROW_0, CLEAN], [[1, 0, 1, 1], [1] * 4])

@@ -19,6 +19,7 @@ from aminx.cli import app
 
 from aminx.host._sampling_grid_lineage import _grid_job_seed_hash, _grid_manifest_row_hash
 from aminx.host.campaign import campaign_residue_overrides, compute_unit_input_hash
+from aminx.host.family_driver import DRIVER_MODEL_FAMILIES
 from aminx.host.runner import sample, score
 from aminx.inference.bundle_builder import build_inference_bundle, with_decoding_order
 from aminx.inference.decode.autoregressive import AutoregressiveDecode, _fuse_and_sample
@@ -293,3 +294,51 @@ def test_campaign_plan_carries_mode_and_weights_into_rows_and_row_hashes(tmp_pat
   assert "tie_combination" not in rows["product"]["sampling_spec"]
   assert rows["b"]["sampling_spec"]["tie_combination"] == "weighted_mean"
   assert rows["b"]["sampling_spec"]["tie_weights"][:3] == [1.0, -2.0, 1.0]
+
+
+def test_conditional_decode_adds_the_bias_of_the_last_member_once() -> None:
+  model = eqx.tree_inference(
+    Aminx(
+      node_features=32,
+      edge_features=32,
+      hidden_features=32,
+      num_encoder_layers=2,
+      num_decoder_layers=2,
+      k_neighbors=4,
+      dropout_rate=0.0,
+      key=jax.random.PRNGKey(0),
+    ),
+    value=True,
+  )
+  length = GROUPS.size
+  coords = np.random.default_rng(3).normal(scale=4.0, size=(2, length, 4, 3)).astype(np.float32)
+  bias = np.random.default_rng(8).normal(size=(length, 21)).astype(np.float32)
+
+  def logits(case_bias: np.ndarray) -> np.ndarray:
+    bundle, config = build_inference_bundle(
+      coords=jnp.asarray(coords),
+      mask=jnp.ones((2, length)),
+      residue_index=jnp.broadcast_to(jnp.arange(length), (2, length)),
+      chain_index=jnp.zeros((2, length), jnp.int32),
+      tie_group_map=jnp.asarray(GROUPS),
+      tie_weights=jnp.asarray(WEIGHTS),
+      bias=jnp.asarray(case_bias),
+      sequence=jnp.arange(length) % 20,
+      mode="score_conditional",
+    )
+    encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(2), config)
+    decode = ConditionalDecode(model=model, state_iterator=VmapIterator())
+    stage_set = make_stage_set("geometric_mean")
+    return np.asarray(
+      decode(jax.random.PRNGKey(5), encoded, bundle, config, stage_set=stage_set),
+    )
+
+  last = np.array([np.flatnonzero(GROUPS == group).max() for group in GROUPS])
+  difference = logits(bias) - logits(np.zeros_like(bias))
+  np.testing.assert_allclose(difference, bias[last], rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize("family", sorted(DRIVER_MODEL_FAMILIES))
+def test_families_with_their_own_driver_refuse_the_mode(family: str) -> None:
+  with pytest.raises(ValueError, match="weighted_mean' is not supported for model_family"):
+    SamplingSpecification(inputs="a.pdb", model_family=family, tie_combination="weighted_mean")
