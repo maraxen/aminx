@@ -7,6 +7,7 @@ carried. Only the means over states and ties use it.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -14,7 +15,8 @@ import numpy as np
 import pytest
 
 from aminx.run.specs import SamplingSpecification, ScoringSpecification
-from aminx.utils.reference_frame import unpadded_lengths
+from aminx.utils.autoregression import resolve_tie_groups
+from aminx.utils.reference_frame import reference_residue_mask, unpadded_lengths
 from tests.inference.test_gap_averaging import LENGTH, MEANS, ROUTES, _fused, model
 
 __all__ = ["model"]  # the fixture
@@ -116,3 +118,88 @@ def test_fused_sampling_carries_the_state_lengths(tmp_path: Path, monkeypatch) -
   with pytest.raises(_Captured) as caught:
     multistate_poe.sample_multistate_poe_bead(spec, jax.random.PRNGKey(0), 1)
   np.testing.assert_array_equal(caught.value.args[0], [76, 60])
+
+
+@pytest.mark.parametrize(
+  ("strategy", "extra"),
+  [
+    ("arithmetic_mean", {}),
+    ("geometric_mean", {}),
+    ("arithmetic_mean", {"average_node_features": True, "backbone_noise": (0.0, 0.1)}),
+  ],
+)
+def test_scores_with_the_shorter_structure_first(tmp_path: Path, strategy: str, extra: dict) -> None:
+  from aminx.host.runner import score  # noqa: PLC0415
+
+  identity = np.tile(np.arange(100), (2, 1))
+  explicit = identity.copy()
+  explicit[0, 60:] = -1
+  common = {
+    "inputs": [_short_pdb(tmp_path), str(PDB)],
+    "sequences_to_score": ["A" * 76],
+    "checkpoint_id": "proteinmpnn_v_48_020",
+    "max_length": 100,
+    "batch_size": 2,
+    "random_seed": 0,
+    "multi_state_strategy": strategy,
+    "return_logits": True,
+    **extra,
+  }
+  got = {
+    name: score(ScoringSpecification(state_position_map=spm, **common))
+    for name, spm in (("identity", identity), ("explicit", explicit))
+  }
+  np.testing.assert_allclose(
+    np.asarray(got["identity"]["logits"])[..., :76, :],
+    np.asarray(got["explicit"]["logits"])[..., :76, :],
+    rtol=0, atol=1e-4,
+  )
+  np.testing.assert_allclose(
+    np.asarray(got["identity"]["scores"]), np.asarray(got["explicit"]["scores"]), rtol=0, atol=1e-4,
+  )
+
+
+def _two_states_short_first() -> SimpleNamespace:
+  atom_mask = np.zeros((2, LENGTH, 37))
+  atom_mask[0, :SHORT, 0] = 1
+  atom_mask[1, :, 0] = 1
+  return SimpleNamespace(
+    chain_index=np.zeros((2, LENGTH), dtype=np.int32),
+    residue_index=np.tile(np.arange(LENGTH), (2, 1)),
+    mask=atom_mask[:, :, 0],
+    atom_mask=atom_mask,
+    mapping=None,
+  )
+
+
+@pytest.mark.parametrize(
+  ("strategy", "setting", "tied"),
+  [
+    ("arithmetic_mean", None, True),
+    ("geometric_mean", None, True),
+    ("arithmetic_mean", "all_states", False),
+    ("product", None, False),
+  ],
+)
+def test_integer_ties_past_a_short_first_state(strategy: str, setting: str | None, tied: bool) -> None:
+  spec = SamplingSpecification(
+    inputs=[str(PDB), str(PDB)],
+    tied_positions=[[2, SHORT + 2]],
+    multi_state_strategy=strategy,
+    gap_averaging=setting,
+  )
+  groups = np.asarray(
+    resolve_tie_groups(spec, _two_states_short_first(), state_position_map=IDENTITY),
+  )
+  assert bool(groups[2] == groups[SHORT + 2]) == tied
+
+
+def test_the_reference_mask_with_lengths_matches_an_explicit_gap() -> None:
+  mask = jnp.asarray(_two_states_short_first().mask, dtype=jnp.float32).at[1, 3].set(0.0)
+  explicit = IDENTITY.copy()
+  explicit[0, SHORT:] = -1
+  lengths = jnp.asarray([SHORT, LENGTH])
+  got = reference_residue_mask(mask, IDENTITY, lengths)
+  np.testing.assert_array_equal(got, reference_residue_mask(mask, explicit))
+  assert got[SHORT:].all()
+  assert got[3] == mask[0, 3]  # unresolved in the second state only: the first decides

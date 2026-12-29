@@ -11,7 +11,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from aminx.utils.reference_frame import reference_residue_mask
+from aminx.utils.reference_frame import (
+  mean_state_lengths,
+  reference_residue_mask,
+  unpadded_lengths,
+)
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
@@ -110,6 +114,7 @@ def _reference_tie_mask(
   tied_positions: Sequence[Any],
   state_mask: object,
   state_position_map: object,
+  state_lengths: np.ndarray | None = None,
 ) -> np.ndarray | None:
   """Mask for integer ``tied_positions`` in reference order; refuse labels it cannot place.
 
@@ -148,7 +153,13 @@ def _reference_tie_mask(
   if unplaced:
     msg = f"tied_positions names position {unplaced[0]}, which no state has."
     raise ValueError(msg)
-  return np.asarray(reference_residue_mask(jnp.asarray(state_mask), jnp.asarray(spm)))
+  return np.asarray(
+    reference_residue_mask(
+      jnp.asarray(state_mask),
+      jnp.asarray(spm),
+      None if state_lengths is None else jnp.asarray(state_lengths),
+    ),
+  )
 
 
 def resolve_tie_groups(
@@ -224,8 +235,15 @@ def resolve_tie_groups(
     return tie_group_map
 
   # Integer positions are filtered in reference order; labels are read from the first state.
+  lengths = None
+  if state_position_map is not None:
+    lengths = mean_state_lengths(
+      unpadded_lengths(getattr(combined_protein, "atom_mask", None)),
+      strategy_takes_presence=getattr(spec, "multi_state_strategy", None) != "product",
+      gap_averaging=getattr(spec, "gap_averaging", None),
+    )
   label_mask_arr, mask_arr = mask_arr, _reference_tie_mask(
-    tied_positions, raw_mask, state_position_map,
+    tied_positions, raw_mask, state_position_map, lengths,
   )
 
   groups = _explicit_tied_position_groups(

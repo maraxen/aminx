@@ -21,7 +21,10 @@ import optax
 from jaxtyping import PRNGKeyArray
 
 from aminx.inference.decode._base import _ConditionalDecodeBase
-from aminx.inference.decode._kernel import _present_states, _tied_group_einsum_average
+from aminx.inference.decode._kernel import (
+  _present_states,
+  _tied_group_einsum_average,
+)
 from aminx.inference.encode import make_encode_fn
 from aminx.types.arrays import Logits, ProteinSequence
 from aminx.types.bundles import InferenceBundle
@@ -33,7 +36,11 @@ from aminx.utils.decoding_order import (
   random_decoding_order,
   resolve_decoding_order_fn,
 )
-from aminx.utils.reference_frame import reference_residue_mask
+from aminx.utils.reference_frame import (
+  mean_state_lengths,
+  reference_residue_mask,
+  takes_presence,
+)
 from aminx.utils.ste import gumbel_softmax, straight_through_estimator
 
 _DEFAULT_DECODING_ORDER_FN = cast("DecodingOrderFn", random_decoding_order)
@@ -330,7 +337,15 @@ class STEDecode(eqx.Module):
       )
 
       # The fused logits are in reference order.
-      mask = reference_residue_mask(bundle.geometry.mask, bundle.conditioning.state_position_map)
+      mask = reference_residue_mask(
+        bundle.geometry.mask,
+        bundle.conditioning.state_position_map,
+        mean_state_lengths(
+          bundle.conditioning.state_lengths,
+          strategy_takes_presence=takes_presence(stage_set),
+          gap_averaging=getattr(stage_set, "gap_averaging", None),
+        ),
+      )
       return (loss * mask).sum() / (mask.sum() + 1e-8)
 
     def update_step(

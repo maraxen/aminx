@@ -18,7 +18,11 @@ from aminx.types.encodings import EncoderOutput
 from aminx.types.protocols import ModelProtocol, ScoreFn
 from aminx.utils.autoregression import ar_mask_from_decoding_order, full_context_ar_mask
 from aminx.utils.decoding_order import DecodingOrderFn, random_decoding_order
-from aminx.utils.reference_frame import reference_residue_mask
+from aminx.utils.reference_frame import (
+  mean_state_lengths,
+  reference_residue_mask,
+  takes_presence,
+)
 
 _DEFAULT_DECODING_ORDER_FN = cast("DecodingOrderFn", random_decoding_order)
 
@@ -325,7 +329,15 @@ def make_score_fn(
     scoring_mask = (
       mask
       if state_position_map is None
-      else reference_residue_mask(bundle.geometry.mask, bundle.conditioning.state_position_map)
+      else reference_residue_mask(
+        bundle.geometry.mask,
+        bundle.conditioning.state_position_map,
+        mean_state_lengths(
+          bundle.conditioning.state_lengths,
+          strategy_takes_presence=takes_presence(stage_set),
+          gap_averaging=gap_averaging,
+        ),
+      )
     )
     nll = _nll_from_logits(logits, sequence, scoring_mask)
 

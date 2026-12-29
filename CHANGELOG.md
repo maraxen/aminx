@@ -61,6 +61,9 @@
     structure's length from its atoms. A caller building from raw arrays passes `state_lengths`
     (`build_inference_bundle`, `score`, `score_sequence`), since the mask alone cannot tell
     padding from an unresolved residue. A position that is padding in every state is unchanged.
+    For the means, padding in the first state also no longer removes a position from the score,
+    from integer `tied_positions` or from the straight-through loss. `product` and
+    `all_states` still take the first state's residue mask there.
 - **Unconditional logits follow `state_position_map`.** This route fused states by raw index
   whatever the map said.
 - **The score and integer `tied_positions` use the reference order when the first state is stored

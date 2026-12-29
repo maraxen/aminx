@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 def reference_residue_mask(
   mask: Float[Array, "states positions"],
   state_position_map: Int[Array, "states positions"] | None,
+  state_lengths: Int[Array, " states"] | None = None,
 ) -> Float[Array, " positions"]:
   """``(L,)`` residue mask in reference order.
 
@@ -22,17 +23,44 @@ def reference_residue_mask(
   (``-1``), it counts if any state has a residue there. A first state that is in reference order
   therefore gives its own mask. Without a map, or with one of another width, the first state's
   mask is returned (``realign`` rejects the latter itself).
+
+  Given ``state_lengths``, a map entry that points into a state's padding counts as ``-1``.
+  Pass them only for a mean over the states that have a position (:func:`mean_state_lengths`).
   """
   if mask.ndim == 1:
     return mask
   if state_position_map is None or state_position_map.shape != mask.shape:
     return mask[0]
+  mapped = state_position_map >= 0
+  if state_lengths is not None:
+    mapped = mapped & (state_position_map < state_lengths[:, None])
   here = jnp.where(
-    state_position_map >= 0,
+    mapped,
     jnp.take_along_axis(mask, jnp.clip(state_position_map, 0), axis=1),
     0,
   )
-  return jnp.where(state_position_map[0] >= 0, here[0], jnp.max(here, axis=0)).astype(mask.dtype)
+  return jnp.where(mapped[0], here[0], jnp.max(here, axis=0)).astype(mask.dtype)
+
+
+def takes_presence(stage_set: object) -> bool:
+  """Whether the fusion over states is a mean that can be told which states have a position."""
+  return bool(getattr(getattr(stage_set, "logit_transform", None), "accepts_present", False))
+
+
+def mean_state_lengths(
+  state_lengths: Int[Array, " states"] | None,
+  *,
+  strategy_takes_presence: bool,
+  gap_averaging: str | None,
+) -> Int[Array, " states"] | None:
+  """``state_lengths`` if padding is to count as absent, else ``None``.
+
+  It does for a mean over the states that have a position. A product over states and
+  ``gap_averaging="all_states"`` keep the first state's mask.
+  """
+  if gap_averaging == "all_states" or not strategy_takes_presence:
+    return None
+  return state_lengths
 
 
 def unpadded_lengths(atom_mask: object) -> np.ndarray | None:

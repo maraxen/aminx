@@ -71,7 +71,12 @@ from aminx.run.specs import (
   ScoringSpecification,
   SidechainPackSpecification,
 )
-from aminx.utils.reference_frame import reference_residue_mask, unpadded_lengths
+from aminx.utils.reference_frame import (
+  mean_state_lengths,
+  reference_residue_mask,
+  takes_presence,
+  unpadded_lengths,
+)
 
 # Families whose dispatch REQUIRES a registered FamilyDriver. The stock MPNN path
 # cannot serve these, so a missing driver is an error, never a silent fallback.
@@ -649,7 +654,15 @@ def _make_averaged_score_fn(
     nll = _nll_from_logits(
       logits,
       sequence,
-      reference_residue_mask(mask, first.conditioning.state_position_map),
+      reference_residue_mask(
+        mask,
+        first.conditioning.state_position_map,
+        mean_state_lengths(
+          first.conditioning.state_lengths,
+          strategy_takes_presence=takes_presence(plan.stage_set),
+          gap_averaging=plan.stage_set.gap_averaging,
+        ),
+      ),
     )
 
     # Scoring is full-context (non-autoregressive), so decoding order is not applicable.
@@ -676,6 +689,7 @@ def _make_averaged_score_fn(
     ligand_coords: jax.Array | None = None,
     ligand_atom_types: jax.Array | None = None,
     ligand_mask: jax.Array | None = None,
+    state_lengths: jax.Array | None = None,
     **kwargs: Any,  # noqa: ANN401
   ) -> tuple[jax.Array, jax.Array, jax.Array | None]:
     """Python-level wrapper: build bundles, check R3 on concrete arrays, call JIT core."""
@@ -714,6 +728,7 @@ def _make_averaged_score_fn(
         tie_group_map=tie_group_map,
         state_weights=state_weights,
         state_position_map=state_position_map,
+        state_lengths=state_lengths,
         bias=bias,
         ligand_coords=ligand_coords,
         ligand_atom_types=ligand_atom_types,
