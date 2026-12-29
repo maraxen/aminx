@@ -328,7 +328,7 @@ def make_score_fn(
     # residue mask must be too (the first state's own mask is not, if it is stored elsewhere).
     scoring_mask = (
       mask
-      if state_position_map is None
+      if state_position_map is None and state_lengths is None
       else reference_residue_mask(
         bundle.geometry.mask,
         bundle.conditioning.state_position_map,

@@ -86,7 +86,7 @@
 
 ### Changed: what has to be recomputed
 
-- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 6. Outputs stamped before are set aside and computed again on resume.
+- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 7 (6 was used by an intermediate state with other multi-state numerics, so no stamp under it is reused). Outputs stamped before are set aside and computed again on resume.
 - Multi-state results change where the Fixed entries say so; the same epoch covers them.
 - `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
 - Campaign rows with an `altloc` other than `first` have their own row hash and output path.
@@ -103,6 +103,16 @@
   hash was recorded under the current numerics epoch. What the row cannot show there is a changed
   `base_spec` inside your wrapper: plan again with `attach_client_input_hashes` when you change
   one. Settings in the row's own parameters already give it another identity.
+  - If you resume another package's campaign whose backend has an `aminx` name (`proteinmpnn`,
+    say) in a process that imported `aminx.host.xtrax_campaign`, finished units are refused though
+    they are not `aminx`'s. Nothing is moved or deleted. Resume it in a process that does not
+    import that module, or use a new output folder.
+  - If your unit function imports `aminx` only inside its body, the check is not yet installed
+    when the run starts, so finished units are skipped unchecked. Import
+    `aminx.host.xtrax_campaign` at the top of the module that starts the run, and of the module
+    `fn_spec` names.
+  - The ONNX sample-export test is skipped without the `onnx` extra; install it
+    (`aminx[onnx]`) before relying on that export.
 
 ## 0.6.2 (2026-12-10)
 

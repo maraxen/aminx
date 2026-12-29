@@ -1260,3 +1260,38 @@ def test_another_epoch_is_not_reused_where_the_unit_fn_cannot_be_looked_into(
         compilation_cache="off",
       ).run(manifest, None, output_dir=str(tmp_path))
   assert _stores(tmp_path) == before
+
+
+def test_the_unit_function_itself_refuses_an_unattached_row(tmp_path: Path) -> None:
+  manifest = plan_campaign(_stale_campaign_spec())
+  unit = make_aminx_unit_fn(output_dir=tmp_path, sample_fn=_fail_if_computed)
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="no reuse key"):
+    unit(manifest.rows[0])
+
+
+def test_the_refusal_says_what_helps_another_packages_rows(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  manifest = _folder_from_the_old_rules(tmp_path, monkeypatch)
+  with pytest.raises(legacy_campaign.InputHashMismatchError) as caught:
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest, lambda _row: None, output_dir=str(tmp_path),
+    )
+  message = str(caught.value)
+  assert "another package" in message
+  assert "do not import aminx.host.xtrax_campaign" in message
+
+
+@pytest.mark.parametrize(
+  "name", ["LocalSequentialExecutor", "LocalProcessPoolExecutor", "SlurmArrayExecutor"],
+)
+def test_a_missing_executor_class_raises_instead_of_going_unguarded(
+  name: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  from xtrax import campaign as xtrax_campaign_package  # noqa: PLC0415
+
+  from aminx.host import xtrax_campaign as bridge  # noqa: PLC0415
+
+  monkeypatch.delattr(xtrax_campaign_package, name)
+  with pytest.raises(AttributeError, match=name):
+    bridge._guard_xtrax_executors()  # noqa: SLF001

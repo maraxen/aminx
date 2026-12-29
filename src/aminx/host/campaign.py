@@ -73,13 +73,14 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # Epoch 5 (#3288, #3121, #3240, #3242, #3243): Caliby Potts sampling switches from the 1-sweep
 # placeholder to 500-sweep DLMC/Chromatic sampling with exact -inf X masking, chained PRNG fold_in
 # keys, all-conformer Gaussian noising, and 50-step Euler Atom37 sidechain packing.
-# Epoch 6: ``altloc`` is honoured. Before, the run path kept the last position of every atom with
+# Epoch 7: ``altloc`` is honoured. (6 also stamped an intermediate state with other multi-state
+# numerics, so it is not used.) Before, the run path kept the last position of every atom with
 # alternate locations while the spec said "first", so no earlier stamp may stand for "first".
 # The same epoch covers the multi-state fixes: a non-identity ``state_position_map`` reaches each
 # state's decoder, means skip states that lack a position, the score and integer ties use the
 # reference order, bucket padding no longer joins padded positions to a tie group, and fused
 # sampling honours ``wave`` and ``decoding_order_fn``.
-SAMPLING_NUMERICS_EPOCH = 6
+SAMPLING_NUMERICS_EPOCH = 7
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"

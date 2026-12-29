@@ -22,6 +22,7 @@ from aminx.inference.decode.ste import STEDecode
 from aminx.inference.logits import make_stage_set
 from aminx.inference.optimize_ste import make_optimize_sequence_fn
 from aminx.run.specs import SamplingSpecification, ScoringSpecification
+from aminx.scoring.score import make_score_fn
 from aminx.utils.autoregression import resolve_tie_groups
 from aminx.utils.reference_frame import reference_residue_mask, unpadded_lengths
 from tests.inference.test_gap_averaging import LENGTH, MEANS, ROUTES, _fused, model
@@ -212,37 +213,127 @@ def test_the_reference_mask_with_lengths_matches_an_explicit_gap() -> None:
   assert got[3] == mask[0, 3]  # unresolved in the second state only: the first decides
 
 
+def _straight_through(model, entry: str, spm, lengths, gap_averaging=None) -> np.ndarray:  # noqa: ANN001
+  """Optimised logits, the first state being the short one."""
+  rng = np.random.default_rng(1)
+  coords = jnp.asarray(rng.normal(scale=4.0, size=(2, LENGTH, 4, 3)).astype(np.float32))
+  bundle, config = build_inference_bundle(
+    coords=coords,
+    mask=jnp.asarray(_two_states_short_first().mask, dtype=jnp.float32),
+    residue_index=jnp.tile(jnp.arange(LENGTH), (2, 1)),
+    chain_index=jnp.zeros((2, LENGTH), jnp.int32),
+    state_weights=jnp.ones(2) / 2,
+    state_position_map=jnp.asarray(spm),
+    state_lengths=lengths,
+    sequence=jnp.zeros(LENGTH, jnp.int32),
+    mode="score_conditional",
+  )
+  stage_set = make_stage_set(
+    "arithmetic_mean",
+    state_weights=bundle.conditioning.state_weights,
+    gap_averaging=gap_averaging,
+  )
+  if entry == "decode_step":
+    ste = STEDecode(
+      inner=ConditionalDecode(model=model, state_iterator=VmapIterator()),
+      iterations=3,
+      optimizer=optax.adam(1.0),
+    )
+    return np.asarray(ste(jax.random.PRNGKey(0), bundle, config, 1.0, stage_set)[2])
+  optimize = make_optimize_sequence_fn(model, stage_set, batch_size=2)
+  return np.asarray(optimize(jax.random.PRNGKey(0), bundle, config, 3, 1.0, 1.0)[2])
+
+
 @pytest.mark.parametrize("entry", ["decode_step", "optimizer"])
 def test_the_straight_through_loss_covers_positions_past_a_short_first_state(model, entry) -> None:  # noqa: ANN001
   explicit = IDENTITY.copy()
   explicit[0, SHORT:] = -1
+  got = _straight_through(model, entry, IDENTITY, jnp.asarray([SHORT, LENGTH]))
+  want = _straight_through(model, entry, explicit, None)
+  np.testing.assert_allclose(got, want, rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("short_first", [True, False])
+def test_the_score_without_a_map_covers_positions_past_a_short_state(model, short_first: bool) -> None:  # noqa: ANN001
+  lengths = [SHORT, LENGTH] if short_first else [LENGTH, SHORT]
   rng = np.random.default_rng(1)
   coords = jnp.asarray(rng.normal(scale=4.0, size=(2, LENGTH, 4, 3)).astype(np.float32))
-  got = {}
-  for name, spm, lengths in (
-    ("identity", IDENTITY, jnp.asarray([SHORT, LENGTH])),
-    ("explicit", explicit, None),
-  ):
-    bundle, config = build_inference_bundle(
-      coords=coords,
-      mask=jnp.asarray(_two_states_short_first().mask, dtype=jnp.float32),
-      residue_index=jnp.tile(jnp.arange(LENGTH), (2, 1)),
-      chain_index=jnp.zeros((2, LENGTH), jnp.int32),
-      state_weights=jnp.ones(2) / 2,
-      state_position_map=jnp.asarray(spm),
-      state_lengths=lengths,
-      sequence=jnp.zeros(LENGTH, jnp.int32),
-      mode="score_conditional",
+  mask = jnp.asarray(np.stack([np.arange(LENGTH) < n for n in lengths]), dtype=jnp.float32)
+  explicit = IDENTITY.copy()
+  explicit[lengths.index(SHORT), SHORT:] = -1
+  nll = {
+    name: np.asarray(
+      make_score_fn(model)(
+        jax.random.PRNGKey(0),
+        jnp.zeros(LENGTH, jnp.int32),
+        coords,
+        mask,
+        jnp.tile(jnp.arange(LENGTH), (2, 1)),
+        jnp.zeros((2, LENGTH), jnp.int32),
+        multi_state_strategy="arithmetic_mean",
+        state_weights=jnp.ones(2) / 2,
+        **kwargs,
+      )[0],
     )
-    stage_set = make_stage_set("arithmetic_mean", state_weights=bundle.conditioning.state_weights)
-    if entry == "decode_step":
-      ste = STEDecode(
-        inner=ConditionalDecode(model=model, state_iterator=VmapIterator()),
-        iterations=3,
-        optimizer=optax.adam(1.0),
-      )
-      got[name] = np.asarray(ste(jax.random.PRNGKey(0), bundle, config, 1.0, stage_set)[2])
-    else:
-      optimize = make_optimize_sequence_fn(model, stage_set, batch_size=2)
-      got[name] = np.asarray(optimize(jax.random.PRNGKey(0), bundle, config, 3, 1.0, 1.0)[2])
-  np.testing.assert_allclose(got["identity"], got["explicit"], rtol=0, atol=1e-4)
+    for name, kwargs in (
+      ("lengths", {"state_lengths": jnp.asarray(lengths)}),
+      ("explicit", {"state_position_map": jnp.asarray(explicit)}),
+    )
+  }
+  np.testing.assert_allclose(nll["lengths"], nll["explicit"], rtol=0, atol=1e-5)
+
+
+def test_integer_ties_without_a_map_reach_past_a_short_first_state() -> None:
+  spec = SamplingSpecification(inputs=[str(PDB), str(PDB)], tied_positions=[[2, SHORT + 2]])
+  groups = np.asarray(resolve_tie_groups(spec, _two_states_short_first()))
+  assert groups[2] == groups[SHORT + 2]
+
+
+@pytest.mark.parametrize("entry", ["decode_step", "optimizer"])
+def test_all_states_keeps_the_first_states_mask_in_the_straight_through_loss(model, entry) -> None:  # noqa: ANN001
+  lengths = jnp.asarray([SHORT, LENGTH])
+  got = [
+    _straight_through(model, entry, IDENTITY, state_lengths, gap_averaging="all_states")
+    for state_lengths in (lengths, None)
+  ]
+  np.testing.assert_array_equal(got[0], got[1])
+
+
+@pytest.mark.parametrize("route", ["score", "bead", "plan"])
+def test_gap_averaging_is_passed_on(model, route: str, monkeypatch, tmp_path: Path) -> None:  # noqa: ANN001
+  from aminx.host.plan import make_inference_plan  # noqa: PLC0415
+  from aminx.host.runner import score  # noqa: PLC0415
+  from aminx.sampling import multistate_poe  # noqa: PLC0415
+
+  spm = np.tile(np.arange(100), (2, 1))
+  spm[1, 10:20] = -1
+  common = {
+    "inputs": [str(PDB), str(PDB)],
+    "checkpoint_id": "proteinmpnn_v_48_020",
+    "max_length": 100,
+    "batch_size": 2,
+    "multi_state_strategy": "arithmetic_mean",
+    "gap_averaging": "all_states",
+    "state_position_map": spm,
+  }
+  if route == "score":
+    spec = ScoringSpecification(sequences_to_score=["A" * 76], return_logits=True, **common)
+    other = ScoringSpecification(
+      sequences_to_score=["A" * 76], return_logits=True, **{**common, "gap_averaging": None},
+    )
+    all_states, present = (np.asarray(score(s)["logits"])[..., 10:20, :] for s in (spec, other))
+    assert not np.allclose(all_states, present, rtol=0, atol=1e-3)
+    return
+  spec = SamplingSpecification(**common)
+  if route == "plan":
+    assert make_inference_plan(model, spec, purpose="sample").stage_set.gap_averaging == "all_states"
+    return
+  real = multistate_poe.make_stage_set
+
+  def _capture(**kwargs):  # noqa: ANN003, ANN202
+    raise _Captured(real(**kwargs).gap_averaging)
+
+  monkeypatch.setattr(multistate_poe, "make_stage_set", _capture)
+  with pytest.raises(_Captured) as caught:
+    multistate_poe.sample_multistate_poe_bead(spec, jax.random.PRNGKey(0), 1)
+  assert caught.value.args[0] == "all_states"

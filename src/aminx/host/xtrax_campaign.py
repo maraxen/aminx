@@ -1307,9 +1307,11 @@ def _refuse_finished_stale(
         f"ManifestRow({row.job_id!r}) records "
         f"{f'numerics epoch {epoch}' if epoch else 'no numerics epoch'}, not "
         f"{campaign_rules.SAMPLING_NUMERICS_EPOCH}, and {store} is finished, so it would be "
-        "reused. It is left as it is. "
-        "Call attach_client_input_hashes on the manifest and run the result (units go to new "
-        "stores), or use a new output folder."
+        "reused. It is left as it is. For aminx rows, call attach_client_input_hashes on the "
+        "manifest and run the result (units go to new stores), or use a new output folder. If "
+        "these rows belong to another package that shares a backend name with aminx, attaching "
+        "does not apply: use a new output folder, or do not import aminx.host.xtrax_campaign in "
+        "the process that resumes them."
       )
       raise InputHashMismatchError(msg)
 
@@ -1388,8 +1390,9 @@ def _guard_xtrax_executors() -> None:
     ("SlurmArrayExecutor", "run", _wrap_run),
     ("SlurmArrayExecutor", "generate_script", _wrap_script),
   ):
-    executor = getattr(campaign, name, None)
-    if executor is None or getattr(getattr(executor, method), "_aminx_reuse_guard", False):
+    # No default: a renamed class or method must fail here, not go unguarded.
+    executor = getattr(campaign, name)
+    if getattr(getattr(executor, method), "_aminx_reuse_guard", False):
       continue
     guarded = wrap(getattr(executor, method))
     guarded._aminx_reuse_guard = True  # type: ignore[attr-defined]  # noqa: SLF001

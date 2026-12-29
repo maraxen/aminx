@@ -21,14 +21,16 @@ def reference_residue_mask(
   Sequences and fused logits are in reference order, while ``mask[s]`` is in state ``s``'s own.
   A position takes the mask of the first state's residue there; where the first state has none
   (``-1``), it counts if any state has a residue there. A first state that is in reference order
-  therefore gives its own mask. Without a map, or with one of another width, the first state's
-  mask is returned (``realign`` rejects the latter itself).
+  therefore gives its own mask. With neither a map nor lengths, or with a map of another width,
+  the first state's mask is returned (``realign`` rejects the latter itself).
 
   Given ``state_lengths``, a map entry that points into a state's padding counts as ``-1``.
   Pass them only for a mean over the states that have a position (:func:`mean_state_lengths`).
   """
   if mask.ndim == 1:
     return mask
+  if state_position_map is None and state_lengths is not None:
+    state_position_map = jnp.broadcast_to(jnp.arange(mask.shape[-1]), mask.shape)
   if state_position_map is None or state_position_map.shape != mask.shape:
     return mask[0]
   mapped = state_position_map >= 0

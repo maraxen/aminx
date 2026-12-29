@@ -125,7 +125,9 @@ def _reference_tie_mask(
     return None
   state_mask = np.asarray(state_mask)
   if state_position_map is None:
-    return state_mask[0]
+    if state_lengths is None:
+      return state_mask[0]
+    state_position_map = np.broadcast_to(np.arange(state_mask.shape[-1]), state_mask.shape)
   spm = np.asarray(state_position_map)
   if spm.shape != state_mask.shape:
     return state_mask[0]
@@ -236,7 +238,7 @@ def resolve_tie_groups(
 
   # Integer positions are filtered in reference order; labels are read from the first state.
   lengths = None
-  if state_position_map is not None:
+  if state_position_map is not None or (raw_mask is not None and len(raw_mask) > 1):
     lengths = mean_state_lengths(
       unpadded_lengths(getattr(combined_protein, "atom_mask", None)),
       strategy_takes_presence=getattr(spec, "multi_state_strategy", None) != "product",
