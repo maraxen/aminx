@@ -89,13 +89,13 @@ def test_integer_ties_are_reference_positions_when_the_first_state_is_shifted() 
   ties = np.asarray(resolve_tie_groups(spec, protein, state_position_map=spm))
   assert ties[0] == ties[1]
   assert ties[8] == ties[9]
-  # Positions no state has are still left out.
-  padding = np.asarray(
-    resolve_tie_groups(
-      SimpleNamespace(tied_positions=[(0, 14)]), protein, state_position_map=spm,
-    ),
-  )
-  assert padding[0] != padding[14]
+
+
+def test_an_integer_tie_on_a_position_no_state_has_is_refused() -> None:
+  protein, spm = _protein(np.roll(np.arange(LENGTH), 4))
+  spec = SimpleNamespace(tied_positions=[(0, 14)])
+  with pytest.raises(ValueError, match="14.*no state has"):
+    resolve_tie_groups(spec, protein, state_position_map=spm)
 
 
 def test_labelled_ties_are_refused_when_the_first_state_is_not_the_reference() -> None:

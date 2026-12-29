@@ -66,7 +66,8 @@
   A position counts if the first state has it, or, where that state has none, if any state does.
   Under a `state_position_map`, `(chain, residue)` pairs are read with the first state's
   numbering, so they are now refused when that state is not in reference order, and a pair that
-  names none of its residues is refused (it was skipped).
+  names none of its residues is refused (it was skipped). So is an integer position that no state
+  has.
 - **`incremental="force"` refuses a `state_position_map` that renumbers or drops a residue**;
   it returned wrong logits for one. A map whose -1 entries are only on padding is accepted, by
   `force` and by multi-group waves, as before.
