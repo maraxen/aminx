@@ -12,8 +12,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from aminx.io.altloc import resolve_cif_altlocs, resolve_pdb_altlocs
 from aminx.io.parsing import parse_structure
 from aminx.run.specs import SamplingSpecification
+from aminx.training.specs import TrainingSpecification
+from aminx.training import trainer
 
 SER, CYS = 15, 4
 N, CA, C, CB, O, OG, SG = 0, 1, 2, 3, 4, 8, 10
@@ -94,19 +97,10 @@ def _run_path(monkeypatch: pytest.MonkeyPatch, inputs: object, **spec_kwargs: ob
   """Parsed frames from the loader the runner uses (``sample`` / ``score``), without weights."""
   from aminx.host import prep
 
-  captured: list = []
-  real = prep.create_protein_dataset
-
-  def capture(*args: object, **kwargs: object) -> object:
-    stream = real(*args, **kwargs)
-    captured.append(stream)
-    return stream
-
-  monkeypatch.setattr(prep, "create_protein_dataset", capture)
   monkeypatch.setattr(prep, "load_model", lambda *_a, **_k: {})
   spec = SamplingSpecification(inputs=inputs, batch_size=1, **spec_kwargs)  # type: ignore[arg-type]
-  prep.prep_protein_stream_and_model(spec)
-  return list(captured[0])
+  stream, _ = prep.prep_protein_stream_and_model(spec)
+  return list(stream)
 
 
 def _one(monkeypatch: pytest.MonkeyPatch, inputs: object, **spec_kwargs: object) -> tuple:
@@ -409,3 +403,89 @@ def test_first_reads_a_pqr_file_with_pdb_columns(tmp_path: Path) -> None:
   path.write_text(_pdb(THREE_POSITIONS))
   got = np.asarray(parse_structure(path, altloc="first").coordinates).reshape(-1, 3)
   assert got[CA, 0] == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_each_model_of_a_file_keeps_its_own_records(tmp_path: Path, suffix: str) -> None:
+  """Alternates are picked within a model. Records of another model are not duplicates."""
+  atoms: list[Atom] = [
+    ("N", "SER", 1, 0.0, " ", 1.0),
+    ("CA", "SER", 1, 1.0, "A", 0.5),
+    ("CA", "SER", 1, 2.0, "B", 0.5),
+  ]
+  if suffix == ".pdb":
+    text = "".join(f"MODEL     {m:4d}\n{_pdb(atoms)}ENDMDL\n" for m in (1, 2))
+    resolved = resolve_pdb_altlocs(text, "first")
+    kept = [line for line in resolved.splitlines() if line.startswith("ATOM")]
+  else:
+    one = _cif(atoms)
+    second = [line[:-2] + "2\n" for line in one.splitlines(keepends=True) if line.startswith("ATOM")]
+    resolved = resolve_cif_altlocs(one + "".join(second), "first")
+    kept = [line for line in resolved.splitlines() if line.startswith("ATOM")]
+  # N and the first CA of each of the two models.
+  assert len(kept) == 4
+
+
+def _records(*rows: tuple[str, str, str, float, str, float, float]) -> str:
+  """PDB lines from ``(record, atom, resname, x, altloc, occupancy, b_factor)``, residue A1."""
+  return "".join(
+    f"{record:<6}{serial:5d}  {name:<3}{alt}{res:>3} A   1    "
+    f"{x:8.3f}{0.0:8.3f}{0.0:8.3f}{occ:6.2f}{b:6.2f}           {name[0]:>2}\n"
+    for serial, (record, name, res, x, alt, occ, b) in enumerate(rows, start=1)
+  )
+
+
+def _ca_x(text: str) -> list[float]:
+  return [float(line[30:38]) for line in text.splitlines() if line[12:16].strip() == "CA"]
+
+
+def test_first_prefers_an_atom_record_over_an_earlier_hetatm_record() -> None:
+  """The reference does not read a ``HETATM`` record other than ``MSE``."""
+  text = _records(
+    ("HETATM", "CA", "SER", 1.0, "A", 0.5, 10.0),
+    ("ATOM", "CA", "SER", 2.0, "B", 0.5, 10.0),
+  )
+  assert _ca_x(resolve_pdb_altlocs(text, "first")) == [2.0]
+
+
+def test_first_counts_a_hetatm_mse_record_as_one_the_reference_reads() -> None:
+  text = _records(
+    ("HETATM", "CA", "MSE", 1.0, "A", 0.5, 10.0),
+    ("ATOM", "CA", "MET", 2.0, "B", 0.5, 10.0),
+  )
+  assert _ca_x(resolve_pdb_altlocs(text, "first")) == [1.0]
+
+
+def test_occupancy_tie_goes_to_the_lower_b_factor() -> None:
+  text = _records(
+    ("ATOM", "CA", "SER", 1.0, "A", 0.5, 30.0),
+    ("ATOM", "CA", "SER", 2.0, "B", 0.5, 10.0),
+  )
+  assert _ca_x(resolve_pdb_altlocs(text, "occupancy")) == [2.0]
+
+
+@pytest.mark.parametrize("altloc", ["first", "occupancy"])
+def test_training_loaders_resolve_alternates(tmp_path: Path, altloc: str) -> None:
+  path = str(_write(tmp_path, THREE_POSITIONS, ".pdb"))
+  spec = TrainingSpecification(
+    inputs=[path],
+    validation_data=[path],
+    batch_size=1,
+    altloc=altloc,
+  )
+  expected = {"first": 1.5, "occupancy": 2.5}[altloc]
+  for loader in trainer._create_dataloaders(spec):  # noqa: SLF001
+    (batch,) = list(loader)
+    assert np.asarray(batch.coordinates).reshape(-1, 37, 3)[0, CA, 0] == pytest.approx(expected)
+    assert str(np.asarray(batch.source).reshape(-1)[0]) == path
+
+
+def test_run_path_source_is_the_given_file(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """The loader reads a temporary copy; the batch still names the file the caller gave."""
+  path = str(_write(tmp_path, THREE_POSITIONS, ".pdb"))
+  (batch,) = _run_path(monkeypatch, [path])
+  assert str(batch.source) == path
+  assert Path(batch.source).is_file()

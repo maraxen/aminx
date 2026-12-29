@@ -261,3 +261,57 @@ def test_preprocessing_default_leaves_the_file_to_the_loader(
   assert spec.altloc == (mode or "occupancy")
   preprocess._worker_process_protein((tmp_path / "s.pqr", spec, tmp_path))  # noqa: SLF001
   assert seen == [passed]
+
+
+def test_residue_reading_moves_identities_only_when_it_is_set() -> None:
+  def plan(**spec: Any) -> dict[str, Any]:
+    base = SamplingSpecification(inputs=["x.pdb"], checkpoint_id=CHECKPOINT, **spec)
+    return plan_campaign_manifest(
+      base_spec=base,
+      campaign_id="c",
+      designs_per_library_type=1,
+      samples_chunk_size=1,
+      output_root="/out",
+    )[0]
+
+  default, explicit = plan(), plan(residue_reading="unknown")
+  other = plan(residue_reading="proteinmpnn")
+  assert default["manifest_row_hash"] == explicit["manifest_row_hash"]
+  assert other["manifest_row_hash"] != default["manifest_row_hash"]
+  assert other["sampling_spec"]["residue_reading"] == "proteinmpnn"
+  payload = dict(default["sampling_spec"], inputs=[])
+  without = {k: v for k, v in payload.items() if k != "residue_reading"}
+  assert (
+    campaign.compute_unit_input_hash(payload)[1]["spec_sha256"]
+    == campaign.compute_unit_input_hash(without)[1]["spec_sha256"]
+  )
+  assert (
+    campaign.compute_unit_input_hash(other["sampling_spec"] | {"inputs": []})[1]["spec_sha256"]
+    != campaign.compute_unit_input_hash(payload)[1]["spec_sha256"]
+  )
+
+
+def test_adopt_legacy_refuses_another_residue_reading(tmp_path: Path) -> None:
+  manifest, output = _manifest(tmp_path, PLAIN, altloc="first", residue_reading="proteinmpnn")
+  _run(manifest)
+  marker = json.loads(_done_marker_path(output).read_text())
+  keys = (
+    "manifest_row_hash",
+    "attempt_id",
+    "output_h5_path",
+    "content_digest_sha256",
+    "lock_backend",
+    "completed_at_unix_s",
+  )
+  v2 = {k: marker[k] for k in keys} | {"schema_version": LEGACY_DONE_MARKER_SCHEMA_VERSION}
+  _done_marker_path(output).write_text(json.dumps(v2))
+  entry = adopt_legacy_done_markers(manifest)["rows"][0]
+  assert entry["skipped"] == "residue_reading_output"
+
+
+def test_preprocessing_does_not_resume_over_another_residue_reading(tmp_path: Path) -> None:
+  metadata = tmp_path / "metadata.jsonl"
+  metadata.write_text(json.dumps({"id": "a", "status": "success", "altloc": "first"}) + "\n")
+  preprocess._check_resumed_setting(metadata, "residue_reading", "unknown")  # noqa: SLF001
+  with pytest.raises(ValueError, match="residue_reading"):
+    preprocess._check_resumed_setting(metadata, "residue_reading", "proteinmpnn")  # noqa: SLF001

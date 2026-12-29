@@ -608,6 +608,7 @@ class _RunBase:
   potts_options_json: str | None = None
   protonpotts_options_json: str | None = None
   laser_options_json: str | None = None
+  residue_reading: str = "unknown"
 
 
 @run_app.callback()
@@ -652,6 +653,7 @@ def _run_base(
   chain_id: Annotated[str | None, _OPT(help="Chain ID")] = None,
   model: Annotated[int | None, _OPT(help="Model index")] = None,
   altloc: Annotated[str, _OPT(help="Alternate location: first, occupancy, all or last. all: protein atoms keep the last position, with a warning; last: the same, no warning")] = "first",
+  residue_reading: Annotated[str, _OPT(help="Which records become residues: unknown, or proteinmpnn (as the original ProteinMPNN reads a PDB file)")] = "unknown",
   cache_path: Annotated[Path | None, _OPT(help="Cache path")] = None,
   output_dir: Annotated[Path | None, _OPT(help="Output directory")] = None,
   max_buffer_size: Annotated[int | None, _OPT(help="Max buffer size (bytes)")] = None,
@@ -753,6 +755,7 @@ def _run_base(
     chain_id=chain_id,
     model=model,
     altloc=altloc,
+    residue_reading=residue_reading,
     cache_path=cache_path,
     output_dir=output_dir,
     max_buffer_size=max_buffer_size,
@@ -806,6 +809,7 @@ def _base_spec_kwargs(b: _RunBase) -> dict[str, Any]:
     "chain_id": b.chain_id,
     "model": b.model,
     "altloc": b.altloc,
+    "residue_reading": b.residue_reading,
     "cache_path": b.cache_path,
     "output_dir": b.output_dir,
     "max_buffer_size": b.max_buffer_size,
@@ -1307,6 +1311,7 @@ def _spec_base(
   chain_id: Annotated[str | None, _OPT(help="Chain ID")] = None,
   model: Annotated[int | None, _OPT(help="Model index")] = None,
   altloc: Annotated[str, _OPT(help="Alternate location: first, occupancy, all or last. all: protein atoms keep the last position, with a warning; last: the same, no warning")] = "first",
+  residue_reading: Annotated[str, _OPT(help="Which records become residues: unknown, or proteinmpnn (as the original ProteinMPNN reads a PDB file)")] = "unknown",
   cache_path: Annotated[Path | None, _OPT(help="Cache path")] = None,
   output_dir: Annotated[Path | None, _OPT(help="Output directory")] = None,
   max_buffer_size: Annotated[int | None, _OPT(help="Max buffer size (bytes)")] = None,
@@ -1393,6 +1398,7 @@ def _spec_base(
     chain_id=chain_id,
     model=model,
     altloc=altloc,
+    residue_reading=residue_reading,
     cache_path=cache_path,
     output_dir=output_dir,
     max_buffer_size=max_buffer_size,
@@ -2070,6 +2076,7 @@ def campaign_plan(
   omit_aa: _OmitAaOpt = None,
   omit_aa_per_position: _OmitAaPerPositionOpt = None,
   altloc: Annotated[str, _OPT("--altloc", help="Alternate location: first, occupancy, all or last. all: protein atoms keep the last position, with a warning; last: the same, no warning")] = "first",
+  residue_reading: Annotated[str, _OPT("--residue-reading", help="Which records become residues: unknown, or proteinmpnn (as the original ProteinMPNN reads a PDB file)")] = "unknown",
 ) -> None:
   """Generate campaign manifest JSON."""
   from aminx.host.campaign import (  # noqa: PLC0415
@@ -2097,6 +2104,7 @@ def campaign_plan(
     **({"ligand_context_path": ligand_context_path} if ligand_context_path is not None else {}),
     **omit_kwargs,
     altloc=altloc,
+    residue_reading=residue_reading,
   )
   try:
     write_campaign_manifest(

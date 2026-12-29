@@ -10,14 +10,19 @@
 
 - `altloc="occupancy"` (highest occupancy; ties: lower B-factor, then earlier line) and `altloc="all"` on the specifications, spec JSON, `--altloc` (including `campaign plan` and `ramp-plan`), `ScoreConditionalsUnit` and `PreprocessingSpecification`. `all` leaves the file alone: **protein atoms keep the last position** (one slot per atom), ligand atoms are all kept, and a warning is logged once when a file has alternates for protein atoms. `altloc="last"` is the same result without the warning. An unknown value raises `ValueError`. `parse_structure` accepts `altloc`; without it the file is read as before. See `aminx.io.altloc`.
 - `PreprocessingSpecification` keeps `occupancy` as its default, so training data prepared with the default does not change.
+- `residue_reading="unknown"` (default) or `"proteinmpnn"`, on the specifications, spec JSON, `--residue-reading` (including `campaign plan` and `ramp-plan`), `parse_structure`, `ScoreConditionalsUnit` and `PreprocessingSpecification`. The default reads files as before. `proteinmpnn` reads a PDB file as the original ProteinMPNN does: `HETATM` `MSE` is `M` (the default reads it `X`), every other record that is not `ATOM` is skipped (`HETATM` residues such as `SEP`, and `MODEL` records), a non-standard residue name is `X` with no CHARMM renaming, and a residue missing any of `N`, `CA`, `C` or `O` is masked. Matching the original also needs `altloc="first"`. It still differs in that the original adds a masked `X` row for every numbering gap, counts insertion-code residues separately in the positional index and puts designed chains first. Refused for other model families, preprocessed records and mmCIF. See `aminx.io.residue_reading`.
+
+### Fixed: source paths
+
+- `Protein.source` from the loader behind `sample`, `score` and training named a temporary, already deleted file when the input had to be rewritten (CHARMM names, alternate locations). It names the given file again, also in `skipped_inputs`.
 
 ### Changed: what has to be recomputed
 
-- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` is 6. Outputs stamped before are set aside and computed again on resume.
+- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 6. Outputs stamped before are set aside and computed again on resume.
 - `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
 - Campaign rows with an `altloc` other than `first` have their own row hash and output path.
 - Preprocessing metadata records `altloc`. A resume under a different value raises; entries without one count as `occupancy`.
-- **Campaigns run by an `xtrax` executor are only partly covered.** `xtrax` decides what is finished from its own hash of the row `parameters`; it sees neither the epoch nor `client_input_hash` nor `base_spec`. Write `altloc` explicitly in `parameters`, never only in `base_spec` (a finished unit would be reused after `base_spec` changes): a manifest that did not name it then gets new hashes and recomputes. If the old manifest already named `altloc`, use a new output directory. Manifests carrying `client_input_hash` must be re-annotated with `attach_client_input_hashes`.
+- **Warning: resuming an `xtrax` campaign made before this change, with an unchanged manifest, reuses the old outputs. Use a new output folder.** `xtrax` decides what is finished from its own hash of the row `parameters`; it sees neither the epoch nor `client_input_hash` nor `base_spec`. For the same reason write `altloc` and `residue_reading` explicitly in `parameters`, never only in `base_spec`, and re-annotate manifests that carry `client_input_hash` with `attach_client_input_hashes`.
 
 ## 0.6.2 (2026-12-10)
 

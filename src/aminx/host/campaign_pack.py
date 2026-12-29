@@ -37,6 +37,7 @@ PACK_RESIDUES_ROW_SCHEMA_VERSION = "pack_residues_row_v1"
 _STANDARD_AA_LETTERS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 _SUPPORTED_PACK_CHECKPOINTS = frozenset({"fampnn_0_0", "fampnn_0_3", "fampnn_0_3_cath"})
 _REFUSED_PAYLOAD_KEYS = (
+  "residue_reading",
   "temperature",
   "fixed_pos_seq",
   "fixed_pos_scn",

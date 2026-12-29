@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO, cast
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, ModelFamily, validate_model_family
 from aminx.io.altloc import check_altloc
 from aminx.io.proxide_fetch import InputResolutionError
+from aminx.io.residue_reading import ResidueReading, check_residue_reading
 from aminx.io.weights import family_checkpoints, get_topology_for_checkpoint
 from aminx.model.versions import MODEL_VERSION, MODEL_WEIGHTS
 
@@ -180,6 +181,10 @@ class RunSpecification:
       random_seed: The random seed to use (default is 42).
       chain_id: An optional chain ID to use (default is None).
       model: An optional model ID to use (default is None).
+      residue_reading: Which records become residues. ``"unknown"`` (default) keeps HETATM
+        residues and reads modified ones as ``X``. ``"proteinmpnn"`` reads a PDB file as the
+        original ProteinMPNN does (``HETATM`` ``MSE`` is ``M``, other ``HETATM`` records are
+        skipped, an incomplete backbone is masked); see :mod:`aminx.io.residue_reading`.
       altloc: Which position to read for an atom listed at several alternate locations.
         ``"first"`` (default): the first line in the file, per atom, as the reference
         ProteinMPNN does, so the atoms of one residue can come from different conformers.
@@ -265,6 +270,7 @@ class RunSpecification:
   chain_id: Sequence[str] | str | None = None
   model: int | None = None
   altloc: Literal["first", "occupancy", "all", "last"] = "first"
+  residue_reading: ResidueReading = "unknown"
   decoding_order_fn: DecodingOrderFn | None = None
   decoding_order_seed: int | None = None
   fixed_position_context: str = "random_order"
@@ -375,6 +381,10 @@ class RunSpecification:
     if self.altloc is None:
       object.__setattr__(self, "altloc", "first")
     check_altloc(self.altloc)
+
+    if self.residue_reading is None:
+      object.__setattr__(self, "residue_reading", "unknown")
+    check_residue_reading(self.residue_reading)
 
     # Default once, here. ``None`` is the unset sentinel; 0 is a real seed. Every later
     # reader uses ``run_spec.sampling.random_seed`` with no ``or`` fallback.
@@ -650,6 +660,19 @@ class RunSpecification:
         "is correct.",
         self.checkpoint_id,
       )
+
+    # Checked once the family is final. Another family's reference reads files differently, and
+    # for LigandMPNN skipping HETATM records would delete the ligand context.
+    if self.residue_reading != "unknown":
+      if self.model_family != "proteinmpnn":
+        msg = (
+          f"residue_reading={self.residue_reading!r} is the original ProteinMPNN's reading; "
+          f"it cannot be used with model_family={self.model_family!r}."
+        )
+        raise ValueError(msg)
+      if getattr(self, "use_preprocessed", False):
+        msg = "residue_reading applies to structure files, not to preprocessed records."
+        raise ValueError(msg)
 
     self._resolve_family_defaults()
     if type(self).__post_init__ is RunSpecification.__post_init__:

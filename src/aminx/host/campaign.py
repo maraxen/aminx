@@ -43,6 +43,7 @@ from aminx.host.schema_versions import GRID_SCHEMA_VERSION, SAMPLING_SCHEMA_VERS
 from aminx.host.spec_partition import campaign_sampling_spec_payload
 from aminx.io.altloc import ALTLOC_MODES, altloc_leaves_unchanged
 from aminx.io.campaign_sink import UnifiedCampaignSink
+from aminx.io.residue_reading import RESIDUE_READINGS
 from aminx.io.sink_provenance import resolve_aminx_version
 from aminx.io.weights import REVISION_ENV, WEIGHTS_DIR_ENV, family_checkpoints, weight_provenance
 from aminx.run.spec import mpnn_temperatures
@@ -328,6 +329,9 @@ def build_manifest_row(
   altloc = getattr(spec, "altloc", "first")
   if altloc != "first":
     hash_payload["altloc"] = altloc
+  reading = getattr(spec, "residue_reading", "unknown")
+  if reading != "unknown":
+    hash_payload["residue_reading"] = reading
   row_hash = hashlib.sha256(canonical_json_bytes(hash_payload)).hexdigest()
   return {
     "manifest_row_hash": row_hash,
@@ -1411,6 +1415,7 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
     if k not in ("output_h5_path", "output_path", "output_zarr_path")
     and not _is_inactive_pssm_default(k, v)
     and not (k == "seed_scope_key" and v is None)
+    and not (k == "residue_reading" and v == "unknown")
   }
   seed_scope_key = sampling_spec_payload.get("seed_scope_key")
   seed_hash_schema_pin = (
@@ -3065,6 +3070,9 @@ def adopt_legacy_done_markers(
     ):
       # A v2 marker predates the altloc repair: its output read the last position.
       entry["skipped"] = "altloc_last_position_output"
+    elif (spec_payload.get("residue_reading") or "unknown") != "unknown":
+      # A v2 marker predates the setting: its output kept every residue.
+      entry["skipped"] = "residue_reading_output"
     else:
       try:
         input_hash, components = compute_unit_input_hash(spec_payload)
@@ -3881,6 +3889,7 @@ def _add_plan_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
   _add_campaign_output_arguments(parser)
   _add_omit_aa_arguments(parser)
   _add_altloc_argument(parser)
+  _add_residue_reading_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -3991,6 +4000,7 @@ def _add_ramp_plan_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   _add_campaign_output_arguments(parser)
   _add_omit_aa_arguments(parser)
   _add_altloc_argument(parser)
+  _add_residue_reading_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -4026,6 +4036,18 @@ def _add_altloc_argument(parser: argparse.ArgumentParser) -> None:
   )
 
 
+def _add_residue_reading_argument(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    "--residue-reading",
+    choices=RESIDUE_READINGS,
+    default="unknown",
+    help=(
+      "Which records become residues. proteinmpnn: as the original ProteinMPNN reads a PDB file "
+      "(HETATM MSE is M, other HETATM records are skipped, incomplete backbones are masked)."
+    ),
+  )
+
+
 def _handle_plan_command(args: argparse.Namespace) -> int:
   _validate_max_length(args.max_length)
   parsed_omit_aa = _parse_omit_aa(args.omit_aa)
@@ -4034,6 +4056,7 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
     inputs=_parse_csv(args.inputs),
     return_logits=False,
     altloc=args.altloc,
+    residue_reading=args.residue_reading,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
@@ -4116,6 +4139,7 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
     inputs=_parse_csv(args.inputs),
     return_logits=False,
     altloc=args.altloc,
+    residue_reading=args.residue_reading,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),

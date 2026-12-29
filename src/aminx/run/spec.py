@@ -529,7 +529,7 @@ def _compute_deterministic_run_id(spec: object) -> str:
     if k.startswith("_") or k in seen or k in _RUN_ID_EXCLUDED_FIELDS:
       continue
     v = getattr(spec, k, None)
-    if v is None:
+    if v is None or (k == "residue_reading" and v == "unknown"):
       continue
     serialized = _serialize_for_run_id(v)
     if serialized is not None:

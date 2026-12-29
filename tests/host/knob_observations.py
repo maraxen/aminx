@@ -438,6 +438,9 @@ OBSERVATIONS: dict[str, Verdict] = {
   "altloc": HostPolicyOnly(
     reason="altloc chosen at parse time in host/prep.py; carried in each campaign row, and in the row hash when not first",
   ),
+  "residue_reading": HostPolicyOnly(
+    reason="applied to the structure text in host/prep.py; carried in each campaign row, and in the row hash when not unknown",
+  ),
   "cache_path": HostPolicyOnly(
     reason="host-side cache location in host/prep.py:100; no model surface, not in host/campaign.py",
   ),

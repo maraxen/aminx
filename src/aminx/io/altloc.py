@@ -396,6 +396,7 @@ def altloc_resolved_inputs(
   inputs: Any,  # noqa: ANN401
   chain_id: Any,  # noqa: ANN401
   mode: str,
+  sources: dict[str, str] | None = None,
 ) -> Iterator[tuple[Any, Any]]:
   """``(inputs, chain_id)`` for ``create_protein_dataset`` with alternates resolved.
 
@@ -425,7 +426,10 @@ def altloc_resolved_inputs(
       if resolved is None:
         return None
       slot += 1
-      return str(_write(directory, slot, path.name, resolved))
+      target = str(_write(directory, slot, path.name, resolved))
+      if sources is not None:
+        sources[target] = str(path)
+      return target
 
     for position, item in enumerate(items):
       replacements = [item]
