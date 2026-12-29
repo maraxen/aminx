@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from aminx.io.parsing import parse_structure
-from aminx.io.residue_reading import rewrite_pdb_text
+from aminx.io.residue_reading import finish_dataset, rewrite_pdb_text
 from aminx.run.specs import SamplingSpecification
 from aminx.training import trainer
 from aminx.training.specs import TrainingSpecification
@@ -151,6 +151,8 @@ def test_skipped_records_and_renamed_residues() -> None:
     ({"residue_reading": "both"}, "must be one of"),
     ({"residue_reading": "proteinmpnn", "model_family": "ligandmpnn"}, "cannot be used"),
     ({"residue_reading": "proteinmpnn", "use_preprocessed": True}, "preprocessed"),
+    ({"residue_reading": "proteinmpnn", "checkpoint_id": "ca_v_48_020"}, "CA-only"),
+    ({"residue_reading": "proteinmpnn", "model_weights": "ca"}, "CA-only"),
   ],
 )
 def test_refused_settings(kwargs: dict, match: str) -> None:
@@ -167,3 +169,29 @@ def test_mmcif_is_refused(tmp_path: Path, name: str, content: str) -> None:
   path.write_text(content, encoding="utf-8")
   with pytest.raises(ValueError, match="residue_reading"):
     parse_structure(str(path), residue_reading="proteinmpnn")
+
+
+def test_charmm_input_keeps_its_path_and_is_not_renamed_under_the_original_reading(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  path = _file(tmp_path, _residue("ATOM", "HSD", 1))
+  default = _run(monkeypatch, path)
+  assert str(default.source) == path
+  assert _seen(default) == [(1, "H", True)]
+  original = _run(monkeypatch, path, residue_reading="proteinmpnn")
+  assert _seen(original) == [(1, "X", True)]
+
+
+def test_a_skipped_input_is_reported_under_its_given_path() -> None:
+  """``skipped_inputs`` names the given file, through both temporary copies of it."""
+
+  class Stream:
+    skipped_frames = ({"source": "/tmp/second/a.pdb", "reason": "Empty structure"},)
+
+    def map(self, _fn: object) -> "Stream":
+      return Stream()
+
+  sources = {"/tmp/second/a.pdb": "/tmp/first/a.pdb", "/tmp/first/a.pdb": "given/a.pdb"}
+  finished = finish_dataset(Stream(), "unknown", sources)
+  assert [e["source"] for e in finished.skipped_frames] == ["given/a.pdb"]

@@ -22,7 +22,10 @@ Two readings, chosen by ``residue_reading``:
   row for every gap in the numbering, counts a residue with an insertion code as a row of its own
   in the positional index, and puts the designed chains first.
 
-  Only PDB text can be read this way (the original reads nothing else).
+  Only PDB text can be read this way (the original reads nothing else). The rules are those of
+  the full-backbone model. Its CA-only model reads and masks on ``CA`` alone, so the run
+  specification refuses this reading with a CA-only checkpoint. ``parse_structure`` cannot know
+  the checkpoint; do not use this reading to prepare CA-only input.
 """
 
 from __future__ import annotations

@@ -670,6 +670,12 @@ class RunSpecification:
           f"it cannot be used with model_family={self.model_family!r}."
         )
         raise ValueError(msg)
+      # The original masks a CA-only input on CA alone and reads only CA; this reading does not.
+      weights = str(getattr(self, "model_weights", "") or "").lower()
+      ca_topology = derived_topology is not None and derived_topology["model_type"] == "ca"
+      if ca_topology or weights in ("ca", "campnn"):
+        msg = f"residue_reading={self.residue_reading!r} does not cover CA-only checkpoints."
+        raise ValueError(msg)
       if getattr(self, "use_preprocessed", False):
         msg = "residue_reading applies to structure files, not to preprocessed records."
         raise ValueError(msg)

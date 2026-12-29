@@ -151,6 +151,7 @@ def test_campaign_plan_cli_carries_altloc_into_the_rows(tmp_path: Path) -> None:
   args = [
     "--inputs", "x.pdb", "--campaign-id", "c", "--output-root", str(tmp_path / "out"),
     "--designs-per-library-type", "1", "--samples-chunk-size", "1", "--altloc", "occupancy",
+    "--residue-reading", "proteinmpnn",
   ]
   typer_manifest = tmp_path / "typer.json"
   result = CliRunner().invoke(
@@ -160,6 +161,56 @@ def test_campaign_plan_cli_carries_altloc_into_the_rows(tmp_path: Path) -> None:
   assert result.exit_code == 0, result.output
   rows = json.loads(typer_manifest.read_text())["rows"]
   assert {r["sampling_spec"]["altloc"] for r in rows} == {"occupancy"}
+  assert {r["sampling_spec"]["residue_reading"] for r in rows} == {"proteinmpnn"}
+
+
+@pytest.mark.parametrize("command", ["plan", "ramp-plan"])
+def test_campaign_module_handlers_put_both_settings_in_the_base_spec(
+  tmp_path: Path,
+  command: str,
+) -> None:
+  import argparse
+
+  parser = argparse.ArgumentParser()
+  subparsers = parser.add_subparsers()
+  getattr(campaign, f"_add_{command.replace('-', '_')}_parser")(subparsers)
+  required = {
+    "plan": ["--manifest-path", str(tmp_path / "m.json"), "--designs-per-library-type", "1"],
+    "ramp-plan": ["--manifest-dir", str(tmp_path), "--stage-designs-per-library-type", "1"],
+  }[command]
+  args = parser.parse_args(
+    [command, "--inputs", "x.pdb", "--campaign-id", "c", "--output-root", "o",
+     "--samples-chunk-size", "1", "--altloc", "occupancy", "--residue-reading", "proteinmpnn",
+     *required],
+  )
+  seen: list[SamplingSpecification] = []
+
+  def capture(*_args: Any, **kwargs: Any) -> None:
+    seen.append(kwargs["base_spec"])
+    raise KeyboardInterrupt
+
+  writer = "write_campaign_manifest" if command == "plan" else "plan_scale_ramp"
+  handler = getattr(campaign, f"_handle_{command.replace('-', '_')}_command")
+  with patch.object(campaign, writer, capture), pytest.raises(KeyboardInterrupt):
+    handler(args)
+  assert (seen[0].altloc, seen[0].residue_reading) == ("occupancy", "proteinmpnn")
+
+
+@pytest.mark.parametrize("command", ["sample", "score"])
+def test_run_commands_put_the_residue_reading_in_the_spec(command: str) -> None:
+  seen: list[Any] = []
+
+  def capture(spec: Any, *_args: Any, **_kwargs: Any) -> None:
+    seen.append(spec)
+    raise KeyboardInterrupt
+
+  with patch(f"aminx.host.runner.{command}", capture):
+    CliRunner().invoke(
+      app,
+      ["run", "--residue-reading", "proteinmpnn", command, "--inputs", "x.pdb"]
+      + (["--sequences-to-score", "AAAA"] if command == "score" else []),
+    )
+  assert [spec.residue_reading for spec in seen] == ["proteinmpnn"]
 
 
 @pytest.mark.parametrize("command", ["plan", "ramp-plan"])
@@ -186,7 +237,7 @@ def test_score_conditionals_rows_carry_altloc(tmp_path: Path) -> None:
   pdb = tmp_path / "s.pdb"
   pdb.write_text(ALTERNATES)
 
-  def row(mode: str) -> dict[str, Any]:
+  def row(mode: str, reading: str = "unknown") -> dict[str, Any]:
     unit = ScoreConditionalsUnit(
       label="u",
       structure=str(pdb),
@@ -197,6 +248,7 @@ def test_score_conditionals_rows_carry_altloc(tmp_path: Path) -> None:
       logits_memory_budget_mb=64,
       max_length=16,
       altloc=mode,
+      residue_reading=reading,
     )
     return plan_score_conditionals_manifest(
       [unit], campaign_id="s", output_root=tmp_path, git_sha="0" * 40,
@@ -207,6 +259,10 @@ def test_score_conditionals_rows_carry_altloc(tmp_path: Path) -> None:
   assert first["manifest_row_hash"] != occupancy["manifest_row_hash"]
   payload = occupancy.get("sampling_spec") or occupancy["unit_spec"]
   assert scoring_spec_for_unit(payload, masks).altloc == "occupancy"
+  original = row("first", "proteinmpnn")
+  assert original["manifest_row_hash"] != first["manifest_row_hash"]
+  payload = original.get("sampling_spec") or original["unit_spec"]
+  assert scoring_spec_for_unit(payload, masks).residue_reading == "proteinmpnn"
   with pytest.raises(ValueError, match="altloc"):
     row("middle")
 
