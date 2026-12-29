@@ -33,7 +33,9 @@ from xtrax.tiling import CarryShape, MapIterator, ScanIterator
 from aminx.inference.decode._kernel import (
   _decode_one_step,
   _project_logits,
+  _ar_mask_to_states,
   _realign_states_to_reference,
+  _sequence_to_states,
 )
 from aminx.inference.sample_autoregressive import SampleResult
 from aminx.types.bundles import EncoderOutput, InferenceBundle
@@ -713,6 +715,13 @@ class AutoregressiveDecode(eqx.Module):
       jnp.full((L,), no_occurrence_sentinel, dtype=jnp.int32).at[flat_group_id].min(flat_rank)
     )
 
+    # The sequence and ar_mask are in reference order; each state's encoder output is in its
+    # own. A map of another shape is left to _realign_states_to_reference to reject.
+    mapped = cond.state_position_map.shape == (S, L)
+    state_ar_mask = (
+      _ar_mask_to_states(cond.ar_mask, cond.state_position_map) if mapped else cond.ar_mask
+    )
+
     # 2. Build step function that processes one wave at a time. A wave may pack
     # multiple (conditionally independent, for a proper coloring) tie groups
     # into its G group slots -- all groups in an active wave are decoded from
@@ -754,10 +763,11 @@ class AutoregressiveDecode(eqx.Module):
         """Decode (once, shared across groups), fuse/sample/update per group."""
         # One-hot encode sequence for all S states
         seq_oh = _one_hot_tokens(seq)  # (L, 21)
-        seq_oh_stack = jnp.broadcast_to(
-          seq_oh[None, ...],
-          (S, L, 21),
-        )  # (S, L, 21)
+        seq_oh_stack = (
+          _sequence_to_states(seq_oh, cond.state_position_map)
+          if mapped
+          else jnp.broadcast_to(seq_oh[None, ...], (S, L, 21))
+        )  # (S, L, 21), each state in its own residue order
 
         # Per-state inputs
         per_state_inputs = (
@@ -765,7 +775,7 @@ class AutoregressiveDecode(eqx.Module):
           enc.edge_features,
           enc.neighbor_indices,
           enc.mask,
-          cond.ar_mask,
+          state_ar_mask,
           seq_oh_stack,
         )
 

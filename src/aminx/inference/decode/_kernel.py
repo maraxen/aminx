@@ -170,6 +170,44 @@ def _tied_group_einsum_average(
   return jax.vmap(average_one_state, in_axes=0)(logits)
 
 
+def _sequence_to_states(
+  sequence_oh: Float[Array, "L V"],
+  state_position_map: Int[Array, "S L"],
+) -> Float[Array, "S L V"]:
+  """Carry a reference-order one-hot sequence into each state's own residue order.
+
+  The inverse direction of :func:`_realign_states_to_reference`: native index
+  ``state_position_map[s, i]`` receives reference row ``i``. A native residue that no
+  reference position refers to receives the all-zero row, i.e. no token.
+  """
+  length = sequence_oh.shape[0]
+
+  def one_state(row: Int[Array, " L"]) -> Float[Array, "L V"]:
+    # -1 would wrap to the last residue; send it out of bounds and drop it.
+    native = jnp.where(row < 0, length, row)
+    return jnp.zeros_like(sequence_oh).at[native].set(sequence_oh, mode="drop")
+
+  return jax.vmap(one_state)(state_position_map)
+
+
+def _ar_mask_to_states(
+  ar_mask: Int[Array, "S L L"],
+  state_position_map: Int[Array, "S L"],
+) -> Int[Array, "S L L"]:
+  """Carry reference-order visibility masks into each state's own residue order.
+
+  A native residue with no reference position sees no token and no other position sees one
+  there.
+  """
+  length = ar_mask.shape[-1]
+
+  def one_state(mask: Int[Array, "L L"], row: Int[Array, " L"]) -> Int[Array, "L L"]:
+    native = jnp.where(row < 0, length, row)
+    return jnp.zeros_like(mask).at[native[:, None], native[None, :]].set(mask, mode="drop")
+
+  return jax.vmap(one_state)(ar_mask, state_position_map)
+
+
 def _realign_states_to_reference(
   logits: Float[Array, "S L V"],
   state_position_map: Int[Array, "S L"],

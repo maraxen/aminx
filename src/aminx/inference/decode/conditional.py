@@ -20,8 +20,10 @@ from xtrax.tiling import MapIterator
 
 from aminx.inference.decode._base import _ConditionalDecodeBase
 from aminx.inference.decode._kernel import (
+  _ar_mask_to_states,
   _decode_one_step,
   _project_logits,
+  _sequence_to_states,
 )
 from aminx.types.arrays import Logits
 from aminx.types.bundles import EncoderOutput, InferenceBundle
@@ -109,11 +111,14 @@ class ConditionalDecode(_ConditionalDecodeBase):
     S = enc.node_features.shape[0]
     cond = bundle.conditioning
 
-    # Broadcast sequence one-hot to all states: (1, L, 21) -> (S, L, 21)
-    seq_oh_stack = jnp.broadcast_to(
-      cond.sequence_oh[None, ...],
-      (S, *cond.sequence_oh.shape),
-    )
+    # The sequence and ar_mask are in reference order; each state's encoder output is in its
+    # own. A map of another shape is left to _realign_states_to_reference to reject.
+    if cond.state_position_map.shape == (S, cond.sequence_oh.shape[0]):
+      seq_oh_stack = _sequence_to_states(cond.sequence_oh, cond.state_position_map)
+      state_ar_mask = _ar_mask_to_states(cond.ar_mask, cond.state_position_map)
+    else:
+      seq_oh_stack = jnp.broadcast_to(cond.sequence_oh[None, ...], (S, *cond.sequence_oh.shape))
+      state_ar_mask = cond.ar_mask
 
     # Bundle per-state inputs as a pytree: each field is (S, ...)
     per_state_inputs = (
@@ -121,7 +126,7 @@ class ConditionalDecode(_ConditionalDecodeBase):
       enc.edge_features,
       enc.neighbor_indices,
       enc.mask,
-      cond.ar_mask,
+      state_ar_mask,
       seq_oh_stack,
     )
 

@@ -14,6 +14,11 @@
 
 - Wave schedules are coloured from the union of every structure's neighbour graph and every
   member of a tie group, and decoding refuses a multi-group wave that holds model neighbours.
+- **A non-identity `state_position_map` now reaches the decoder of each state.** The sequence and
+  visibility mask are in reference order, but each state's neighbour indices are in its own, so a
+  state stored in another order was decoded against the wrong tokens (autoregressive and
+  conditional). Results change for non-identity maps only; recompute earlier ones. Identity maps
+  give the same bytes as before.
 
 ## 0.6.2 (2026-12-10)
 
