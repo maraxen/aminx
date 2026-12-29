@@ -111,6 +111,14 @@ class ConditioningBundle(eqx.Module):
       different PDB depositions of the same protein) so per-position multistate
       fusion (_apply_logit_transform, ar_logit_transform) combines logits for the
       same physical residue rather than the same raw array index.
+
+      A residue a state has but no reference position refers to (which includes the residue
+      stored at an index where the state's row is -1 and no other entry points to it)
+      contributes its backbone, through the encoder and as a decoder neighbour, and no
+      sequence: it gets no token, no position sees one there, and its logits are dropped.
+      This holds for a map that is the identity apart from -1 at interior positions, too.
+      Padding (``mask == 0``) does not reach real residues while there are more of those than
+      the model has neighbours.
   state_weights : Float[Array, "S"]
       Per-state contribution weights for logit fusion in multi-state models.
       Traced leaf; summed to 1.0 across states before fusion.

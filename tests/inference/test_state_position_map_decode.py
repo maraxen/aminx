@@ -17,6 +17,7 @@ from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
 from aminx.inference.bundle_builder import build_inference_bundle
 from aminx.inference.decode.autoregressive import AutoregressiveDecode
 from aminx.inference.decode.conditional import ConditionalDecode
+from aminx.inference.decode.unfused import decode_states_unfused
 from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import make_stage_set
 from aminx.model import Aminx
@@ -148,4 +149,173 @@ def test_reranking_scores_each_state_in_its_own_residue_order(
     )
     mbr_consensus.mbr_rerank(model, bundle, candidates, jax.random.PRNGKey(0), config=config)
   np.testing.assert_allclose(seen[1], seen[0], rtol=0, atol=1e-5)
+
+
+def _forced(model: Aminx, order: np.ndarray, failed_check: str):  # noqa: ANN202
+  """``incremental="force"`` on two states, the second stored in ``order``."""
+  coords, mask, residue_index, spm = (
+    np.stack(x) for x in zip(_state(1, FULL, np.arange(LENGTH)), _state(2, FULL, order), strict=True)
+  )
+  bundle, config = build_inference_bundle(
+    coords=jnp.asarray(coords),
+    mask=jnp.asarray(mask),
+    residue_index=jnp.asarray(residue_index),
+    chain_index=jnp.zeros((2, LENGTH), jnp.int32),
+    state_weights=jnp.ones(2) / 2,
+    state_position_map=jnp.asarray(spm),
+    mode="sample_autoregressive",
+  )
+  encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
+  stage_set = make_stage_set("geometric_mean", state_weights=bundle.conditioning.state_weights)
+  decode = AutoregressiveDecode(
+    model=model,
+    state_iterator=VmapIterator(),
+    wave_iterator=JaxScanIterator(),
+    wave_carry=CarryShape(name="sequence", shape=(LENGTH,), dtype=jnp.int32),
+    incremental="force",
+    failed_check=failed_check,
+  )
+
+  def run(position_map: jax.Array):  # noqa: ANN202
+    traced = eqx.tree_at(lambda b: b.conditioning.state_position_map, bundle, position_map)
+    return decode(
+      key=jax.random.PRNGKey(7), enc=encoded, bundle=traced, config=config, stage_set=stage_set,
+    )
+
+  return run, bundle.conditioning.state_position_map
+
+
+@pytest.mark.parametrize("failed_check", ["raise", "mark_output_caller_must_check"])
+def test_force_refuses_a_concrete_reordered_state(model: Aminx, failed_check: str) -> None:
+  run, position_map = _forced(model, np.arange(LENGTH)[::-1].copy(), failed_check)
+  with pytest.raises(ValueError, match="identity state_position_map"):
+    run(position_map)
+
+
+def test_force_refuses_a_traced_reordered_state(model: Aminx) -> None:
+  run, position_map = _forced(model, np.arange(LENGTH)[::-1].copy(), "raise")
+  with pytest.raises(Exception, match="identity state_position_map"):
+    jax.block_until_ready(jax.jit(run)(position_map))
+  marking, position_map = _forced(
+    model, np.arange(LENGTH)[::-1].copy(), "mark_output_caller_must_check",
+  )
+  out = jax.jit(marking)(position_map)
+  assert (np.asarray(out.sequence) == -128).all()
+  assert np.isnan(np.asarray(out.logits)).all()
+
+
+def test_force_still_runs_states_in_one_order(model: Aminx) -> None:
+  run, position_map = _forced(model, np.arange(LENGTH), "raise")
+  for out in (run(position_map), jax.jit(run)(position_map)):
+    assert (np.asarray(out.sequence) >= 0).all()
+    assert np.isfinite(np.asarray(out.logits)).all()
+
+
+UNALIGNED = [5, 9]
+
+
+def _gapped_bundle(second_coords: np.ndarray, sequence: np.ndarray):  # noqa: ANN202
+  """Two states in one order; the second is aligned everywhere but ``UNALIGNED``."""
+  spm = np.tile(np.arange(LENGTH, dtype=np.int32), (2, 1))
+  spm[1, UNALIGNED] = -1
+  return build_inference_bundle(
+    coords=jnp.asarray(np.stack([_backbone(1), second_coords])),
+    mask=jnp.ones((2, LENGTH), jnp.float32),
+    residue_index=jnp.tile(jnp.arange(LENGTH, dtype=jnp.int32), (2, 1)),
+    chain_index=jnp.zeros((2, LENGTH), jnp.int32),
+    state_weights=jnp.ones(2) / 2,
+    state_position_map=jnp.asarray(spm),
+    sequence=jnp.asarray(sequence),
+    mode="score_conditional",
+  )
+
+
+def _per_state_logits(model: Aminx, second_coords: np.ndarray, sequence: np.ndarray) -> np.ndarray:
+  bundle, config = _gapped_bundle(second_coords, sequence)
+  encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
+  return np.asarray(
+    decode_states_unfused(
+      model=model,
+      encodings=encoded,
+      sequence_oh=bundle.conditioning.sequence_oh,
+      ar_mask=bundle.conditioning.ar_mask,
+      key=jax.random.PRNGKey(7),
+      config=config,
+      state_iterator=VmapIterator(),
+      state_position_map=bundle.conditioning.state_position_map,
+    ),
+  )
+
+
+def test_an_unaligned_residue_gives_its_backbone_and_no_sequence(model: Aminx) -> None:
+  sequence = np.random.default_rng(9).integers(0, 20, LENGTH)
+  other = sequence.copy()
+  other[UNALIGNED] = (other[UNALIGNED] + 7) % 20
+  logits = _per_state_logits(model, _backbone(2), sequence)
+  retyped = _per_state_logits(model, _backbone(2), other)
+  # The state that has no alignment there never reads those tokens; the other state does.
+  np.testing.assert_array_equal(retyped[1], logits[1])
+  assert not np.allclose(retyped[0], logits[0], rtol=0, atol=1e-4)
+
+  moved = _backbone(2)
+  moved[UNALIGNED] += 1.5
+  aligned = [i for i in range(LENGTH) if i not in UNALIGNED]
+  assert not np.allclose(
+    _per_state_logits(model, moved, sequence)[1, aligned], logits[1, aligned], rtol=0, atol=1e-4,
+  )
+
+
+def test_sampling_does_not_read_a_token_no_state_is_aligned_to(model: Aminx) -> None:
+  spm = np.arange(LENGTH, dtype=np.int32)[None]
+  spm[0, UNALIGNED] = -1
+  outputs = []
+  for shift in (0, 7):
+    tokens = np.random.default_rng(9).integers(0, 20, LENGTH)
+    tokens[UNALIGNED] = (tokens[UNALIGNED] + shift) % 20
+    fixed = np.zeros(LENGTH, np.float32)
+    fixed[[2, *UNALIGNED]] = 1.0
+    bundle, config = build_inference_bundle(
+      coords=jnp.asarray(_backbone(2)[None]),
+      mask=jnp.ones((1, LENGTH), jnp.float32),
+      residue_index=jnp.arange(LENGTH, dtype=jnp.int32)[None],
+      chain_index=jnp.zeros((1, LENGTH), jnp.int32),
+      state_position_map=jnp.asarray(spm),
+      fixed_mask=jnp.asarray(fixed),
+      fixed_tokens=jnp.asarray(tokens, jnp.int32),
+      mode="sample_autoregressive",
+    )
+    encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
+    decode = AutoregressiveDecode(
+      model=model,
+      state_iterator=VmapIterator(),
+      wave_iterator=JaxScanIterator(),
+      wave_carry=CarryShape(name="sequence", shape=(LENGTH,), dtype=jnp.int32),
+    )
+    outputs.append(
+      decode(
+        key=jax.random.PRNGKey(7), enc=encoded, bundle=bundle, config=config,
+        stage_set=make_stage_set("geometric_mean", state_weights=bundle.conditioning.state_weights),
+      ),
+    )
+  aligned = [i for i in range(LENGTH) if i not in UNALIGNED]
+  np.testing.assert_array_equal(
+    np.asarray(outputs[1].sequence)[aligned], np.asarray(outputs[0].sequence)[aligned],
+  )
+  np.testing.assert_array_equal(np.asarray(outputs[1].logits), np.asarray(outputs[0].logits))
+
+
+@pytest.mark.parametrize("mode", ["autoregressive", "conditional"])
+def test_a_map_that_only_drops_padding_changes_nothing(model: Aminx, mode: str) -> None:
+  n_residues = 12
+  identity = np.arange(LENGTH, dtype=np.int32)
+  dropped = np.where(identity < n_residues, identity, -1).astype(np.int32)
+  mask = (identity < n_residues).astype(np.float32)
+  results = []
+  for second_map in (identity, dropped):
+    states = [
+      (_backbone(1) * mask[:, None, None], mask, identity, identity),
+      (_backbone(2) * mask[:, None, None], mask, identity, second_map),
+    ]
+    results.append(_run(model, states, mode))
+  np.testing.assert_allclose(results[1][:n_residues], results[0][:n_residues], rtol=0, atol=1e-5)
 

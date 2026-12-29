@@ -178,7 +178,8 @@ def _sequence_to_states(
 
   The inverse direction of :func:`_realign_states_to_reference`: native index
   ``state_position_map[s, i]`` receives reference row ``i``. A native residue that no
-  reference position refers to receives the all-zero row, i.e. no token.
+  reference position refers to receives the all-zero row, i.e. no token. It still
+  contributes its backbone (see ``ConditioningBundle.state_position_map``).
   """
   length = sequence_oh.shape[0]
 
