@@ -689,7 +689,8 @@ def _run_base(
   pass_mode: Annotated[str, _OPT(help="Pass mode: inter or intra")] = "intra",
   tie_combination: Annotated[
     str | None,
-    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
+    "first, by --multi-state-strategy)"),
   ] = None,
   tie_weights: Annotated[
     Path | None,
@@ -1362,7 +1363,8 @@ def _spec_base(
   pass_mode: Annotated[str, _OPT(help="Pass mode: inter or intra")] = "intra",
   tie_combination: Annotated[
     str | None,
-    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
+    "first, by --multi-state-strategy)"),
   ] = None,
   tie_weights: Annotated[
     Path | None,
@@ -2049,7 +2051,8 @@ def campaign_plan(
   ] = None,
   tie_combination: Annotated[
     str | None,
-    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
+    "first, by --multi-state-strategy)"),
   ] = None,
   tie_weights: Annotated[
     Path | None,
@@ -2459,7 +2462,8 @@ def campaign_ramp_plan(
   ] = None,
   tie_combination: Annotated[
     str | None,
-    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
+    "first, by --multi-state-strategy)"),
   ] = None,
   tie_weights: Annotated[
     Path | None,

@@ -322,6 +322,10 @@ class RunSpecification:
   # How tied positions combine. None (= "product_of_experts") sums their log-probabilities.
   # "weighted_mean" is sum(w_i * logits_i) / group size, as the original ProteinMPNN
   # tied_sample does with tied_beta; the bias of the highest-index member is added after it.
+  # This covers tied POSITIONS only. Several states are fused first, by multi_state_strategy:
+  # "geometric_mean" is the weighted mean of their logits, divided by sum(state_weights);
+  # "arithmetic_mean" (the default) is a log-mean-exp, not a mean of logits. tie_weights are
+  # per position, not per state.
   tie_combination: Literal["product_of_experts", "weighted_mean"] | None = None
   # (L,) per-position weights for "weighted_mean" (default 1; negative allowed).
   tie_weights: ArrayLike | None = None

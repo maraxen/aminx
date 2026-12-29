@@ -229,16 +229,43 @@ def test_a_schedule_can_be_coloured_from_the_neighbors_the_model_chose_under_noi
   model: Aminx,
 ) -> None:
   """Noise is added inside the encoder, so a graph from the given coordinates misses edges."""
+  tie = np.arange(LENGTH)
+  tie[1], tie[9] = 0, 8
+  tie = np.unique(tie, return_inverse=True)[1]
   bundle, config = _bundle(
-    _two_structures(), backbone_noise=4.0, schedule="chromatic", schedule_k_neighbors=MODEL_K,
+    _two_structures(), backbone_noise=6.0, schedule="chromatic", schedule_k_neighbors=MODEL_K,
+    tie_group_map=jnp.asarray(tie),
   )
   encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
   noisy = np.asarray(encoded.neighbor_indices)
-  tie = np.arange(LENGTH)
   assert _conflicts(bundle.wave, noisy, tie), "the fixture's noise must move a neighbour"
   with pytest.raises(Exception, match="model neighbours"):
     _decode(model, bundle, config)
 
   recoloured = with_neighbor_coloring(bundle, encoded.neighbor_indices)
   assert _conflicts(recoloured.wave, noisy, tie) == []
-  _decode(model, recoloured, config)
+  groups = _waves(recoloured.wave, tie)
+  assert max(len(w) for w in groups) > 1
+  # One group per wave, in the same group order; the order lists every position.
+  order = np.concatenate([np.flatnonzero(tie == g) for wave in groups for g in wave])
+  single_wave = WaveScheduleBundle.from_decoding_order(jnp.asarray(order), jnp.asarray(tie))
+  single, _ = _bundle(_two_structures(), wave=single_wave, tie_group_map=jnp.asarray(tie))
+
+  # Both bundles decode the SAME encoding with the same key.
+  results = []
+  for candidate in (recoloured, single):
+    decode = AutoregressiveDecode(
+      model=model,
+      state_iterator=VmapIterator(),
+      wave_iterator=JaxScanIterator(),
+      wave_carry=CarryShape(name="sequence", shape=(LENGTH,), dtype=jnp.int32),
+      incremental="off",
+      max_positions_per_wave=2,
+    )
+    result = decode(
+      key=jax.random.PRNGKey(7), enc=encoded, bundle=candidate, config=config,
+      stage_set=make_stage_set("geometric_mean", state_weights=candidate.conditioning.state_weights),
+    )
+    results.append((np.asarray(result.sequence), np.asarray(result.logits)))
+  np.testing.assert_array_equal(results[0][0], results[1][0])
+  np.testing.assert_array_equal(results[0][1], results[1][1])

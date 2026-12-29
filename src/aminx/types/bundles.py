@@ -149,7 +149,7 @@ class ConditioningBundle(eqx.Module):
   pssm_log_odds_flag: bool = eqx.field(static=True, default=False)
   # Present only for tie_combination="weighted_mean": tied positions then combine by
   # aminx.inference.logits.tie_weighted_mean instead of the stage set's product of experts.
-  tie_weights: Float[Array, "L"] | None = None
+  tie_weights: Float[Array, " L"] | None = None
 
 
 class LigandBundle(eqx.Module):
