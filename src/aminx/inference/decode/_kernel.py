@@ -12,7 +12,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float, Int, PRNGKeyArray
+from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 
 def _decode_one_step(
@@ -208,6 +208,17 @@ def _tied_group_einsum_average(
   return jax.vmap(average_one_state, in_axes=0)(logits)
 
 
+def _source_of_native(row: Int[Array, " L"]) -> tuple[Int[Array, " L"], Bool[Array, " L"]]:
+  """For each native residue of one state, the reference position that names it, if any.
+
+  Used to move reference-order arrays into a state's order by gathering. The ONNX export of the
+  sampler cannot express the scatter.
+  """
+  length = row.shape[0]
+  names = row[None, :] == jnp.arange(length)[:, None]  # [native, reference]; -1 names none
+  return length - 1 - jnp.argmax(names[:, ::-1], axis=1), jnp.any(names, axis=1)
+
+
 def _sequence_to_states(
   sequence_oh: Float[Array, "L V"],
   state_position_map: Int[Array, "S L"],
@@ -222,16 +233,17 @@ def _sequence_to_states(
   length = sequence_oh.shape[0]
 
   def one_state(row: Int[Array, " L"]) -> Float[Array, "L V"]:
-    # -1 would wrap to the last residue; send it out of bounds and drop it.
-    native = jnp.where(row < 0, length, row)
-    return jnp.zeros_like(sequence_oh).at[native].set(sequence_oh, mode="drop")
+    source, named = _source_of_native(row)
+    return sequence_oh[source] * named[:, None].astype(sequence_oh.dtype)
 
   # An identity map takes the plain broadcast. The values are the same, but the gradient of the
   # scatter sums in another order, which moves straight-through optimisation in the last bit.
+  dtype = sequence_oh.dtype  # the two branches must agree, also with 64-bit floats enabled
+  states = (state_position_map.shape[0], *sequence_oh.shape)
   return jax.lax.cond(
     jnp.all(state_position_map == jnp.arange(length)),
-    lambda: jnp.broadcast_to(sequence_oh, (state_position_map.shape[0], *sequence_oh.shape)),
-    lambda: jax.vmap(one_state)(state_position_map),
+    lambda: jnp.broadcast_to(sequence_oh, states).astype(dtype),
+    lambda: jax.vmap(one_state)(state_position_map).astype(dtype),
   )
 
 
@@ -244,11 +256,11 @@ def _ar_mask_to_states(
   A native residue with no reference position sees no token and no other position sees one
   there.
   """
-  length = ar_mask.shape[-1]
 
   def one_state(mask: Int[Array, "L L"], row: Int[Array, " L"]) -> Int[Array, "L L"]:
-    native = jnp.where(row < 0, length, row)
-    return jnp.zeros_like(mask).at[native[:, None], native[None, :]].set(mask, mode="drop")
+    source, named = _source_of_native(row)
+    seen = mask[source][:, source]
+    return seen * (named[:, None] & named[None, :]).astype(mask.dtype)
 
   return jax.vmap(one_state)(ar_mask, state_position_map)
 
