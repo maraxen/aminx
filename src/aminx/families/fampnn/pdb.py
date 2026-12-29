@@ -26,8 +26,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from alphex import SpecialKind, known
+from proxide.chem.residues import restype_3to1
 
-from aminx.families.fampnn.constants import FAMPNN_ALPHABET, RESTYPE_ATOM37_MASK
+from aminx.families.fampnn.constants import RESTYPE_ATOM37_MASK
 
 # fampnn/data/residue_constants.py:535-574
 ATOM_TYPES: tuple[str, ...] = (
@@ -37,16 +39,11 @@ ATOM_TYPES: tuple[str, ...] = (
 )  # fmt: skip
 _ATOM_ORDER = {name: i for i, name in enumerate(ATOM_TYPES)}
 
-# residue_constants.py:857-885 (restype_1to3 inverted)
-_THREE_TO_ONE = {
-  "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C", "GLN": "Q", "GLU": "E", "GLY": "G",
-  "HIS": "H", "ILE": "I", "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P", "SER": "S",
-  "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
-}  # fmt: skip
 # residue_constants.py:1302-1314: hetero residues that are kept (and typed X, because the lookup below
 # uses restype_3to1, not this mapping's values)
 _NCAA = frozenset({"MSE", "CME", "CSO", "TPO", "SEP", "PTR", "MLY", "HYP", "PCA", "ACE", "GTS", "GSH"})  # fmt: skip
-_X = 20
+_FAMPNN_ALPHA = known.AF_X_21
+_X = _FAMPNN_ALPHA.specials[SpecialKind.UNKNOWN]
 
 
 @dataclass(frozen=True)
@@ -316,8 +313,8 @@ def read_fampnn_pdb(path: str | Path) -> FampnnStructure:
   cidx = np.zeros((num,), dtype=np.int64)
   mapping = {cid: n for n, cid in enumerate(chains)}
   for i, res in enumerate(rows):
-    letter = _THREE_TO_ONE.get(res["resname"], "X")
-    aatype[i] = FAMPNN_ALPHABET.index(letter) if letter != "X" else _X
+    letter = restype_3to1.get(res["resname"], "X")
+    aatype[i] = _FAMPNN_ALPHA.index_of(letter) if letter != "X" else _X
     for name, pos in res["atoms"].items():
       xyz[i, _ATOM_ORDER[name]] = pos
       amask[i, _ATOM_ORDER[name]] = 1.0

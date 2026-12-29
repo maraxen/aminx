@@ -38,6 +38,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from alphex import Policy, SpecialKind, convert, known
+from proxide.chem.residues import restype_3to1
 from xtrax.tiling import AxisSpec
 
 from aminx.families.caliby.constraints import (
@@ -59,7 +61,6 @@ from aminx.families.caliby.features import CalibyPositionalEncodings
 from aminx.families.caliby.model import CalibyModel, CalibyPottsOutput
 from aminx.families.caliby.potts import (
   AMINX21_ALPHABET,
-  AMINX21_TO_CALIBY21_IDXS,
   aggregate_ensemble_potts_params,
   compute_caliby_potts_energy,
   generate_gaussian_ensemble,
@@ -90,32 +91,8 @@ _HANDLED: frozenset[str] = frozenset(
   },
 )
 
-_AMINX_TO_CALIBY_NP = np.asarray(AMINX21_TO_CALIBY21_IDXS, dtype=np.int32)
 _DEFAULT_POTTS_TEMPERATURE = CalibyOptions().potts_temperature
-
-# Standard 3-letter to 1-letter amino acid map (upstream AF3 / AlphaFold constants).
-_THREE_TO_ONE: dict[str, str] = {
-  "ALA": "A",
-  "ARG": "R",
-  "ASN": "N",
-  "ASP": "D",
-  "CYS": "C",
-  "GLN": "Q",
-  "GLU": "E",
-  "GLY": "G",
-  "HIS": "H",
-  "ILE": "I",
-  "LEU": "L",
-  "LYS": "K",
-  "MET": "M",
-  "PHE": "F",
-  "PRO": "P",
-  "SER": "S",
-  "THR": "T",
-  "TRP": "W",
-  "TYR": "Y",
-  "VAL": "V",
-}
+_MPNN_UNKNOWN_IDX = known.MPNN_X_21.specials[SpecialKind.UNKNOWN]
 
 # Standard AF2 Atom37 atom order (matches sidechain_diffusion.AF2_STANDARD_ATOM37_MASK).
 _ATOM37_NAMES: tuple[str, ...] = (
@@ -544,7 +521,7 @@ def _apply_constraints_to_prepared(
     return item
 
   aa_aminx = np.asarray(resolved.aatype, dtype=np.int32)
-  aa_caliby = _AMINX_TO_CALIBY_NP[aa_aminx]
+  aa_caliby = convert(aa_aminx, known.MPNN_X_21, known.AF_X_21, policy=Policy.RAISE)
   scn_cond_np = np.asarray(resolved.scn_cond_mask, dtype=bool)
   override_np = np.asarray(resolved.override_mask, dtype=bool)
   atom23_mask = (
@@ -559,7 +536,7 @@ def _apply_constraints_to_prepared(
     for conf in item.conformers:
       conf_mask = _apply_scn_cond_mask(conf, scn_cond_np)
       conf_aa_aminx = np.where(override_np, aa_aminx, conf.aatype_aminx).astype(np.int32)
-      conf_aa_caliby = _AMINX_TO_CALIBY_NP[conf_aa_aminx]
+      conf_aa_caliby = convert(conf_aa_aminx, known.MPNN_X_21, known.AF_X_21, policy=Policy.RAISE)
       conf_list.append(
         conf._replace(
           atom23_mask=conf_mask,
@@ -665,7 +642,10 @@ def _inputs(spec: Any) -> list[Any]:  # noqa: ANN401
 
 def _encode_aminx_seq(seq_str: str) -> np.ndarray:
   return np.asarray(
-    [AMINX21_ALPHABET.index(ch) if ch in AMINX21_ALPHABET else 20 for ch in seq_str],
+    [
+      known.MPNN_X_21.index_of(ch) if ch in known.MPNN_X_21.symbols else _MPNN_UNKNOWN_IDX
+      for ch in seq_str
+    ],
     dtype=np.int32,
   )
 
@@ -789,7 +769,7 @@ def _populate_atom_arrays(
   for tok_i, (res, c_idx, within_idx) in enumerate(kept_rows):
     resname = str(res["resname"])
     atoms = cast("dict[str, tuple[float, float, float]]", res["atoms"])
-    seq_chars.append(_THREE_TO_ONE.get(resname, "X"))
+    seq_chars.append(restype_3to1.get(resname, "X"))
     residue_idx[tok_i] = within_idx
     pdb_res_id[tok_i] = int(res["resseq"])
     asym_id[tok_i] = c_idx
@@ -865,7 +845,7 @@ def _prepare_single_structure(item: Any, spec: Any) -> CalibyPrepared:  # noqa: 
 
   num_l = len(kept_rows)
   aatype_aminx = _encode_aminx_seq(wt_seq_str)
-  aatype_caliby = _AMINX_TO_CALIBY_NP[aatype_aminx]
+  aatype_caliby = convert(aatype_aminx, known.MPNN_X_21, known.AF_X_21, policy=Policy.RAISE)
 
   raw_cands = getattr(spec, "sequences_to_score", None)
   if raw_cands:

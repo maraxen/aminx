@@ -457,14 +457,141 @@ def task_input_files(payload: Mapping[str, Any]) -> dict[str, Any]:
   return files
 
 
-def _ligand_atom_count(path: str) -> int:
-  """Largest ligand atom-axis length (``Y_m``'s last axis) in a ligand context npz."""
-  with np.load(path, allow_pickle=False) as npz:
-    counts = [int(npz[key].shape[-1]) for key in npz.files if key == "Y_m" or key.endswith("Y_m")]
-  if not counts:
-    msg = f"{path}: no Y_m array"
+@lru_cache(maxsize=256)
+def _cached_ligand_atom_count(
+  resolved_path: str,
+  mtime_ns: int,
+  size: int,
+  structure_ids: tuple[str, ...],
+) -> int:
+  """Read and cache the per-structure ligand atom-axis length from ``resolved_path``."""
+  del mtime_ns, size
+  from aminx.host._sampling_helper import _split_ligand_payload_key  # noqa: PLC0415
+
+  with np.load(resolved_path, allow_pickle=False) as npz:
+    keyed_y_m: dict[str, int] = {}
+    for file_key in npz.files:
+      split = _split_ligand_payload_key(file_key)
+      if split is not None and split[1] == "Y_m":
+        keyed_y_m[split[0]] = int(npz[file_key].shape[-1])
+    if keyed_y_m:
+      if structure_ids:
+        missing = [sid for sid in structure_ids if sid not in keyed_y_m]
+        if missing:
+          msg = f"{resolved_path}: missing keyed Y_m for structure IDs {missing}"
+          raise ValueError(msg)
+        return max(keyed_y_m[sid] for sid in structure_ids)
+      return max(keyed_y_m.values())
+    if "Y_m" in npz.files:
+      return int(npz["Y_m"].shape[-1])
+  msg = f"{resolved_path}: no Y_m array"
+  raise ValueError(msg)
+
+
+def _ligand_atom_count(
+  path: str,
+  canonical_structure_ids: Sequence[str] | None = None,
+) -> int:
+  """Ligand atom-axis length (``Y_m``'s last axis) for a unit's canonical structures (#3524)."""
+  resolved = Path(path).resolve()
+  stat = resolved.stat()
+  return _cached_ligand_atom_count(
+    str(resolved),
+    stat.st_mtime_ns,
+    stat.st_size,
+    tuple(canonical_structure_ids or ()),
+  )
+
+
+def _normalize_chain_id_key(chain_id: Any) -> str | tuple[str, ...] | None:  # noqa: ANN401
+  """Validate and hashably normalize ``chain_id`` for compile-key structure caching."""
+  if chain_id is None or isinstance(chain_id, str):
+    return chain_id
+  if isinstance(chain_id, Sequence) and not isinstance(chain_id, (bytes, bytearray)):
+    items = tuple(chain_id)
+    if not all(isinstance(item, str) for item in items):
+      msg = f"chain_id sequence entries must be str, got {[type(i).__name__ for i in items]}"
+      raise TypeError(msg)
+    return items
+  msg = f"chain_id must be str, sequence of str, or None, got {type(chain_id).__name__}"
+  raise TypeError(msg)
+
+
+@lru_cache(maxsize=256)
+def _cached_structure_span_and_len(
+  resolved_path: str,
+  mtime_ns: int,
+  size: int,
+  chain_id_key: str | tuple[str, ...] | None,
+  max_length: int | None,
+  truncation_strategy: str = "random_crop",
+) -> tuple[int, int]:
+  """Read and cache ``(batch_span(mask), struct_len)`` for one input structure (#3524)."""
+  del mtime_ns, size
+  from proxide.ops.dataset import create_protein_dataset  # noqa: PLC0415
+
+  from aminx.host.bucketing import batch_span  # noqa: PLC0415
+  from aminx.io.charmm import normalized_charmm_inputs  # noqa: PLC0415
+  from aminx.io.parsing.dispatch import (  # noqa: PLC0415
+    MODIFIED_RESIDUE_TYPING,
+    require_modified_residue_typing_support,
+  )
+
+  require_modified_residue_typing_support()
+  chain_id: Any = list(chain_id_key) if isinstance(chain_id_key, tuple) else chain_id_key
+  parse_kwargs: dict[str, Any] = {
+    "chain_id": chain_id,
+    "modified_residue_typing": MODIFIED_RESIDUE_TYPING,
+  }
+  spans: list[int] = []
+  lens: list[int] = []
+  with normalized_charmm_inputs([resolved_path], chain_id=chain_id) as (
+    loader_inputs,
+    norm_chain_id,
+  ):
+    if norm_chain_id is not chain_id:
+      parse_kwargs = {**parse_kwargs, "chain_id": norm_chain_id}
+    dataset = create_protein_dataset(
+      loader_inputs,
+      batch_size=1,
+      parse_kwargs=parse_kwargs,
+      max_length=max_length,
+      truncation_strategy=truncation_strategy,
+    )
+    for batch in dataset:
+      spans.append(batch_span(batch.mask))
+      lens.append(int(batch.coordinates.shape[1]))
+  if not lens:
+    msg = f"{resolved_path}: yielded no structures"
     raise ValueError(msg)
-  return max(counts)
+  return max(spans), max(lens)
+
+
+def _structure_span_and_len(
+  inputs: Sequence[str],
+  *,
+  chain_id: str | Sequence[str] | None,
+  max_length: int | None,
+  truncation_strategy: str = "random_crop",
+) -> tuple[int, int]:
+  """Compute ``(max_span, max_struct_len)`` over ``inputs`` using the host mask span cache."""
+  chain_id_key = _normalize_chain_id_key(chain_id)
+  spans: list[int] = []
+  lens: list[int] = []
+  for raw_input in inputs:
+    resolved = Path(raw_input).resolve()
+    stat = resolved.stat()
+    span, struct_len = _cached_structure_span_and_len(
+      str(resolved),
+      stat.st_mtime_ns,
+      stat.st_size,
+      chain_id_key,
+      max_length,
+      truncation_strategy,
+    )
+    spans.append(span)
+    lens.append(struct_len)
+  return max(spans), max(lens)
 
 
 def sequence_bucket(n_sequences: int, *, k: int, length: int, budget_mb: int) -> int:
@@ -481,33 +608,49 @@ def sequence_bucket(n_sequences: int, *, k: int, length: int, budget_mb: int) ->
 
 
 def score_compile_key(payload: Mapping[str, Any]) -> tuple[Any, ...]:
-  """The compile shape class of a score_conditionals unit, from headers only (#3510, #3534).
+  """The compile shape class of a score_conditionals unit (#3510, #3524, #3534).
 
   ``(task, model_family, checkpoint_id, residue_rung, K, N_bucket, ligand_atom_rung)`` (plus a
   trailing ``"sidechain"`` tag when ``fixed_mask`` side-chain conditioning is enabled): units
-  sharing a key reuse one set of compiled kernels in a process. Reads the mask ``.npy`` header
-  and the ligand npz; never parses a structure.
+  sharing a key reuse one set of compiled kernels in a process. Uses cached structure-mask span
+  reads (matching :func:`aminx.host.bucketing.score_rung`), cached per-structure ligand atom counts
+  keyed by canonical structure ID, and the mask ``.npy`` header.
 
   Side-chain conditioning changes the compiled encoder program because
   ``PrxteinLigandMPNN.ligand_mpnn_use_side_chain_context`` is a static Equinox field and the
   encoder traces ``atom_37``, ``atom_37_mask``, and ``fixed_mask``; the values inside
   ``fixed_mask`` are traced ``(L,)`` arrays, so SC units with different masks of the same shape
   share one compile class.
-
-  The key is an approximation of the compiled shapes, used for ordering and telemetry only; a
-  mismatch costs extra compiles, never wrong results. The N bucket and the ligand rung use the
-  functions execution uses. Two known approximations (deferred in PR #300's review): the residue
-  rung is taken from the valid-residue count L, while execution uses the last valid index + 1, so
-  a structure with an internal gap can execute on a larger rung; and the ligand rung uses the
-  largest ``Y_m`` atom count in the npz, while execution pads the gathered structure's own M.
   """
+  from aminx.host._sampling_helper import _canonical_structure_id  # noqa: PLC0415
+
   masks = np.load(str(payload["ar_masks_path"]), mmap_mode="r", allow_pickle=False)
   k, length = int(masks.shape[0]), int(masks.shape[-1])
-  max_length = payload.get("max_length")
-  rung = rung_for(length, None if max_length is None else int(max_length), enabled=True)
-  residue_rung = rung if rung is not None else max_length
+  raw_max_length = payload.get("max_length")
+  max_length_int = None if raw_max_length is None else int(raw_max_length)
+  raw_inputs = payload.get("inputs") or []
+  inputs = (
+    [str(raw_inputs)] if isinstance(raw_inputs, (str, Path)) else [str(item) for item in raw_inputs]
+  )
+  truncation_strategy = str(payload.get("truncation_strategy") or "random_crop")
+  if inputs:
+    span, struct_len = _structure_span_and_len(
+      inputs,
+      chain_id=payload.get("chain_id"),
+      max_length=max_length_int,
+      truncation_strategy=truncation_strategy,
+    )
+    effective_span = max(span, length)
+    rung = (
+      rung_for(effective_span, struct_len, enabled=True) if max_length_int is not None else None
+    )
+    residue_rung: Any = rung if (rung is not None and rung < struct_len) else struct_len
+  else:
+    rung = rung_for(length, max_length_int, enabled=True)
+    residue_rung = rung if rung is not None else raw_max_length
+  canonical_ids = tuple(_canonical_structure_id(inp, idx) for idx, inp in enumerate(inputs))
   ligand = payload.get("ligand_context_path")
-  ligand_rung = ligand_atom_rung(_ligand_atom_count(str(ligand))) if ligand else 0
+  ligand_rung = ligand_atom_rung(_ligand_atom_count(str(ligand), canonical_ids)) if ligand else 0
   base_key: tuple[Any, ...] = (
     SCORE_CONDITIONALS_TASK,
     str(payload["model_family"]),
@@ -540,13 +683,17 @@ def scoring_spec_for_unit(
 
   ligand = payload.get("ligand_context_path")
   fixed_mask = payload.get("fixed_mask")
-  sc_kwargs: dict[str, Any] = {}
+  extra_kwargs: dict[str, Any] = {}
+  if payload.get("truncation_strategy") is not None:
+    extra_kwargs["truncation_strategy"] = str(payload["truncation_strategy"])
   if fixed_mask is not None:
-    sc_kwargs = {
-      "fixed_mask": np.asarray(fixed_mask, np.int8),
-      "sidechain_conditioning": True,
-      "ligand_mpnn_use_side_chain_context": True,
-    }
+    extra_kwargs.update(
+      {
+        "fixed_mask": np.asarray(fixed_mask, np.int8),
+        "sidechain_conditioning": True,
+        "ligand_mpnn_use_side_chain_context": True,
+      },
+    )
   return ScoringSpecification(
     inputs=list(payload["inputs"]),
     chain_id=payload.get("chain_id"),
@@ -562,7 +709,7 @@ def scoring_spec_for_unit(
     backbone_noise=0.0,
     random_seed=int(payload["random_seed"]),
     max_length=int(payload["max_length"]),
-    **sc_kwargs,
+    **extra_kwargs,
   )
 
 
@@ -761,6 +908,7 @@ def _prepare_sc_batch_tensors(
     canonical_structure_ids=canonical_structure_ids,
     batch_structure_ids=batch_structure_ids,
     ablate_ligand=not bool(spec.ligand_context_path),
+    allow_extra_structure_ids=True,
   )
   score_coords = batched_ensemble.coordinates
   score_mask = batched_ensemble.mask
@@ -1039,7 +1187,9 @@ def execute_score_conditionals_unit(
     raise ValueError(msg)
   spec = scoring_spec_for_unit(payload, masks, padded_sequences)
   result = (
-    _score_sidechain_conditioned_unit(spec, masks) if fixed_mask_list is not None else score(spec)
+    _score_sidechain_conditioned_unit(spec, masks)
+    if fixed_mask_list is not None
+    else score(spec, _allow_extra_ligand_structure_ids=True)
   )
   n_structures = int(np.asarray(result["scores"]).shape[0])
   if n_structures != 1:
@@ -1103,19 +1253,13 @@ def write_score_conditionals_store(
   nll: np.ndarray,
   attrs: Mapping[str, Any],
 ) -> None:
-  """Write the unit store (Zarr v2 layout, as the other campaign stores)."""
+  """Write the unit store in Zarr v3 layout."""
   import zarr  # noqa: PLC0415
 
-  try:
-    group = zarr.open_group(str(path), mode="w", zarr_format=2)
-  except TypeError:  # zarr 2
-    group = zarr.open_group(str(path), mode="w")
+  group = zarr.open_group(str(path), mode="w", zarr_format=3)
   group.attrs.update(dict(attrs))
   for name, data in (("logits", logits), ("nll", nll)):
-    if hasattr(group, "create_array"):  # zarr 3
-      group.create_array(name, data=data)
-    else:
-      group.create_dataset(name, data=data)
+    group.create_array(name, data=data)
 
 
 def read_score_conditionals_store(path: str | Path) -> dict[str, Any]:

@@ -173,8 +173,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          lfs: true
           fetch-depth: 0
+      - name: Fetch LFS objects (cached)
+        uses: ./.github/actions/lfs-cache
       # The `runner` context is not available in job-level `env`, so a `${{ runner.temp }}` there
       # makes the whole workflow invalid and no job runs. Set it from a step instead.
       - name: Set JAX compilation cache dir
@@ -309,8 +310,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          lfs: true
           fetch-depth: 0
+      - name: Fetch LFS objects (cached)
+        uses: ./.github/actions/lfs-cache
       - name: Set JAX compilation cache dir
         run: echo "JAX_COMPILATION_CACHE_DIR=$RUNNER_TEMP/jax_compilation_cache" >> "$GITHUB_ENV"
       - name: Install uv

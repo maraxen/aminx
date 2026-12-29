@@ -11,7 +11,6 @@ from dataclasses import dataclass
 POTTSMPNN_COMMIT = "0cb0a58874e373d664114f1735deab77614e4ab5"
 LASERMPNN_COMMIT = "e70f2c6d765416f7e29d51bfd6d4e08496438878"
 PROTONPOTTSMPNN_COMMIT = "09682abfa7d20e0abcdeea0490b7a4b1c190aee3"
-FRUSTRAMPNN_COMMIT = "3a03cdc300bfe24c4bb70e60207118532bc73b3b"
 EXTRACTOR_SHA256 = "dcfd2039e7de0e65dac53d189ba8e085669b38353f115836c0a062a442c2359d"
 
 @dataclass(frozen=True)
@@ -781,6 +780,9 @@ class FampnnKnobs:
   fampnn__scn_diffusion__churn_cfg__s_t_min: float = 0.01  # type=float; :42, pack.yaml:27, score.yaml:24
   fampnn__scn_diffusion__churn_cfg__s_t_max: float = 50.0  # type=float; :43, pack.yaml:28, score.yaml:25
   fampnn__restrict_pos_aatype: object | None = None  # in-code argument of SeqDenoiser.sample (sd_model.py:162); no config key
+
+
+FRUSTRAMPNN_COMMIT = "3a03cdc300bfe24c4bb70e60207118532bc73b3b"
 
 
 @dataclass(frozen=True)

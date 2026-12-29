@@ -84,6 +84,7 @@ name = "aminx"
 version = "0.6.2"
 source = { editable = "." }
 dependencies = [
+    { name = "alphex", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "array-record", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "equinox", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "grain", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
@@ -140,7 +141,6 @@ benchmark = [
     { name = "torch", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
 ]
 dev = [
-    { name = "alphex", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "ast-grep-cli", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "beartype", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "biopython", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
@@ -189,7 +189,6 @@ lint = [
     { name = "ty", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
 ]
 test = [
-    { name = "alphex", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "beartype", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "biopython", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
     { name = "chex", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-5-aminx-cpu' and extra == 'extra-5-aminx-cuda12')" },
@@ -210,6 +209,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "alphex", specifier = ">=0.1.0" },
     { name = "array-record", specifier = ">=0.8.1" },
     { name = "biopython", marker = "extra == 'ebm'", specifier = ">=1.83" },
     { name = "cisternal", marker = "extra == 'agent'", specifier = ">=0.1.6,<0.2" },
@@ -249,7 +249,6 @@ benchmark = [
     { name = "torch", specifier = ">=2.12.0", index = "https://pypi.org/simple" },
 ]
 dev = [
-    { name = "alphex", specifier = ">=0.1.0a1" },
     { name = "ast-grep-cli", specifier = ">=0.45" },
     { name = "beartype", specifier = ">=0.18.0" },
     { name = "biopython", specifier = ">=1.83" },
@@ -298,7 +297,6 @@ lint = [
     { name = "ty" },
 ]
 test = [
-    { name = "alphex", specifier = ">=0.1.0a1" },
     { name = "beartype", specifier = ">=0.18.0" },
     { name = "biopython", specifier = ">=1.83" },
     { name = "chex" },

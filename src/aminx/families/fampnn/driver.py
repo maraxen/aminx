@@ -22,6 +22,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from alphex import Policy, convert, known, reindex
 from xtrax.tiling import AxisSpec
 
 from aminx.families.fampnn.constants import (
@@ -29,7 +30,6 @@ from aminx.families.fampnn.constants import (
   AMINX_TO_FAMPNN_PERM,
   FAMPNN_ALPHABET,
   FAMPNN_TO_AMINX_ARR,
-  FAMPNN_TO_AMINX_PERM,
   NON_BB_IDXS_ARR,
 )
 from aminx.families.fampnn.convert import convert_fampnn_state_dict
@@ -293,9 +293,10 @@ def _parse_bias_aminx_to_fampnn(raw: Any, num_l: int | None = None) -> jax.Array
       raise ValueError(msg)
     arr_2d = arr_f
   # Map Aminx/MPNN column order (ACDEFGHIKLMNPQRSTVWYX) -> FAMPNN column order (ARNDCQEGHILKMFPSTWYVX).
-  # Column j in FAMPNN corresponds to column FAMPNN_TO_AMINX_PERM[j] in Aminx.
-  perm = np.asarray(FAMPNN_TO_AMINX_PERM, dtype=np.int32)
-  return jnp.asarray(arr_2d[:, perm], dtype=jnp.float32)
+  return jnp.asarray(
+    reindex(arr_2d, known.MPNN_X_21, known.AF_X_21, policy=Policy.RAISE, axes=-1),
+    dtype=jnp.float32,
+  )
 
 
 def _validate_omit_aa_early(spec: Any) -> None:  # noqa: ANN401
@@ -395,7 +396,7 @@ def _prepare_structure(item: Any) -> FAMPNNPrepared:  # noqa: ANN401
     mask=np.ones((num_l,), dtype=np.float32),
     residue_idx=st.residue_index.astype(np.int32),
     chain_idx=st.chain_index.astype(np.int32),
-    aatype_aminx=np.asarray(FAMPNN_TO_AMINX_ARR)[aatype_fampnn].astype(np.int32),
+    aatype_aminx=convert(aatype_fampnn, known.AF_X_21, known.MPNN_X_21, policy=Policy.RAISE),
     aatype_fampnn=aatype_fampnn,
     missing_atom_mask=st.missing_atom_mask.astype(np.float32),
     chain_id_mapping=dict(st.chain_id_mapping),

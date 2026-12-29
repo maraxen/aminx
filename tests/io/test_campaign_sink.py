@@ -115,7 +115,7 @@ def test_unified_campaign_sink_write_and_inspector_roundtrip(tmp_path: Path) -> 
   assert integrity["all_valid"] is True
 
   # Corrupt a file in arm:fampnn and verify tamper detection
-  corrupt_file = zarr_p / "hash_fampnn_1" / ".zattrs"
+  corrupt_file = zarr_p / "hash_fampnn_1" / "zarr.json"
   corrupt_file.write_text('{"corrupted": true}\n', encoding="utf-8")
   integrity_after = inspector.verify_integrity()
   assert integrity_after["arm:fampnn"] is False
@@ -184,7 +184,7 @@ def test_campaign_sink_validation_dedup_and_flags(tmp_path: Path) -> None:
 
   # Corrupt arm zarr and verify check_arms=False still passes summary check
   zarr_p = inspector.open_arm_zarr("arm_a")
-  (zarr_p / "row1" / ".zattrs").write_text('{"corrupt": 1}\n', encoding="utf-8")
+  (zarr_p / "row1" / "zarr.json").write_text('{"corrupt": 1}\n', encoding="utf-8")
   res_no_arms = inspector.verify_integrity(check_arms=False)
   assert res_no_arms["summary_parquet"] is True
   assert res_no_arms["all_valid"] is True
@@ -223,7 +223,7 @@ def test_cross_backend_consensus_equal_arm_weighting(tmp_path: Path) -> None:
 
 
 def test_unified_campaign_sink_atomic_write(tmp_path: Path) -> None:
-  """Verify UnifiedCampaignSink writes real Zarr v2 datasets and atomic multi-row appends."""
+  """Verify UnifiedCampaignSink writes real Zarr v3 datasets and atomic multi-row appends."""
   import numpy as np
   import zarr
 
@@ -270,8 +270,11 @@ def test_unified_campaign_sink_atomic_write(tmp_path: Path) -> None:
   root_grp = zarr.open_group(str(zarr_path), mode="r")
   assert "row_hash_1" in root_grp
   assert "row_hash_2" in root_grp
-  assert (zarr_path / "row_hash_1" / "sequences" / ".zarray").exists()
-  assert (zarr_path / "row_hash_2" / "sequences" / ".zarray").exists()
+  assert (zarr_path / "zarr.json").exists()
+  assert (zarr_path / "row_hash_1" / "sequences" / "zarr.json").exists()
+  assert (zarr_path / "row_hash_2" / "sequences" / "zarr.json").exists()
+  seq_meta = json.loads((zarr_path / "row_hash_1" / "sequences" / "zarr.json").read_text(encoding="utf-8"))
+  assert seq_meta["zarr_format"] == 3
   np.testing.assert_array_equal(root_grp["row_hash_1"]["sequences"][:], seq_arr_1)
   np.testing.assert_array_equal(root_grp["row_hash_2"]["sequences"][:], seq_arr_2)
 
@@ -317,7 +320,7 @@ def test_campaign_sink_inspector(tmp_path: Path) -> None:
 
 
 def test_campaign_sink_zero_size_array_has_positive_chunks(tmp_path: Path) -> None:
-  """A zero-size array gets positive Zarr chunk sizes and no chunk file."""
+  """A zero-size array gets positive Zarr v3 chunk sizes and no chunk file."""
   sink = UnifiedCampaignSink(tmp_path / "zero_size", campaign_id="camp_zero")
   sink.write_arm_results(
     arm_id="thermo",
@@ -329,13 +332,14 @@ def test_campaign_sink_zero_size_array_has_positive_chunks(tmp_path: Path) -> No
   )
   metas = [
     path
-    for path in (tmp_path / "zero_size").rglob(".zarray")
+    for path in (tmp_path / "zero_size").rglob("zarr.json")
     if "ddg_double" in path.parent.name
   ]
   assert metas, "expected a committed ddg_double array"
   meta = json.loads(metas[0].read_text(encoding="utf-8"))
+  assert meta["zarr_format"] == 3
+  assert meta["node_type"] == "array"
   assert meta["shape"] == [0, 21, 21]
-  assert all(int(c) >= 1 for c in meta["chunks"])
-  assert not any(
-    child.name not in {".zarray", ".zattrs"} for child in metas[0].parent.iterdir()
-  )
+  chunk_shape = meta["chunk_grid"]["configuration"]["chunk_shape"]
+  assert all(int(c) >= 1 for c in chunk_shape)
+  assert not any(child.name != "zarr.json" for child in metas[0].parent.iterdir())

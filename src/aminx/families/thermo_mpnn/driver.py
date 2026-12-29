@@ -674,9 +674,8 @@ class ThermoMPNNDriver:
             amask = amask[0]
           sg_valid = amask[:, _ATOM37_SG_INDEX] > 0.0
         else:
-          sg_valid = (
-            np.all(np.isfinite(raw_coords[:, _ATOM37_SG_INDEX, :]), axis=-1)
-            & (seq_arr == THERMO_ALPHABET.index("C"))
+          sg_valid = np.all(np.isfinite(raw_coords[:, _ATOM37_SG_INDEX, :]), axis=-1) & (
+            seq_arr == THERMO_ALPHABET.index("C")
           )
         sg_coords[sg_valid] = raw_coords[sg_valid, _ATOM37_SG_INDEX, :]
       else:
@@ -755,9 +754,8 @@ class ThermoMPNNDriver:
             amask = amask[0]
           sg_valid = amask[:, _ATOM37_SG_INDEX] > 0.0
         else:
-          sg_valid = (
-            np.all(np.isfinite(coords37[:, _ATOM37_SG_INDEX, :]), axis=-1)
-            & (seq_arr == THERMO_ALPHABET.index("C"))
+          sg_valid = np.all(np.isfinite(coords37[:, _ATOM37_SG_INDEX, :]), axis=-1) & (
+            seq_arr == THERMO_ALPHABET.index("C")
           )
         sg_coords[sg_valid] = coords37[sg_valid, _ATOM37_SG_INDEX, :]
       prot_chain_ids = getattr(prot, "chain_ids", None)
@@ -1148,30 +1146,25 @@ class ThermoMPNNDriver:
     try:
       import zarr  # noqa: PLC0415
 
-      try:
-        grp = zarr.open_group(str(out_path), mode="w", zarr_format=2)
-      except TypeError:
-        grp = zarr.open_group(str(out_path), mode="w")
+      grp = zarr.open_group(str(out_path), mode="w", zarr_format=3)
       grp.attrs["family"] = self.family
       grp.attrs["structure_id"] = structure_id
       grp.attrs["alphabet"] = THERMO_ALPHABET
       for name, val in results.items():
         arr = np.asarray(val)
-        if hasattr(grp, "create_dataset"):
-          try:
-            grp.create_dataset(name, data=arr, overwrite=True)
-          except TypeError:
-            grp[name] = arr
-        else:
-          grp[name] = arr
+        grp.create_array(name, data=arr, overwrite=True)
     except Exception:  # noqa: BLE001
-      (out_path / ".zgroup").write_text(
-        json.dumps({"zarr_format": 2}, indent=2) + "\n",
-        encoding="utf-8",
-      )
-      (out_path / ".zattrs").write_text(
+      (out_path / "zarr.json").write_text(
         json.dumps(
-          {"family": self.family, "structure_id": structure_id, "alphabet": THERMO_ALPHABET},
+          {
+            "zarr_format": 3,
+            "node_type": "group",
+            "attributes": {
+              "family": self.family,
+              "structure_id": structure_id,
+              "alphabet": THERMO_ALPHABET,
+            },
+          },
           indent=2,
           sort_keys=True,
         )
@@ -1366,9 +1359,8 @@ class ThermoMPNNDriver:
       if sg_arr_np is None:
         seq_np = np.asarray(sequence, dtype=np.int32).reshape(-1)
         sg_arr_np = np.full((raw_coords_np.shape[0], 3), np.nan, dtype=np.float32)
-        sg_valid = (
-          np.all(np.isfinite(raw_coords_np[:, _ATOM37_SG_INDEX, :]), axis=-1)
-          & (seq_np == THERMO_ALPHABET.index("C"))
+        sg_valid = np.all(np.isfinite(raw_coords_np[:, _ATOM37_SG_INDEX, :]), axis=-1) & (
+          seq_np == THERMO_ALPHABET.index("C")
         )
         sg_arr_np[sg_valid] = raw_coords_np[sg_valid, _ATOM37_SG_INDEX, :]
       coords = jnp.asarray(raw_coords_np[:, (0, 1, 2, 4), :])

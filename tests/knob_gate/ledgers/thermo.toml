@@ -10,4 +10,5 @@
 # f64 7e-15 to 1e-14, f32 5.9e-6 to 1.3e-5, wt_self 0, order_invariance 0, neg_ctrl_min 0.52.
 # float16 is reported, not graded: float16_within_v1_band False (v1 0.0278, v2 0.0181, double 0.0078; Pearson r >= 0.99998).
 # Re-recorded 261117 at 2df36dac (main after #291/#292 edited scoped paths and re-staled every row) via the full launch_wave.sh wave; verify_wave.py: every step 1c condition PASS, clean tree. Previous run b1c8aa4c stays on record.
-bth_run_id = "34613bef-8868-4f92-bd82-269b3f2a0f59"
+# Re-recorded 261216 at 0db18ac7 (main after GitHub PR 338 + PR 355; CPU-pinned, BTH_PARITY_STORE=~/.aminx/parity_store), clean tree, outcome pass, 4/4 mutants tripped, f64 6.7e-15 to 9.3e-15, f32 6.9e-6 to 1.05e-5, wt_self 0, order_invariance 0, neg_ctrl_min 0.518; verify_wave.py --family thermo: 17/17 step-1c conditions PASS (121 loaded files inside closure). Previous run 34613bef stays on record.
+bth_run_id = "de02108e-034f-4555-b57c-6e35f72d12b1"

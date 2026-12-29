@@ -11,6 +11,8 @@ from typing import Literal, overload
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
+from alphex import Policy, known, perm
 from jaxtyping import Array, Float, Int
 
 # Upstream 21-state Potts slice indices out of 32 AF3 tokens:
@@ -20,21 +22,20 @@ POTTS_AF3_TOKEN_IDXS: tuple[int, ...] = (*range(20), 31)
 _POTTS_AF3_IDXS_ARR: jax.Array = jnp.array(POTTS_AF3_TOKEN_IDXS, dtype=jnp.int32)
 
 # AF3 20-AA order + GAP: "ARNDCQEGHILKMFPSTWYVX" (where slot 20 is GAP/X)
-CALIBY21_ALPHABET: str = "ARNDCQEGHILKMFPSTWYVX"
+CALIBY21_ALPHABET: str = f"{known.AF_X_21.symbols}X"
 # Aminx canonical 21-AA order: "ACDEFGHIKLMNPQRSTVWYX"
-AMINX21_ALPHABET: str = "ACDEFGHIKLMNPQRSTVWYX"
+AMINX21_ALPHABET: str = f"{known.MPNN_X_21.symbols}X"
+
+_AMINX_TO_CALIBY_NP = perm(known.MPNN_X_21, known.AF_X_21, policy=Policy.RAISE, dtype=np.int32)
+_CALIBY_TO_AMINX_NP = perm(known.AF_X_21, known.MPNN_X_21, policy=Policy.RAISE, dtype=np.int32)
 
 # Index permutation mapping Aminx 21-token index -> Caliby 21-token index
-AMINX21_TO_CALIBY21_IDXS: tuple[int, ...] = tuple(
-  CALIBY21_ALPHABET.index(ch) for ch in AMINX21_ALPHABET
-)
+AMINX21_TO_CALIBY21_IDXS: tuple[int, ...] = tuple(int(i) for i in _AMINX_TO_CALIBY_NP)
 # Index permutation mapping Caliby 21-token index -> Aminx 21-token index
-CALIBY21_TO_AMINX21_IDXS: tuple[int, ...] = tuple(
-  AMINX21_ALPHABET.index(ch) for ch in CALIBY21_ALPHABET
-)
+CALIBY21_TO_AMINX21_IDXS: tuple[int, ...] = tuple(int(i) for i in _CALIBY_TO_AMINX_NP)
 
-_AMINX_TO_CALIBY_ARR: jax.Array = jnp.array(AMINX21_TO_CALIBY21_IDXS, dtype=jnp.int32)
-_CALIBY_TO_AMINX_ARR: jax.Array = jnp.array(CALIBY21_TO_AMINX21_IDXS, dtype=jnp.int32)
+_AMINX_TO_CALIBY_ARR: jax.Array = jnp.asarray(_AMINX_TO_CALIBY_NP, dtype=jnp.int32)
+_CALIBY_TO_AMINX_ARR: jax.Array = jnp.asarray(_CALIBY_TO_AMINX_NP, dtype=jnp.int32)
 
 
 def _linear(layer: eqx.nn.Linear, x: Float[Array, "... I"]) -> Float[Array, "... O"]:

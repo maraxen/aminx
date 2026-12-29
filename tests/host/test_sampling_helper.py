@@ -415,6 +415,73 @@ class TestLoadLigandContextFileKeyedFormat:
           batch_structure_ids=None,
       )
 
+  def test_allow_extra_structure_ids_selects_requested_keyed_subset(self, tmp_path: Path):
+    """Shared multi-structure keyed npz is accepted when opt-in allows extra entries (#4171)."""
+    seq_len, atoms = 4, 3
+    rng = np.random.default_rng(13)
+    tensors_a = _make_ligand_tensors(rng, seq_len, atoms)
+    tensors_b = _make_ligand_tensors(rng, seq_len, atoms + 2)
+    path = tmp_path / "shared_ligand_context.npz"
+    _write_keyed_npz(path, {"struct_a": tensors_a, "struct_b": tensors_b})
+
+    Y, Y_t, Y_m = _load_ligand_context_file(
+        path,
+        canonical_structure_ids=["struct_a"],
+        batch_structure_ids=["struct_a"],
+        allow_extra_structure_ids=True,
+    )
+
+    assert Y.shape == (1, seq_len, atoms, 3)
+    np.testing.assert_array_equal(np.asarray(Y[0]), tensors_a["Y"])
+    np.testing.assert_array_equal(np.asarray(Y_t[0]), tensors_a["Y_t"])
+    np.testing.assert_array_equal(np.asarray(Y_m[0]), tensors_a["Y_m"])
+
+  def test_allow_extra_structure_ids_still_rejects_missing_and_unexpected_keys(self, tmp_path: Path):
+    seq_len, atoms = 4, 3
+    rng = np.random.default_rng(14)
+    tensors_a = _make_ligand_tensors(rng, seq_len, atoms)
+    tensors_b = _make_ligand_tensors(rng, seq_len, atoms)
+    path = tmp_path / "shared_missing.npz"
+    _write_keyed_npz(path, {"struct_a": tensors_a, "struct_b": tensors_b})
+
+    with pytest.raises(ValueError, match="missing canonical structure IDs"):
+      _load_ligand_context_file(
+          path,
+          canonical_structure_ids=["struct_a", "struct_c"],
+          batch_structure_ids=None,
+          allow_extra_structure_ids=True,
+      )
+
+    bad_path = tmp_path / "shared_unexpected.npz"
+    np.savez(
+        bad_path,
+        **{
+            "struct_a::Y": tensors_a["Y"],
+            "struct_a::Y_t": tensors_a["Y_t"],
+            "struct_a::Y_m": tensors_a["Y_m"],
+            "rogue_key": np.zeros((1,), dtype=np.float32),
+        },
+    )
+    with pytest.raises(ValueError, match="unsupported keys"):
+      _load_ligand_context_file(
+          bad_path,
+          canonical_structure_ids=["struct_a"],
+          batch_structure_ids=None,
+          allow_extra_structure_ids=True,
+      )
+
+    incomplete = _make_ligand_tensors(rng, seq_len, atoms)
+    del incomplete["Y_m"]
+    incomplete_path = tmp_path / "shared_incomplete.npz"
+    _write_keyed_npz(incomplete_path, {"struct_a": incomplete, "struct_b": tensors_b})
+    with pytest.raises(ValueError, match="missing keyed tensors"):
+      _load_ligand_context_file(
+          incomplete_path,
+          canonical_structure_ids=["struct_a"],
+          batch_structure_ids=None,
+          allow_extra_structure_ids=True,
+      )
+
 
 class TestLoadLigandContextFileLegacyFormat:
   """Legacy npz format: flat 'Y'/'Y_t'/'Y_m' arrays + a parallel 'structure_ids' array.
@@ -483,6 +550,41 @@ class TestLoadLigandContextFileLegacyFormat:
           path,
           canonical_structure_ids=["struct_a", "struct_c"],
           batch_structure_ids=None,
+      )
+
+  def test_allow_extra_structure_ids_selects_requested_legacy_subset(self, tmp_path: Path):
+    """Legacy flat npz honors allow_extra_structure_ids=True while rejecting missing IDs."""
+    seq_len, atoms = 4, 3
+    rng = np.random.default_rng(17)
+    Y = rng.standard_normal((2, seq_len, atoms, 3)).astype(np.float32)
+    Y_t = rng.integers(1, 20, size=(2, seq_len, atoms)).astype(np.int64)
+    Y_m = np.ones((2, seq_len, atoms), dtype=np.float32)
+    path = tmp_path / "legacy_shared.npz"
+    np.savez(
+        path,
+        Y=Y,
+        Y_t=Y_t,
+        Y_m=Y_m,
+        structure_ids=np.array(["struct_a", "struct_b"]),
+    )
+
+    out_Y, out_Y_t, out_Y_m = _load_ligand_context_file(
+        path,
+        canonical_structure_ids=["struct_b"],
+        batch_structure_ids=["struct_b"],
+        allow_extra_structure_ids=True,
+    )
+    assert out_Y.shape == (1, seq_len, atoms, 3)
+    np.testing.assert_array_equal(np.asarray(out_Y[0]), Y[1])
+    np.testing.assert_array_equal(np.asarray(out_Y_t[0]), Y_t[1])
+    np.testing.assert_array_equal(np.asarray(out_Y_m[0]), Y_m[1])
+
+    with pytest.raises(ValueError, match="missing canonical structure IDs"):
+      _load_ligand_context_file(
+          path,
+          canonical_structure_ids=["struct_c"],
+          batch_structure_ids=None,
+          allow_extra_structure_ids=True,
       )
 
 

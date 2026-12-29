@@ -20,14 +20,15 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import numpy as np
+from alphex import Policy, convert, known, perm
 
 logger = logging.getLogger(__name__)
 
-# Standard biomolecular alphabets (21 characters)
-MPNN_ALPHABET: str = "ACDEFGHIKLMNPQRSTVWYX"
-AF2_ALPHABET: str = "ARNDCQEGHILKMFPSTWYVX"
-AF2_TO_MPNN: np.ndarray = np.array([MPNN_ALPHABET.index(c) for c in AF2_ALPHABET], dtype=np.int64)
-MPNN_TO_AF2: np.ndarray = np.array([AF2_ALPHABET.index(c) for c in MPNN_ALPHABET], dtype=np.int64)
+# Standard biomolecular alphabets (21 characters), derived from alphex.
+MPNN_ALPHABET: str = f"{known.MPNN_X_21.symbols}X"
+AF2_ALPHABET: str = f"{known.AF_X_21.symbols}X"
+AF2_TO_MPNN: np.ndarray = perm(known.AF_X_21, known.MPNN_X_21, policy=Policy.RAISE, dtype=np.int64)
+MPNN_TO_AF2: np.ndarray = perm(known.MPNN_X_21, known.AF_X_21, policy=Policy.RAISE, dtype=np.int64)
 
 # Try importing standard domain protocol and dataclasses from xtrax.eda.campaign
 try:
@@ -468,7 +469,7 @@ class AminxDomainPlugin:
           aa = np.asarray(p.aatype).astype(int)
           resnum = np.asarray(p.residue_index).astype(int)
           chain = np.asarray(p.chain_index).astype(int)
-          mpnn_tokens = AF2_TO_MPNN[aa]
+          mpnn_tokens = convert(aa, known.AF_X_21, known.MPNN_X_21, policy=Policy.RAISE)
           native_str = "".join(MPNN_ALPHABET[tok] for tok in mpnn_tokens)
           try:
             proxide_ver = importlib.metadata.version("proxide")

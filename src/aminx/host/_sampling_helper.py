@@ -126,6 +126,7 @@ def _load_ligand_context_file(
   *,
   canonical_structure_ids: Sequence[str] | None,
   batch_structure_ids: Sequence[str] | None,
+  allow_extra_structure_ids: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
   # Host (numpy) arrays: converting here, at the file's raw atom count, would compile a device
   # conversion per raw shape; _prepare_ligand_context pads first, then converts (#3510).
@@ -157,11 +158,14 @@ def _load_ligand_context_file(
       canonical_id_set = set(canonical_ids)
       missing_ids = sorted(canonical_id_set - payload_ids)
       extra_ids = sorted(payload_ids - canonical_id_set)
-      if missing_ids or extra_ids:
-        msg = (
-          "Ligand context keys must exactly match canonical structure IDs. "
-          f"missing keys: {missing_ids}; extra keys: {extra_ids}."
-        )
+      if missing_ids or (not allow_extra_structure_ids and extra_ids):
+        if allow_extra_structure_ids:
+          msg = f"Ligand context keys are missing canonical structure IDs: {missing_ids}."
+        else:
+          msg = (
+            "Ligand context keys must exactly match canonical structure IDs. "
+            f"missing keys: {missing_ids}; extra keys: {extra_ids}."
+          )
         raise ValueError(msg)
       unexpected_keys = sorted(set(npz_data.files) - parsed_keys)
       if unexpected_keys:
@@ -228,11 +232,14 @@ def _load_ligand_context_file(
     canonical_id_set = set(canonical_ids)
     missing_ids = sorted(canonical_id_set - payload_id_set)
     extra_ids = sorted(payload_id_set - canonical_id_set)
-    if missing_ids or extra_ids:
-      msg = (
-        "Ligand context keys must exactly match canonical structure IDs. "
-        f"missing keys: {missing_ids}; extra keys: {extra_ids}."
-      )
+    if missing_ids or (not allow_extra_structure_ids and extra_ids):
+      if allow_extra_structure_ids:
+        msg = f"Ligand context keys are missing canonical structure IDs: {missing_ids}."
+      else:
+        msg = (
+          "Ligand context keys must exactly match canonical structure IDs. "
+          f"missing keys: {missing_ids}; extra keys: {extra_ids}."
+        )
       raise ValueError(msg)
 
     id_to_index = {structure_id: idx for idx, structure_id in enumerate(payload_ids)}
@@ -268,6 +275,7 @@ def _prepare_ligand_context(
   batch_structure_ids: Sequence[str] | None = None,
   *,
   ablate_ligand: bool | None = None,
+  allow_extra_structure_ids: bool = False,
 ) -> dict[str, jax.Array | None]:
   """Build the ligand/side-chain tensors a LigandMPNN bundle consumes.
 
@@ -305,6 +313,7 @@ def _prepare_ligand_context(
       spec.ligand_context_path,
       canonical_structure_ids=canonical_structure_ids,
       batch_structure_ids=batch_structure_ids,
+      allow_extra_structure_ids=allow_extra_structure_ids,
     )
     Y = file_Y
     Y_t = file_Y_t

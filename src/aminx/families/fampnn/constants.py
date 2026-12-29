@@ -8,65 +8,26 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+from alphex import Policy, known, perm
 
 # FAMPNN 21-token order (AlphaFold restypes + 'X'):
 # 0:A, 1:R, 2:N, 3:D, 4:C, 5:Q, 6:E, 7:G, 8:H, 9:I,
 # 10:L, 11:K, 12:M, 13:F, 14:P, 15:S, 16:T, 17:W, 18:Y, 19:V, 20:X
-FAMPNN_ALPHABET: str = "ARNDCQEGHILKMFPSTWYVX"
+FAMPNN_ALPHABET: str = f"{known.AF_X_21.symbols}X"
 # Aminx canonical 21-token alphabetical order:
-AMINX_ALPHABET: str = "ACDEFGHIKLMNPQRSTVWYX"
+AMINX_ALPHABET: str = f"{known.MPNN_X_21.symbols}X"
+
+_AMINX_TO_FAMPNN_NP = perm(known.MPNN_X_21, known.AF_X_21, policy=Policy.RAISE, dtype=np.int32)
+_FAMPNN_TO_AMINX_NP = perm(known.AF_X_21, known.MPNN_X_21, policy=Policy.RAISE, dtype=np.int32)
 
 # Index of each Aminx token in FAMPNN_ALPHABET (maps Aminx sequence -> FAMPNN sequence)
-AMINX_TO_FAMPNN_PERM: tuple[int, ...] = (
-  0,
-  4,
-  3,
-  6,
-  13,
-  7,
-  8,
-  9,
-  11,
-  10,
-  12,
-  2,
-  14,
-  5,
-  1,
-  15,
-  16,
-  19,
-  17,
-  18,
-  20,
-)
+AMINX_TO_FAMPNN_PERM: tuple[int, ...] = tuple(int(i) for i in _AMINX_TO_FAMPNN_NP)
 # Index of each FAMPNN token in AMINX_ALPHABET (maps FAMPNN sequence -> Aminx sequence)
-FAMPNN_TO_AMINX_PERM: tuple[int, ...] = (
-  0,
-  14,
-  11,
-  2,
-  1,
-  13,
-  3,
-  5,
-  6,
-  7,
-  9,
-  8,
-  10,
-  4,
-  12,
-  15,
-  16,
-  18,
-  19,
-  17,
-  20,
-)
+FAMPNN_TO_AMINX_PERM: tuple[int, ...] = tuple(int(i) for i in _FAMPNN_TO_AMINX_NP)
 
-AMINX_TO_FAMPNN_ARR: jax.Array = jnp.array(AMINX_TO_FAMPNN_PERM, dtype=jnp.int32)
-FAMPNN_TO_AMINX_ARR: jax.Array = jnp.array(FAMPNN_TO_AMINX_PERM, dtype=jnp.int32)
+AMINX_TO_FAMPNN_ARR: jax.Array = jnp.asarray(_AMINX_TO_FAMPNN_NP, dtype=jnp.int32)
+FAMPNN_TO_AMINX_ARR: jax.Array = jnp.asarray(_FAMPNN_TO_AMINX_NP, dtype=jnp.int32)
 
 # 33 non-backbone Atom37 indices (excludes N=0, CA=1, C=2, O=4)
 NON_BB_IDXS: tuple[int, ...] = (
