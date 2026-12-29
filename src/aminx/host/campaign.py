@@ -76,8 +76,8 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # Epoch 7: ``altloc`` is honoured. (6 also stamped an intermediate state with other multi-state
 # numerics, so it is not used.) Before, the run path kept the last position of every atom with
 # alternate locations while the spec said "first", so no earlier stamp may stand for "first".
-# The same epoch covers the multi-state fixes: a non-identity ``state_position_map`` reaches each
-# state's decoder, means skip states that lack a position, the score and integer ties use the
+# The same epoch covers the multi-state fixes: a ``state_position_map`` that renumbers or drops a
+# residue reaches each state's decoder, means skip states that lack a position, the score and integer ties use the
 # reference order, bucket padding no longer joins padded positions to a tie group, and fused
 # sampling honours ``wave`` and ``decoding_order_fn``.
 SAMPLING_NUMERICS_EPOCH = 7

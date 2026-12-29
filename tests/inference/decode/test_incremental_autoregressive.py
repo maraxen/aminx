@@ -453,7 +453,7 @@ def test_non_identity_frame_under_sample_vmap_falls_back(model) -> None:
   run = lambda inc: eqx.filter_jit(_sample_vmapped_fn(model, inc))(keys, enc, bundle, config)  # noqa: E731
   full = run("off")
   _assert_same(full, run("auto"))
-  with pytest.raises(Exception, match="identity state_position_map"):
+  with pytest.raises(Exception, match="neither renumbers nor drops"):
     jax.block_until_ready(run("force"))
 
 

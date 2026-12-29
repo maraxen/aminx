@@ -32,13 +32,14 @@
   results do not change. In autoregressive output, padded positions are now undrawn (-1).
 - **Fused multi-state sampling uses a supplied `wave`.** It was ignored, and each sample drew its
   own order. Campaign manifests cannot carry a wave and planning still refuses one.
-- **A non-identity `state_position_map` now reaches the decoder of each state.** The sequence and
+- **A `state_position_map` that renumbers or drops a residue now reaches the decoder of each
+  state.** The sequence and
   visibility mask are in reference order, but each state's neighbour indices are in its own, so a
   state stored in another order was decoded against the wrong tokens (autoregressive and
   conditional). `mbr_rerank` ignored the map altogether. The fault was introduced while the
   version was 0.1.0a12 (`mbr_rerank`: 0.1.0a11); the tagged releases from v0.1.0a28 to v0.6.2 have
   it, and no release has handled this route correctly. Sampling, scoring and reranking results for
-  non-identity maps all change; recompute earlier ones. Identity maps give the same bytes as before.
+  such maps all change; recompute earlier ones. Identity maps give the same bytes as before.
   - This includes maps that are the identity apart from -1 at interior positions. A residue that
     no reference position refers to now contributes its backbone and no sequence; before, it was
     given the reference token at its own index.
@@ -96,7 +97,8 @@
   epoch) into its identity, so changed units go to new stores and old ones are kept. A run with an
   `aminx` unit function is refused, before anything is skipped or moved, when a row lacks that
   hash or records another one, as every manifest saved before this change does. Call
-  `attach_client_input_hashes` on the manifest again, or use a new output folder. The check wraps
+  `attach_client_input_hashes` on the manifest again; a new output folder alone does not help,
+  because the rows still lack the hash. The check wraps
   the `xtrax` executors when `aminx.host.xtrax_campaign` is imported. A Slurm submission checks the
   function named by `fn_spec`, which is what its tasks run. For a function that cannot be
   imported or looked into (your own wrapper, say), a finished `aminx` row is refused unless its
@@ -106,7 +108,8 @@
   - If you resume another package's campaign whose backend has an `aminx` name (`proteinmpnn`,
     say) in a process that imported `aminx.host.xtrax_campaign`, finished units are refused though
     they are not `aminx`'s. Nothing is moved or deleted. Resume it in a process that does not
-    import that module, or use a new output folder.
+    import that module. A new output folder only helps for one run: the next resume there is
+    refused again.
   - If your unit function imports `aminx` only inside its body, the check is not yet installed
     when the run starts, so finished units are skipped unchecked. Import
     `aminx.host.xtrax_campaign` at the top of the module that starts the run, and of the module

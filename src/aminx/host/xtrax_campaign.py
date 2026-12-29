@@ -1201,7 +1201,7 @@ class AminxCampaignUnitFn:
       f"ManifestRow({row.job_id!r}) records {what}: it was not planned for these settings, "
       "inputs and numerics, and an output already stored for it is not reused or changed. "
       "Call attach_client_input_hashes on the manifest and run the result (units go to new "
-      "stores), or use a new output folder."
+      "stores). A new output folder alone does not help: the rows would still be refused."
     )
     raise InputHashMismatchError(msg)
 
@@ -1308,10 +1308,10 @@ def _refuse_finished_stale(
         f"{f'numerics epoch {epoch}' if epoch else 'no numerics epoch'}, not "
         f"{campaign_rules.SAMPLING_NUMERICS_EPOCH}, and {store} is finished, so it would be "
         "reused. It is left as it is. For aminx rows, call attach_client_input_hashes on the "
-        "manifest and run the result (units go to new stores), or use a new output folder. If "
-        "these rows belong to another package that shares a backend name with aminx, attaching "
-        "does not apply: use a new output folder, or do not import aminx.host.xtrax_campaign in "
-        "the process that resumes them."
+        "manifest and run the result (units go to new stores); a new output folder works for "
+        "one run only, and the next resume there is refused again. If these rows belong to "
+        "another package that shares a backend name with aminx, attaching does not apply: "
+        "resume them in a process that does not import aminx.host.xtrax_campaign."
       )
       raise InputHashMismatchError(msg)
 

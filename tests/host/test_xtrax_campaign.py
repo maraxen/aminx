@@ -1094,7 +1094,7 @@ def test_resuming_an_old_manifest_is_refused_not_reused(
   manifest = _folder_from_the_old_rules(tmp_path, monkeypatch)
   before = _stores(tmp_path)
 
-  with pytest.raises(legacy_campaign.InputHashMismatchError, match="new output folder|replan"):
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="attach_client_input_hashes"):
     LocalSequentialExecutor(cache_dir="off").run(
       manifest, make_aminx_unit_fn(sample_fn=_fail_if_computed), output_dir=str(tmp_path),
     )
@@ -1279,7 +1279,29 @@ def test_the_refusal_says_what_helps_another_packages_rows(
     )
   message = str(caught.value)
   assert "another package" in message
-  assert "do not import aminx.host.xtrax_campaign" in message
+  assert "resume them in a process that does not import aminx.host.xtrax_campaign" in message
+  assert "a new output folder works for one run only" in message
+
+
+def test_a_new_folder_helps_rows_without_a_key_for_one_run_only(tmp_path: Path) -> None:
+  manifest = plan_campaign(_stale_campaign_spec())
+
+  def _own_unit(row: ManifestRow) -> None:
+    zarr.open_group(row.output_locator, mode="w").attrs["own"] = True
+
+  executor = LocalSequentialExecutor(cache_dir="off")
+  first = executor.run(manifest, _own_unit, output_dir=str(tmp_path))
+  assert first.completed_units == len(manifest.rows)
+  with pytest.raises(legacy_campaign.InputHashMismatchError):
+    executor.run(manifest, _own_unit, output_dir=str(tmp_path))
+
+
+def test_a_new_folder_does_not_help_the_aminx_unit_with_an_unattached_row(tmp_path: Path) -> None:
+  manifest = plan_campaign(_stale_campaign_spec())
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="new output folder alone does not"):
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest, make_aminx_unit_fn(sample_fn=_fail_if_computed), output_dir=str(tmp_path),
+    )
 
 
 @pytest.mark.parametrize(

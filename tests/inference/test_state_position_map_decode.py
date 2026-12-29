@@ -200,13 +200,13 @@ def _decoder(  # noqa: ANN202
 @pytest.mark.parametrize("failed_check", ["raise", "mark_output_caller_must_check"])
 def test_force_refuses_a_concrete_reordered_state(model: Aminx, failed_check: str) -> None:
   run, position_map = _forced(model, np.arange(LENGTH)[::-1].copy(), failed_check)
-  with pytest.raises(ValueError, match="identity state_position_map"):
+  with pytest.raises(ValueError, match="neither renumbers nor drops"):
     run(position_map)
 
 
 def test_force_refuses_a_traced_reordered_state(model: Aminx) -> None:
   run, position_map = _forced(model, np.arange(LENGTH)[::-1].copy(), "raise")
-  with pytest.raises(Exception, match="identity state_position_map"):
+  with pytest.raises(Exception, match="neither renumbers nor drops"):
     jax.block_until_ready(jax.jit(run)(position_map))
   marking, position_map = _forced(
     model, np.arange(LENGTH)[::-1].copy(), "mark_output_caller_must_check",
@@ -251,9 +251,9 @@ def test_force_refuses_a_map_that_drops_a_present_residue(model: Aminx) -> None:
   states = _short_second_state()
   states[1][3][2] = -1  # residue 2 of the second state exists, so this is not padding
   run, position_map = _decoder(model, states, "force")
-  with pytest.raises(ValueError, match="identity state_position_map"):
+  with pytest.raises(ValueError, match="neither renumbers nor drops"):
     run(position_map)
-  with pytest.raises(Exception, match="identity state_position_map"):
+  with pytest.raises(Exception, match="neither renumbers nor drops"):
     jax.block_until_ready(jax.jit(run)(position_map))
 
 

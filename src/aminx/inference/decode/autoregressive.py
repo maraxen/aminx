@@ -75,13 +75,13 @@ UNDRAWN_TOKEN = -1
 INVALID_TOKEN = -128
 _FailedCheck = Literal["raise", "mark_output_caller_must_check"]
 _WAVE_REFUSAL = (
-  "A wave of this schedule holds model neighbours, or the states are not in one numbering "
-  "(state_position_map). Build the schedule with at least the model's k_neighbors, or "
+  "A wave of this schedule holds model neighbours, or state_position_map renumbers or drops a "
+  "residue. Build the schedule with at least the model's k_neighbors, or "
   "decode one tie group per wave."
 )
 _FORCE_REFUSAL = (
-  'incremental="force" needs an identity state_position_map (-1 only on padding); use '
-  'incremental="auto" or "off".'
+  'incremental="force" needs a state_position_map that neither renumbers nor drops a '
+  'residue; use incremental="auto" or "off".'
 )
 
 _N_TOKENS = 21
@@ -592,7 +592,7 @@ class AutoregressiveDecode(eqx.Module):
       otherwise ``incremental="auto"`` falls back to ``run_full()``.
   failed_check : str = eqx.field(static=True, default="raise")
       What happens when a check that depends on traced data fails (a multi-group wave holding
-      model neighbours; ``incremental="force"`` with a non-identity map). ``"raise"`` raises at
+      model neighbours; ``incremental="force"`` with a map that renumbers or drops a residue). ``"raise"`` raises at
       run time through a host callback, which ``jax.export`` cannot serialise.
       ``"mark_output_caller_must_check"`` adds no callback, for export: **nothing is raised**;
       every token becomes ``INVALID_TOKEN`` (-128) and every logit NaN, and the caller must
