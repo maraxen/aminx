@@ -32,6 +32,7 @@ from array_record.python.array_record_module import (  # type: ignore[unresolved
   ArrayRecordWriter,
 )
 
+from aminx.io.altloc import check_altloc
 from aminx.io.parsing import parse_structure
 
 # Patch msgpack to handle numpy arrays
@@ -61,9 +62,11 @@ class PreprocessingSpecification:
   estat_noise_mode: Literal["direct", "thermal"] = "direct"
   vdw_noise: float | Sequence[float] | None = None
   vdw_noise_mode: Literal["direct", "thermal"] = "direct"
+  altloc: Literal["first", "occupancy", "all"] = "first"
 
   def __post_init__(self) -> None:
     """Set dependent paths."""
+    check_altloc(self.altloc)
     object.__setattr__(self, "metadata_file", self.output_file.with_suffix(".jsonl"))
     object.__setattr__(self, "index_file", self.output_file.with_suffix(".index"))
     object.__setattr__(self, "temp_dir", self.output_file.parent / f"tmp_{self.output_file.stem}")
@@ -93,6 +96,7 @@ def _worker_process_protein(
       compute_vdw=spec.compute_lj,
       compute_electrostatics=spec.compute_estat,
       force_field=spec.force_field,
+      altloc=spec.altloc,
     )
 
     # Physics features are computed by proxide separately

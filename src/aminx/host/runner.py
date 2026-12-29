@@ -294,7 +294,8 @@ def sample(
         model : int, optional
             Model number to load. If None, all models used.
         altloc : str, optional
-            Alternate location identifier.
+            Which alternate location to read: ``"first"`` (default), ``"occupancy"`` or
+            ``"all"``.
         model_version : str, optional
             Model version (e.g., 'proteinmpnn_v1').
         model_weights : str, optional

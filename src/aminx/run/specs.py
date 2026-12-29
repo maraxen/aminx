@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO, cast
 
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, ModelFamily, validate_model_family
+from aminx.io.altloc import check_altloc
 from aminx.io.proxide_fetch import InputResolutionError
 from aminx.io.weights import family_checkpoints, get_topology_for_checkpoint
 from aminx.model.versions import MODEL_VERSION, MODEL_WEIGHTS
@@ -179,7 +180,13 @@ class RunSpecification:
       random_seed: The random seed to use (default is 42).
       chain_id: An optional chain ID to use (default is None).
       model: An optional model ID to use (default is None).
-      altloc: The alternate location to use (default is "first").
+      altloc: Which position to read for an atom listed at several alternate locations.
+        ``"first"`` (default): the first line in the file, per atom, as the reference
+        ProteinMPNN does, so the atoms of one residue can come from different conformers.
+        ``"occupancy"``: the highest occupancy (ties: lower B-factor, then earlier line).
+        ``"all"``: leave the file alone; atom37 has one slot per protein atom, so the last
+        line fills it. :mod:`aminx.io.altloc` states what happens when the alternates are
+        different amino acids. Any other value raises ``ValueError``.
       decoding_order_fn: An optional function to generate the decoding order (default is None).
       decoding_order_seed: If set, every sample decodes in the order drawn from this seed alone
         (independent of the row hash and the sample key), so rows with the same seed share one
@@ -255,7 +262,7 @@ class RunSpecification:
   random_seed: int = 42
   chain_id: Sequence[str] | str | None = None
   model: int | None = None
-  altloc: Literal["first", "all"] = "first"
+  altloc: Literal["first", "occupancy", "all"] = "first"
   decoding_order_fn: DecodingOrderFn | None = None
   decoding_order_seed: int | None = None
   fixed_position_context: str = "random_order"
@@ -362,6 +369,10 @@ class RunSpecification:
     # An unknown family must fail here, not fall through to the stock MPNN path (#2484).
     if self.model_family is not None:
       validate_model_family(self.model_family)
+
+    if self.altloc is None:
+      object.__setattr__(self, "altloc", "first")
+    check_altloc(self.altloc)
 
     # Default once, here. ``None`` is the unset sentinel; 0 is a real seed. Every later
     # reader uses ``run_spec.sampling.random_seed`` with no ``or`` fallback.

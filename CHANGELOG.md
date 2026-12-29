@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`altloc="first"` now reads the first position in the file.** The loader behind `sample`, `score`, `inspect`, `jacobian` and training ignored the setting and kept the *last* line of an atom listed at several alternate locations. Results change for structure files with alternate locations; files without them parse as before. `first` is per atom, as in the reference ProteinMPNN parser. When the alternates are different amino acids, the residue keeps the first line's name, N/CA/C/O are taken per atom from the first line, and the other residue's side chain is dropped.
+
+### Added
+
+- `altloc="occupancy"` (highest occupancy; ties: lower B-factor, then earlier line) on the specifications, spec JSON, `--altloc` and `PreprocessingSpecification` (which now defaults to `first`; it read highest occupancy before). `parse_structure` accepts `altloc` and keeps `occupancy` as its default. An unknown value raises `ValueError`. `all` leaves the file alone (one slot per protein atom, so the last line fills it). See `aminx.io.altloc`.
+
 ## 0.6.2 (2026-12-10)
 
 ### Added

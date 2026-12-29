@@ -21,6 +21,7 @@ from proxide.ops.dataset import create_protein_dataset
 from xtrax import jax_cache
 
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, FAMILY_DRIVERS, validate_model_family
+from aminx.io.altloc import altloc_resolved_inputs
 from aminx.io.charmm import normalized_charmm_inputs
 from aminx.io.parsing.dispatch import (
   MODIFIED_RESIDUE_TYPING,
@@ -168,10 +169,19 @@ def prep_protein_stream_and_model(
   """
   parse_kwargs = _proxide_parse_kwargs(spec)
   ram_mb, workers, buf = proxide_dataset_resource_kwargs(spec, context="inference")
-  with normalized_charmm_inputs(
-    _loader_inputs(spec.inputs),
-    chain_id=parse_kwargs.get("chain_id"),
-  ) as (loader_inputs, norm_chain_id):
+  # proxide's loader ignores ``altloc``, so alternates are resolved in the text it reads.
+  # A preprocessed input is an array record, not a structure file.
+  altloc = "all" if spec.use_preprocessed else spec.altloc
+  with (
+    normalized_charmm_inputs(
+      _loader_inputs(spec.inputs),
+      chain_id=parse_kwargs.get("chain_id"),
+    ) as (normalized_inputs, normalized_chain_id),
+    altloc_resolved_inputs(normalized_inputs, normalized_chain_id, altloc) as (
+      loader_inputs,
+      norm_chain_id,
+    ),
+  ):
     if norm_chain_id is not parse_kwargs.get("chain_id"):
       parse_kwargs = {**parse_kwargs, "chain_id": norm_chain_id}
     protein_iterator = create_protein_dataset(

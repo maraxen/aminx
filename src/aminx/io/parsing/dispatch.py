@@ -21,6 +21,7 @@ from typing import Any
 from proxide import OutputSpec
 from proxide.core.containers import Protein
 
+from aminx.io.altloc import altloc_resolved_path, check_altloc
 from aminx.io.charmm import normalized_charmm_path
 
 # How proxide types a modified residue that is chemically a standard one (MSE, selenomethionine).
@@ -70,13 +71,20 @@ def _output_spec(k_neighbors: int, kwargs: dict[str, Any]) -> OutputSpec:
 def parse_structure(
   file_path: str | Path,
   k_neighbors: int = 48,
+  *,
+  altloc: str = "occupancy",
   **kwargs: Any,  # noqa: ANN401
 ) -> Protein:
   """Parse structure using proxide with customized OutputSpec.
 
   This wrapper enables RBF compilation and ensures Atom37-compatible
   Atom ordering.
+
+  ``altloc`` picks among an atom's alternate locations: ``"occupancy"`` (default here),
+  ``"first"`` (the run specification's default, the reference ProteinMPNN rule) or ``"all"``.
+  :mod:`aminx.io.altloc` states each rule. Any other value raises ``ValueError``.
   """
+  check_altloc(altloc)
   spec = _output_spec(k_neighbors, kwargs)
 
   # Prefer legacy rust module when present, then proxide's current backend path,
@@ -100,9 +108,17 @@ def parse_structure(
       )
       raise ModuleNotFoundError(msg) from exc
 
-  with normalized_charmm_path(file_path) as (resolved_path, was_normalized):
-    protein = _parse_structure(resolved_path, spec=spec)
-  if was_normalized and getattr(protein, "source", None) == str(resolved_path):
+  with (
+    normalized_charmm_path(file_path) as (normalized_path, was_normalized),
+    altloc_resolved_path(normalized_path, altloc) as (resolved_path, was_resolved),
+  ):
+    # Alternates are already resolved above; proxide's own pass must not choose differently.
+    protein = _parse_structure(
+      resolved_path,
+      spec=spec,
+      altloc="occupancy" if altloc == "occupancy" else "all",
+    )
+  if (was_normalized or was_resolved) and getattr(protein, "source", None) == str(resolved_path):
     protein = dataclasses.replace(protein, source=str(file_path))
   return protein
 
