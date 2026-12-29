@@ -160,7 +160,7 @@ class ConditioningBundle(eqx.Module):
   tie_weights: Float[Array, " L"] | None = None
   # Each state's length before padding, where the caller knows it: the means over states and ties
   # then count a padded position as absent from that state. None: only -1 in the map does.
-  state_lengths: Int[Array, "S"] | None = None
+  state_lengths: Int[Array, " S"] | None = None
 
 
 class LigandBundle(eqx.Module):
