@@ -20,6 +20,7 @@ from aminx.inference.decode.conditional import ConditionalDecode
 from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import make_stage_set
 from aminx.model import Aminx
+from aminx.sampling import mbr_consensus
 
 LENGTH = 16
 
@@ -115,3 +116,36 @@ def test_storage_order_of_a_state_does_not_change_the_result(
   want = _run(model, [state_a, natural], mode)
   got = _run(model, [state_a, shuffled], mode)
   np.testing.assert_allclose(got, want, rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_reranking_scores_each_state_in_its_own_residue_order(
+  model: Aminx, case: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  reference_a, reference_b = CASES[case]
+  state_a = _state(1, reference_a, np.arange(LENGTH))
+  candidates = jnp.asarray(np.random.default_rng(6).integers(0, 20, (4, LENGTH)), jnp.int32)
+  seen: list = []
+  original = mbr_consensus.select_mbr_candidates
+
+  def capture(scores, sequences, *, top_k=1):  # noqa: ANN001, ANN202
+    seen.append(np.asarray(scores))
+    return original(scores, sequences, top_k=top_k)
+
+  monkeypatch.setattr(mbr_consensus, "select_mbr_candidates", capture)
+  for order in (np.arange(LENGTH), np.random.default_rng(4).permutation(LENGTH)):
+    coords, mask, residue_index, spm = (
+      np.stack(x) for x in zip(state_a, _state(2, reference_b, order), strict=True)
+    )
+    bundle, config = build_inference_bundle(
+      coords=jnp.asarray(coords),
+      mask=jnp.asarray(mask),
+      residue_index=jnp.asarray(residue_index),
+      chain_index=jnp.zeros((2, LENGTH), jnp.int32),
+      state_weights=jnp.ones(2) / 2,
+      state_position_map=jnp.asarray(spm),
+      mode="score_conditional",
+    )
+    mbr_consensus.mbr_rerank(model, bundle, candidates, jax.random.PRNGKey(0), config=config)
+  np.testing.assert_allclose(seen[1], seen[0], rtol=0, atol=1e-5)
+

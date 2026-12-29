@@ -23,7 +23,9 @@
   visibility mask are in reference order, but each state's neighbour indices are in its own, so a
   state stored in another order was decoded against the wrong tokens (autoregressive and
   conditional). Results change for non-identity maps only; recompute earlier ones. Identity maps
-  give the same bytes as before.
+  give the same bytes as before. `mbr_rerank` ignored the map and now uses it, so rankings from
+  gapped or reordered states change; a position a state does not have adds the same amount to
+  every standard-residue candidate.
 
 ## 0.6.2 (2026-12-10)
 

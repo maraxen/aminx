@@ -228,6 +228,8 @@ def mbr_rerank(
       key=key_decode,
       config=config,
       state_iterator=state_iterator,
+      # Candidates are in reference order, and so are the returned logits.
+      state_position_map=canonical_bundle.conditioning.state_position_map,
     )
 
   logits = candidate_iterator(_decode_one_candidate, candidate_sequences_oh)  # (C, S, L, V)
