@@ -17,7 +17,7 @@
 - `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
 - Campaign rows with an `altloc` other than `first` have their own row hash and output path.
 - Preprocessing metadata records `altloc`. A resume under a different value raises; entries without one count as `occupancy`.
-- **Campaigns run by an `xtrax` executor are not covered.** `xtrax` decides what is finished from its own hash of the row parameters, which this change does not reach. Use a new output directory for runs on structures with alternate locations. Manifests carrying `client_input_hash` must be re-annotated with `attach_client_input_hashes`.
+- **Campaigns run by an `xtrax` executor are only partly covered.** `xtrax` decides what is finished from its own hash of the row `parameters`; it sees neither the epoch nor `client_input_hash` nor `base_spec`. Write `altloc` explicitly in `parameters`, never only in `base_spec` (a finished unit would be reused after `base_spec` changes): a manifest that did not name it then gets new hashes and recomputes. If the old manifest already named `altloc`, use a new output directory. Manifests carrying `client_input_hash` must be re-annotated with `attach_client_input_hashes`.
 
 ## 0.6.2 (2026-12-10)
 
