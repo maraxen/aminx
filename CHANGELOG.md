@@ -13,6 +13,10 @@
   `"mark_output_caller_must_check"` raises nothing: a failed check sets every token to -128 and
   every logit to NaN, and the caller must check for them.
 - `with_neighbor_coloring` recolours a wave schedule from the neighbours the encoder chose.
+- **`gap_averaging`** (specification, `--gap-averaging`, campaign plan, row and reuse hashes,
+  `make_stage_set`, `score_sequence`): what a mean does where a state lacks a position. The default
+  is `"present_states"` (see Fixed); `"all_states"` keeps the earlier behaviour. The default is
+  not written into saved specifications or hashes.
 
 ### Fixed
 
@@ -33,12 +37,38 @@
   - This includes maps that are the identity apart from -1 at interior positions. A residue that
     no reference position refers to now contributes its backbone and no sequence; before, it was
     given the reference token at its own index.
-  - A map that differs from the identity only by -1 over padding gives the same results, while a
-    state has more real residues than the model has neighbours.
+  - A map that differs from the identity only by -1 over padding decodes each state as before,
+    while the state has more real residues than the model has neighbours. Where another state has
+    a residue at such a position, the means over states now leave the padded state out (below).
   - In `mbr_rerank`, a position a state does not have adds the same amount to every
     standard-residue candidate.
-- **`incremental="force"` refuses a non-identity `state_position_map`** instead of returning wrong
-  logits.
+- **A state that lacks a position (-1 in `state_position_map`) is left out of the average
+  there.** `arithmetic_mean` and `geometric_mean` counted it as zero logits, pulling the result
+  toward uniform. They now average over the states that have the position, with those states'
+  weights renormalised; so do the means over tied positions (`weighted_mean`, `logsumexp_mean`,
+  and the straight-through optimiser's tie average). A position no state has is left unread (zero
+  logits, out of tie means). Results with such gaps change under these strategies, sampling and
+  scoring alike; `gap_averaging="all_states"` gives the earlier means, byte for byte on the
+  conditional and autoregressive routes (the unconditional route also changes by the next entry).
+  `product` and product-of-experts ties are unchanged, and a map without -1 gives the same means. A custom `logit_transform` is not told which states are present.
+  - A state is absent only where the map says -1. With an identity map over structures of unequal
+    length, a shorter state's padded positions still enter the average.
+- **Unconditional logits follow `state_position_map`.** This route fused states by raw index
+  whatever the map said.
+- **The score and integer `tied_positions` use the reference order when the first state is stored
+  in another.** Fused logits are in reference order, but both used the first state's own residue
+  mask: the score averaged the wrong positions and integer ties were dropped without a message.
+  A position counts if the first state has it, or, where that state has none, if any state does.
+  Under a `state_position_map`, `(chain, residue)` pairs are read with the first state's
+  numbering, so they are now refused when that state is not in reference order, and a pair that
+  names none of its residues is refused (it was skipped).
+- **`incremental="force"` refuses a `state_position_map` that renumbers or drops a residue**;
+  it returned wrong logits for one. A map whose -1 entries are only on padding is accepted, by
+  `force` and by multi-group waves, as before.
+  - A traced map needs this check in the graph. With the default `failed_check="raise"` that is a
+    host callback, so a `force` decoder taking even an identity map as an input no longer
+    serialises with `jax.export`. Close over a concrete identity map, or set
+    `failed_check="mark_output_caller_must_check"`.
 - **Fused multi-state sampling uses `decoding_order_fn`.** It was ignored. Giving it together with
   a `wave` is refused.
 
