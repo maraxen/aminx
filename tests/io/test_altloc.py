@@ -214,7 +214,28 @@ def test_stream_input(monkeypatch: pytest.MonkeyPatch) -> None:
   assert x[CA] == pytest.approx(1.5)
 
 
-def test_directory_input_keeps_per_input_chain_ids(
+@pytest.mark.parametrize("chains", ["list", "dict"])
+def test_directory_input_keeps_per_input_chain_ids(tmp_path: Path, chains: str) -> None:
+  """A rewritten directory becomes its files, and a per-input ``chain_id`` follows them."""
+  from aminx.io.altloc import altloc_resolved_inputs
+
+  folder = tmp_path / "structures"
+  folder.mkdir()
+  _write(folder, THREE_POSITIONS, ".pdb")
+  (folder / "plain.pdb").write_text(_pdb(PLAIN), encoding="utf-8")
+  other = _write(tmp_path, PLAIN, ".pdb")
+  inputs = [str(folder), str(other)]
+  chain_id = ["A", "B"] if chains == "list" else {str(folder): "A", str(other): "B"}
+  with altloc_resolved_inputs(inputs, chain_id, "first") as (resolved, resolved_chains):
+    assert len(resolved) == 3
+    assert resolved[2] == str(other)
+    if chains == "list":
+      assert resolved_chains == ["A", "A", "B"]
+    else:
+      assert [resolved_chains[item] for item in resolved] == ["A", "A", "B"]
+
+
+def test_directory_input_on_the_run_path(
   tmp_path: Path,
   monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -223,6 +244,52 @@ def test_directory_input_keeps_per_input_chain_ids(
   _write(folder, THREE_POSITIONS, ".pdb")
   x, _ = _one(monkeypatch, [str(folder)])
   assert x[CA] == pytest.approx(1.5)
+
+
+def test_failed_pdb_id_download_is_left_to_the_loader(monkeypatch: pytest.MonkeyPatch) -> None:
+  from proxide.io import fetching
+
+  from aminx.io.altloc import altloc_resolved_inputs
+
+  def fail(*_a: object, **_k: object) -> str:
+    msg = "offline"
+    raise RuntimeError(msg)
+
+  monkeypatch.setattr(fetching, "fetch_rcsb", fail)
+  inputs = ["9zzz"]
+  with altloc_resolved_inputs(inputs, None, "first") as (resolved, _):
+    assert resolved is inputs
+
+
+def _hetatm(text: str, resname: str) -> str:
+  return "".join(
+    "HETATM" + line[6:] if line[17:20] == resname else line for line in text.splitlines(keepends=True)
+  )
+
+
+@pytest.mark.parametrize("hetatm_first", [True, False])
+@pytest.mark.parametrize("case", ["two_atom_residues", "hetatm_alternate", "three_positions"])
+def test_first_agrees_with_the_reference_parser(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+  case: str,
+  hetatm_first: bool,
+) -> None:
+  """The oracle is aminx's port of the reference ``parse_PDB``, run on the same text."""
+  from aminx.io.upstream_pdb import parse_pdb_upstream
+
+  ser, cys = TWO_RESIDUES[:5], TWO_RESIDUES[5:]
+  atoms = ser + cys if hetatm_first else cys + ser
+  text = _pdb(THREE_POSITIONS if case == "three_positions" else atoms)
+  if case == "hetatm_alternate":
+    text = _hetatm(text, "SER")
+  path = tmp_path / "t.pdb"
+  path.write_text(text, encoding="utf-8")
+  (reference,) = parse_pdb_upstream(path)
+  x, aatype = _one(monkeypatch, [str(path)])
+  coords = reference["coords_chain_A"]
+  assert x[[N, CA, C, O]].tolist() == [coords[f"{a}_chain_A"][0][0] for a in ("N", "CA", "C", "O")]
+  assert "ARNDCQEGHILKMFPSTWYVX"[aatype] == reference["seq_chain_A"]
 
 
 def test_repeated_hetatm_names_without_altloc_are_not_merged() -> None:

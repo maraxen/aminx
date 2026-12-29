@@ -21,7 +21,8 @@ Modes:
 
 When the alternates of one residue are *different* amino acids, the residue gets one name:
 
-* ``"first"``: the name on the residue's first line. N, CA, C and O are still taken per atom from
+* ``"first"``: the name on the residue's first line that the reference reads (``ATOM``, or
+  ``HETATM`` selenomethionine; other ``HETATM`` lines lose to these). N, CA, C and O are still taken per atom from
   whichever line comes first, even a line of the other amino acid (what the reference does). Side
   chain atoms of the other amino acid are dropped.
 * ``"occupancy"``: the amino acid with the highest mean occupancy (ties: listed first), and only
@@ -33,6 +34,7 @@ name for distinct atoms. MODEL records are never merged with one another.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import tempfile
 from collections.abc import Iterator, Sequence
@@ -71,6 +73,11 @@ class _Record:
   b_factor: float
   is_atom: bool
 
+  @property
+  def reference_reads(self) -> bool:
+    """Whether the reference parser reads this line: ``ATOM``, or ``HETATM`` selenomethionine."""
+    return self.is_atom or self.resname == "MSE"
+
 
 @dataclass
 class _Edits:
@@ -92,7 +99,7 @@ def _one_residue_name(records: list[_Record], mode: str, edits: _Edits) -> list[
   if len(names) < 2:
     return records
   if mode == "first":
-    winner = records[0].resname
+    winner = next((r for r in records if r.reference_reads), records[0]).resname
   else:
     winner = max(
       names,
@@ -104,7 +111,8 @@ def _one_residue_name(records: list[_Record], mode: str, edits: _Edits) -> list[
   kept = []
   for record in records:
     other = record.has_alt and record.resname != winner
-    if other and not (mode == "first" and record.atom in _BACKBONE):
+    shares_backbone = mode == "first" and record.atom in _BACKBONE and record.reference_reads
+    if other and not shares_backbone:
       edits.drop.add(record.line)
       continue
     if record.resname != winner:
@@ -129,7 +137,7 @@ def _plan(records: list[_Record], mode: str) -> _Edits:
       if not (all(r.is_atom for r in copies) or any(r.has_alt for r in copies)):
         continue
       if mode == "first":
-        best = copies[0]
+        best = next((r for r in copies if r.reference_reads), copies[0])
       else:
         best = max(copies, key=lambda r: (r.occupancy, -r.b_factor, -r.line))
       edits.drop.update(r.line for r in copies if r is not best)
@@ -301,7 +309,9 @@ def _fetch_if_pdb_id(item: str) -> Path:
   if len(item) == _PDB_ID_LENGTH and item.isascii() and item.isalnum() and not path.exists():
     from proxide.io.fetching import fetch_rcsb  # noqa: PLC0415
 
-    return Path(fetch_rcsb(item, format_type="mmcif"))
+    # A failed download is left to proxide, which reports it and skips the input.
+    with contextlib.suppress(Exception):
+      return Path(fetch_rcsb(item, format_type="mmcif"))
   return path
 
 
