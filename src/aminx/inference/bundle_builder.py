@@ -13,6 +13,7 @@ import numpy as np
 from aminx.inference.schedule_selector import (
   DecodingSchedule,
   build_wave_schedule,
+  wave_schedule_from_neighbors,
   schedule_consumes_key,
   schedule_key_policy,
 )
@@ -75,6 +76,23 @@ def _scale_packer_bundle(packer: PackerBundle, num_states: int) -> PackerBundle:
       return x
     return jax.tree.map(_broadcast, packer)
   return packer
+
+
+def with_neighbor_coloring(
+  bundle: InferenceBundle,
+  neighbor_indices: jax.Array,
+) -> InferenceBundle:
+  """Return ``bundle`` with a chromatic schedule over the encoder's neighbours (host-side).
+
+  Use it when the neighbours cannot be known from the coordinates, as under backbone noise:
+  encode, call this with ``enc.neighbor_indices``, then decode that same encoding.
+  """
+  cond = bundle.conditioning
+  tie = cond.tie_group_map[0]
+  wave = wave_schedule_from_neighbors(neighbor_indices, tie, bundle.geometry.mask)
+  mask = generate_wave_ar_mask(wave, tie, dtype=cond.ar_mask.dtype)
+  mask = jnp.broadcast_to(mask[None, ...], cond.ar_mask.shape)
+  return eqx.tree_at(lambda b: (b.wave, b.conditioning.ar_mask), bundle, (wave, mask))
 
 
 def build_inference_bundle(

@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
 
-from aminx.inference.bundle_builder import build_inference_bundle
+from aminx.inference.bundle_builder import build_inference_bundle, with_neighbor_coloring
 from aminx.inference.decode.autoregressive import AutoregressiveDecode
 from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import make_stage_set
@@ -223,3 +223,22 @@ def test_masked_residues_a_short_structure_reads_are_in_the_graph(model: Aminx) 
     build_position_adjacency(jnp.asarray(coords[0]), jnp.asarray(mask[0]), k_neighbors=MODEL_K),
     mask=jnp.asarray(mask[0]),
   )
+
+
+def test_a_schedule_can_be_coloured_from_the_neighbors_the_model_chose_under_noise(
+  model: Aminx,
+) -> None:
+  """Noise is added inside the encoder, so a graph from the given coordinates misses edges."""
+  bundle, config = _bundle(
+    _two_structures(), backbone_noise=4.0, schedule="chromatic", schedule_k_neighbors=MODEL_K,
+  )
+  encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
+  noisy = np.asarray(encoded.neighbor_indices)
+  tie = np.arange(LENGTH)
+  assert _conflicts(bundle.wave, noisy, tie), "the fixture's noise must move a neighbour"
+  with pytest.raises(Exception, match="model neighbours"):
+    _decode(model, bundle, config)
+
+  recoloured = with_neighbor_coloring(bundle, encoded.neighbor_indices)
+  assert _conflicts(recoloured.wave, noisy, tie) == []
+  _decode(model, recoloured, config)

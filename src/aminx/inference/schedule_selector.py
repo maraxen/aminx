@@ -420,6 +420,51 @@ def select_decoding_order(
   return jax.random.permutation(key, seq_len).astype(jnp.int32)
 
 
+def _color_tie_groups(
+  adjacency: list[set[int]],
+  tie_group_map: Int[Array, " L"],
+  *,
+  improper: bool = False,
+  key: PRNGKeyArray | None = None,
+) -> np.ndarray:
+  """Colour tie groups; two are adjacent if any member of one neighbours any of the other."""
+  group_ids_sorted = sorted({int(g) for g in tie_group_map.tolist()})
+  group_index = {g: n for n, g in enumerate(group_ids_sorted)}
+  position_group = [group_index[int(g)] for g in tie_group_map.tolist()]
+  group_adjacency: list[set[int]] = [set() for _ in group_ids_sorted]
+  for position, neighbors in enumerate(adjacency):
+    group_adjacency[position_group[position]].update(position_group[p] for p in neighbors)
+  for n, neighbors in enumerate(group_adjacency):
+    neighbors.discard(n)
+
+  return color_positions(group_adjacency, improper=improper, key=key)
+
+
+def wave_schedule_from_neighbors(
+  neighbor_indices: Int[Array, "*S L K"],
+  tie_group_map: Int[Array, " L"],
+  mask: Float[Array, "*S L"],
+) -> WaveScheduleBundle:
+  """Chromatic schedule over the neighbours the model chose (host-side).
+
+  ``neighbor_indices`` is ``EncoderOutput.neighbor_indices``, so the graph is the one of the
+  coordinates the encoder saw, noise included. With a state axis it is the union of the states.
+  """
+  neighbors = np.asarray(neighbor_indices)
+  valid = np.asarray(mask) > 0.5
+  if neighbors.ndim == 2:
+    neighbors, valid = neighbors[None], valid[None]
+  adjacency: list[set[int]] = [set() for _ in range(neighbors.shape[1])]
+  for state, rows in enumerate(neighbors):
+    for i in np.flatnonzero(valid[state]):
+      for j in rows[i]:
+        if j != i:
+          adjacency[int(i)].add(int(j))
+          adjacency[int(j)].add(int(i))
+  colors = _color_tie_groups(adjacency, tie_group_map)
+  return WaveScheduleBundle.from_colors(jnp.asarray(colors), tie_group_map)
+
+
 def build_wave_schedule(
   mode: DecodingSchedule,
   *,
@@ -463,16 +508,9 @@ def build_wave_schedule(
     ligand_coords=ligand_coords,
     ligand_mask=ligand_mask,
   )
-  group_ids_sorted = sorted({int(g) for g in tie_group_map.tolist()})
-  group_index = {g: n for n, g in enumerate(group_ids_sorted)}
-  position_group = [group_index[int(g)] for g in tie_group_map.tolist()]
-  group_adjacency: list[set[int]] = [set() for _ in group_ids_sorted]
-  for position, neighbors in enumerate(adjacency):
-    group_adjacency[position_group[position]].update(position_group[p] for p in neighbors)
-  for n, neighbors in enumerate(group_adjacency):
-    neighbors.discard(n)
-
-  group_colors = color_positions(group_adjacency, improper=(mode == "improper_coloring"), key=key)
+  group_colors = _color_tie_groups(
+    adjacency, tie_group_map, improper=(mode == "improper_coloring"), key=key,
+  )
   schedule = WaveScheduleBundle.from_colors(jnp.asarray(group_colors), tie_group_map)
   if mode == "improper_coloring":
     # The ablation arm breaks independence on purpose; say so, or the decoder refuses it.
@@ -492,4 +530,5 @@ __all__ = [
   "schedule_consumes_key",
   "schedule_key_policy",
   "select_decoding_order",
+  "wave_schedule_from_neighbors",
 ]
