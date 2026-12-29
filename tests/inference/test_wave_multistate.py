@@ -314,6 +314,13 @@ def test_the_check_refuses_a_non_identity_position_map() -> None:
   assert _guard([CLEAN, CLEAN], [[1] * 4] * 2, spm=[[0, 1, 2, 3], [1, 0, 2, 3]])
 
 
+def test_the_check_accepts_a_map_that_only_marks_padding() -> None:
+  padded = [[0, 1, 2, 3], [0, 1, 2, -1]]
+  assert not _guard([CLEAN, CLEAN], [[1, 1, 1, 1], [1, 1, 1, 0]], spm=padded)
+  # The same map on a present residue drops it, so that state's numbering is in doubt.
+  assert _guard([CLEAN, CLEAN], [[1] * 4] * 2, spm=padded)
+
+
 def test_the_check_masks_by_the_row_that_reads() -> None:
   # A masked row reads nothing, even if its neighbor is present.
   assert not _guard([CONFLICT_IN_ROW_0, CLEAN], [[0, 1, 1, 1], [1] * 4])

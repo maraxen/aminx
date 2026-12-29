@@ -78,7 +78,8 @@ _WAVE_REFUSAL = (
   "decode one tie group per wave."
 )
 _FORCE_REFUSAL = (
-  'incremental="force" needs an identity state_position_map; use incremental="auto" or "off".'
+  'incremental="force" needs an identity state_position_map (-1 only on padding); use '
+  'incremental="auto" or "off".'
 )
 
 _N_TOKENS = 21
@@ -123,6 +124,20 @@ def _is_identity_state_position_map(state_position_map: object) -> bool | None:
     expected = np.arange(arr.shape[1], dtype=arr.dtype)[None, :]
     return bool(np.all(arr == expected))
   return False
+
+
+def _keeps_every_residue_in_place(
+  state_position_map: jnp.ndarray,
+  mask: jnp.ndarray,
+) -> jnp.ndarray:
+  """Whether no state is renumbered: each ``(S, L)`` entry is its own index, or -1 on padding.
+
+  ``-1`` is accepted only where the state's own slot of that index holds no residue
+  (``mask`` 0), so every residue a state has keeps its index.
+  """
+  index = jnp.arange(state_position_map.shape[-1])[None, :]
+  padding = (state_position_map == -1) & (mask <= 0.5)
+  return jnp.all((state_position_map == index) | padding)
 
 
 def _log_incremental_fallback_hints(
@@ -456,14 +471,15 @@ def _wave_holds_neighbors(
   """Whether any wave holds two groups that are model neighbours in some state.
 
   Uses the neighbours the encoder chose, so noise, masking and structure isolation are
-  accounted for. A non-identity ``state_position_map`` counts as a violation: neighbour
-  indices are in each state's own numbering while the schedule is in the reference one.
+  accounted for. A ``state_position_map`` that renumbers a residue counts as a violation:
+  neighbour indices are in each state's own numbering while the schedule is in the reference
+  one. A map that only marks padding with -1 is accepted.
   """
   neighbors = enc.neighbor_indices  # (S, L, K)
   num_states, length = neighbors.shape[0], neighbors.shape[1]
   if cond.state_position_map.shape != (num_states, length):
     return jnp.ones((), dtype=bool)
-  framed = jnp.all(cond.state_position_map == jnp.arange(length)[None, :])
+  framed = _keeps_every_residue_in_place(cond.state_position_map, enc.mask)
   tie = cond.tie_group_map[0]
   rank = group_first_rank[tie]
   scheduled = rank < unscheduled_rank
@@ -548,10 +564,11 @@ class AutoregressiveDecode(eqx.Module):
          ``min(max(G * P, max_positions_per_wave or 0), L)``.
 
       ``incremental="force"`` skips the runtime ``can_increment`` check and therefore
-      **requires** an identity ``state_position_map`` (as well as consistent ``ar_mask``
-      and sufficient ``max_positions_per_wave``); passing a gapped/non-identity
-      ``state_position_map`` with ``incremental="force"`` is refused: ``ValueError`` when the
-      map is concrete, otherwise as ``failed_check`` says.
+      **requires** a map that keeps every residue at its own index, with -1 only on padding (as
+      well as consistent ``ar_mask`` and sufficient ``max_positions_per_wave``); a map that
+      renumbers or drops a residue is refused: ``ValueError`` when the map and mask are
+      concrete, otherwise as ``failed_check`` says. A traced map therefore needs a check in the
+      graph, which under ``failed_check="raise"`` is a host callback, even for an identity map.
   max_positions_per_wave : int | None = eqx.field(static=True, default=None)
       Static capacity floor for the incremental path's per-wave position slab.
       Schedules produced by ``WaveScheduleBundle.from_decoding_order`` (via
@@ -966,10 +983,15 @@ class AutoregressiveDecode(eqx.Module):
       refusals.append((bad_wave, _WAVE_REFUSAL))
     if static_ok and self.incremental == "force":
       position_map = cond.state_position_map
-      if isinstance(position_map, jax.core.Tracer):
-        refusals.append((jnp.any(position_map != jnp.arange(L)), _FORCE_REFUSAL))
-      elif np.any(np.asarray(position_map) != np.arange(L)):
-        raise ValueError(_FORCE_REFUSAL)
+      traced = isinstance(position_map, jax.core.Tracer)
+      # A concrete identity map needs no look at the mask, so it adds nothing to the graph.
+      if traced or np.any(np.asarray(position_map) != np.arange(L)):
+        if not traced and not isinstance(enc.mask, jax.core.Tracer):
+          if not _keeps_every_residue_in_place(position_map, enc.mask):
+            raise ValueError(_FORCE_REFUSAL)
+        else:
+          renumbered = ~_keeps_every_residue_in_place(position_map, enc.mask)
+          refusals.append((renumbered, _FORCE_REFUSAL))
     if not static_ok:
       if self.incremental != "off" and logger.isEnabledFor(logging.DEBUG):
         logger.debug(
@@ -1110,6 +1132,10 @@ class AutoregressiveDecode(eqx.Module):
           seq, cache = c
           h_final, layer_out = decode_slab(seq, cache, positions, pvalid)
           logits = _project_logits(self.model, h_final)  # (S, B, 21)
+          # As _realign_states_to_reference does: a state padded at a position adds no logits.
+          logits = jnp.where(
+            (cond.state_position_map[:, positions] >= 0)[..., None], logits, 0.0,
+          )
           final_token, avg_stored = _fuse_and_sample(
             logits,
             cond.bias[positions],

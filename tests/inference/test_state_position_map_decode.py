@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax import export as jax_export
 from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
 
 from aminx.inference.bundle_builder import build_inference_bundle
@@ -154,9 +155,13 @@ def test_reranking_scores_each_state_in_its_own_residue_order(
 
 def _forced(model: Aminx, order: np.ndarray, failed_check: str):  # noqa: ANN202
   """``incremental="force"`` on two states, the second stored in ``order``."""
-  coords, mask, residue_index, spm = (
-    np.stack(x) for x in zip(_state(1, FULL, np.arange(LENGTH)), _state(2, FULL, order), strict=True)
-  )
+  states = [_state(1, FULL, np.arange(LENGTH)), _state(2, FULL, order)]
+  return _decoder(model, states, "force", failed_check)
+
+
+def _decoder(model: Aminx, states: list, incremental: str, failed_check: str = "raise"):  # noqa: ANN202
+  """A sampling decode of ``states`` as a function of the position map, and that map."""
+  coords, mask, residue_index, spm = (np.stack(x) for x in zip(*states, strict=True))
   bundle, config = build_inference_bundle(
     coords=jnp.asarray(coords),
     mask=jnp.asarray(mask),
@@ -173,7 +178,7 @@ def _forced(model: Aminx, order: np.ndarray, failed_check: str):  # noqa: ANN202
     state_iterator=VmapIterator(),
     wave_iterator=JaxScanIterator(),
     wave_carry=CarryShape(name="sequence", shape=(LENGTH,), dtype=jnp.int32),
-    incremental="force",
+    incremental=incremental,
     failed_check=failed_check,
   )
 
@@ -210,6 +215,47 @@ def test_force_still_runs_states_in_one_order(model: Aminx) -> None:
   for out in (run(position_map), jax.jit(run)(position_map)):
     assert (np.asarray(out.sequence) >= 0).all()
     assert np.isfinite(np.asarray(out.logits)).all()
+
+
+def _short_second_state() -> list:
+  """Two different structures in one order; the second ends four residues early (padding)."""
+  identity = np.arange(LENGTH, dtype=np.int32)
+  short = (identity < LENGTH - 4).astype(np.float32)
+  padded_map = np.where(short > 0, identity, -1).astype(np.int32)
+  return [
+    (_backbone(1), np.ones(LENGTH, np.float32), identity, identity),
+    (_backbone(2) * short[:, None, None], short, identity, padded_map),
+  ]
+
+
+@pytest.mark.parametrize("traced", [False, True])
+def test_force_accepts_a_map_that_only_marks_padding(model: Aminx, traced: bool) -> None:
+  forced, position_map = _decoder(model, _short_second_state(), "force")
+  full, _ = _decoder(model, _short_second_state(), "off")
+  want = full(position_map)
+  got = jax.jit(forced)(position_map) if traced else forced(position_map)
+  np.testing.assert_array_equal(np.asarray(got.sequence), np.asarray(want.sequence))
+  np.testing.assert_allclose(np.asarray(got.logits), np.asarray(want.logits), rtol=0, atol=1e-5)
+
+
+def test_force_refuses_a_map_that_drops_a_present_residue(model: Aminx) -> None:
+  states = _short_second_state()
+  states[1][3][2] = -1  # residue 2 of the second state exists, so this is not padding
+  run, position_map = _decoder(model, states, "force")
+  with pytest.raises(ValueError, match="identity state_position_map"):
+    run(position_map)
+  with pytest.raises(Exception, match="identity state_position_map"):
+    jax.block_until_ready(jax.jit(run)(position_map))
+
+
+def test_a_closed_over_identity_map_serialises_under_force(model: Aminx) -> None:
+  pytest.importorskip("flatbuffers", reason="jax.export serialisation needs flatbuffers")
+  run, position_map = _forced(model, np.arange(LENGTH), "raise")
+  blob = jax_export.export(jax.jit(lambda shift: run(position_map).logits + shift))(
+    jnp.float32(0.0),
+  ).serialize()
+  got = jax_export.deserialize(blob).call(jnp.float32(0.0))
+  np.testing.assert_allclose(np.asarray(got), np.asarray(run(position_map).logits), atol=1e-5)
 
 
 UNALIGNED = [5, 9]
