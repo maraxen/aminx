@@ -31,9 +31,9 @@ from jaxtyping import PRNGKeyArray
 from xtrax.tiling import CarryShape, MapIterator, ScanIterator
 
 from aminx.inference.decode._kernel import (
+  _ar_mask_to_states,
   _decode_one_step,
   _project_logits,
-  _ar_mask_to_states,
   _realign_states_to_reference,
   _sequence_to_states,
 )
