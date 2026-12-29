@@ -18,6 +18,7 @@ from aminx.types.encodings import EncoderOutput
 from aminx.types.protocols import ModelProtocol, ScoreFn
 from aminx.utils.autoregression import ar_mask_from_decoding_order, full_context_ar_mask
 from aminx.utils.decoding_order import DecodingOrderFn, random_decoding_order
+from aminx.utils.reference_frame import reference_residue_mask
 
 _DEFAULT_DECODING_ORDER_FN = cast("DecodingOrderFn", random_decoding_order)
 
@@ -313,8 +314,14 @@ def make_score_fn(
       enc = score_conditional.encode(model, noise_key, bundle, config)
       logits = score_conditional.score_from_encoding(model, k_dec, enc, bundle, config, stage_set)
 
-    # Compute score using single-source NLL formula
-    nll = _nll_from_logits(logits, sequence, mask)
+    # Compute score using single-source NLL formula. The logits are in reference order, so the
+    # residue mask must be too (the first state's own mask is not, if it is stored elsewhere).
+    scoring_mask = (
+      mask
+      if state_position_map is None
+      else reference_residue_mask(bundle.geometry.mask, bundle.conditioning.state_position_map)
+    )
+    nll = _nll_from_logits(logits, sequence, scoring_mask)
 
     return nll, logits, decoding_order
 

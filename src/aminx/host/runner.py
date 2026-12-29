@@ -71,6 +71,7 @@ from aminx.run.specs import (
   ScoringSpecification,
   SidechainPackSpecification,
 )
+from aminx.utils.reference_frame import reference_residue_mask
 
 # Families whose dispatch REQUIRES a registered FamilyDriver. The stock MPNN path
 # cannot serve these, so a missing driver is an error, never a silent fallback.
@@ -642,8 +643,13 @@ def _make_averaged_score_fn(
       plan.stage_set.encoding_fusion,
     )
 
-    # Compute NLL using the extracted helper
-    nll = _nll_from_logits(logits, sequence, mask)
+    # Compute NLL using the extracted helper, with the residue mask in reference order.
+    first = bundles_per_noise[0]
+    nll = _nll_from_logits(
+      logits,
+      sequence,
+      reference_residue_mask(mask, first.conditioning.state_position_map),
+    )
 
     # Scoring is full-context (non-autoregressive), so decoding order is not applicable.
     # Return None instead of a meaningless random permutation.

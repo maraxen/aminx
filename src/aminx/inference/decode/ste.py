@@ -33,6 +33,7 @@ from aminx.utils.decoding_order import (
   random_decoding_order,
   resolve_decoding_order_fn,
 )
+from aminx.utils.reference_frame import reference_residue_mask
 from aminx.utils.ste import gumbel_softmax, straight_through_estimator
 
 _DEFAULT_DECODING_ORDER_FN = cast("DecodingOrderFn", random_decoding_order)
@@ -328,7 +329,8 @@ class STEDecode(eqx.Module):
         labels=labels,
       )
 
-      mask = bundle.geometry.mask[0]  # Assuming identical masks
+      # The fused logits are in reference order.
+      mask = reference_residue_mask(bundle.geometry.mask, bundle.conditioning.state_position_map)
       return (loss * mask).sum() / (mask.sum() + 1e-8)
 
     def update_step(

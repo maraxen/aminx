@@ -464,7 +464,9 @@ def sample_multistate_poe_bead(
   if tie_group_map is None and getattr(spec, "tied_positions", None) is not None:
     from aminx.utils.autoregression import resolve_tie_groups  # noqa: PLC0415
 
-    tie_group_map = resolve_tie_groups(spec, batched_ensemble)
+    tie_group_map = resolve_tie_groups(
+      spec, batched_ensemble, state_position_map=state_position_map,
+    )
   max_tie_group_size = _max_tie_group_size(tie_group_map)
   _log_incremental_fallback_hints(
     state_position_map=spec.state_position_map,
