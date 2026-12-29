@@ -418,6 +418,39 @@ def _decode_positions(
   return h, layer_outputs
 
 
+def _wave_holds_neighbors(
+  *,
+  enc: Any,  # noqa: ANN401
+  cond: ConditioningBundle,
+  group_first_rank: jnp.ndarray,
+  max_groups_per_wave: int,
+  unscheduled_rank: int,
+) -> jnp.ndarray:
+  """Whether any wave holds two groups that are model neighbours in some state.
+
+  Uses the neighbours the encoder chose, so noise, masking and structure isolation are
+  accounted for. A non-identity ``state_position_map`` counts as a violation: neighbour
+  indices are in each state's own numbering while the schedule is in the reference one.
+  """
+  neighbors = enc.neighbor_indices  # (S, L, K)
+  num_states, length = neighbors.shape[0], neighbors.shape[1]
+  if cond.state_position_map.shape != (num_states, length):
+    return jnp.ones((), dtype=bool)
+  framed = jnp.all(cond.state_position_map == jnp.arange(length)[None, :])
+  tie = cond.tie_group_map[0]
+  rank = group_first_rank[tie]
+  scheduled = rank < unscheduled_rank
+  wave_of = rank // max_groups_per_wave
+  reads = (
+    (enc.mask[:, :, None] > 0.5)
+    & scheduled[None, :, None]
+    & scheduled[neighbors]
+    & (tie[None, :, None] != tie[neighbors])
+    & (wave_of[None, :, None] == wave_of[neighbors])
+  )
+  return jnp.any(reads) | ~framed
+
+
 class AutoregressiveDecode(eqx.Module):
   """Autoregressive decode mode: carry-bearing wave iteration with post-hoc scatter.
 
@@ -815,6 +848,18 @@ class AutoregressiveDecode(eqx.Module):
 
       return jax.lax.cond(wave_has_active_group, do_sample, no_sample, sequence)
 
+    # A wave with several groups draws them from one forward pass, which is only the same model
+    # as one-at-a-time decoding if no two of them are neighbours in any state.
+    bad_wave = None
+    if max_groups_per_wave > 1 and not wave.dependent_groups:
+      bad_wave = _wave_holds_neighbors(
+        enc=enc,
+        cond=cond,
+        group_first_rank=group_first_rank,
+        max_groups_per_wave=max_groups_per_wave,
+        unscheduled_rank=no_occurrence_sentinel,
+      )
+
     # 3. Run wave iteration: full recompute, or the incremental cache when it is exact.
     def iterate(
       step: Callable[[CarryT, jnp.ndarray], tuple[CarryT, jnp.ndarray]],
@@ -1058,6 +1103,15 @@ class AutoregressiveDecode(eqx.Module):
           wave_start=wave_start,
         )
         final_seq, logits_stack = jax.lax.cond(can_increment, run_incremental, run_full)
+
+    if bad_wave is not None:
+      final_seq, logits_stack = eqx.error_if(
+        (final_seq, logits_stack),
+        bad_wave,
+        "A wave of this schedule holds model neighbours, or the states are not in one numbering "
+        "(state_position_map). Build the schedule with at least the model's k_neighbors, or "
+        "decode one tie group per wave.",
+      )
 
     # 4. Per-position logits: each position takes its group's slot at the group's first
     # occurrence (O(L) gather; replaces a per-wave (L, G) scatter scan that was O(L^2)).

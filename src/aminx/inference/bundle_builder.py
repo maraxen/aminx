@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from aminx.inference.schedule_selector import (
   DecodingSchedule,
@@ -272,16 +273,27 @@ def build_inference_bundle(
       raise ValueError(msg)
     resolved_schedule_key = schedule_key
     if schedule in ("chromatic", "improper_coloring"):
-      lig_coords_flat = ligand_coords[0].reshape(-1, 3) if ligand_coords is not None else None
-      lig_mask_flat = ligand_mask[0].reshape(-1) if ligand_mask is not None else None
+      if not np.array_equal(
+        np.asarray(state_position_map),
+        np.broadcast_to(np.arange(coords.shape[1]), coords.shape[:2]),
+      ):
+        msg = (
+          f"schedule={schedule!r} needs every state in one numbering: a non-identity "
+          "state_position_map is not supported by the coloring schedules."
+        )
+        raise ValueError(msg)
+      lig_coords_flat = (
+        ligand_coords.reshape(num_states, -1, 3) if ligand_coords is not None else None
+      )
+      lig_mask_flat = ligand_mask.reshape(num_states, -1) if ligand_mask is not None else None
       wave = build_wave_schedule(
         schedule,
         key=resolved_schedule_key,
         tie_group_map=tie_group_map[0],
-        coords=coords[0],
-        mask=mask[0],
+        coords=coords,
+        mask=mask,
         k_neighbors=schedule_k_neighbors,
-        structure_mapping=structure_mapping[0] if structure_mapping is not None else None,
+        structure_mapping=structure_mapping,
         ligand_coords=lig_coords_flat,
         ligand_mask=lig_mask_flat,
       )

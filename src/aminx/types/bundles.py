@@ -208,6 +208,9 @@ class WaveScheduleBundle(eqx.Module):
       wave/mask consistency precondition holds by construction and does not recompute it from
       the (per-sample, hence batched) wave and mask -- see aminx #272. Default False: any
       schedule paired with a caller-supplied mask is checked on device as before.
+  dependent_groups : bool
+      Static. True only for a schedule that puts model neighbours in one wave on purpose (the
+      ``improper_coloring`` ablation arm). Otherwise the decoder refuses such a wave.
 
   References
   ----------
@@ -222,6 +225,7 @@ class WaveScheduleBundle(eqx.Module):
   group_valid: Bool[Array, "W G"]
   position_valid: Bool[Array, "W G P"]
   mask_consistent: bool = eqx.field(static=True, default=False)
+  dependent_groups: bool = eqx.field(static=True, default=False)
 
   @staticmethod
   def from_tie_groups(
