@@ -26,10 +26,10 @@
 - **A non-identity `state_position_map` now reaches the decoder of each state.** The sequence and
   visibility mask are in reference order, but each state's neighbour indices are in its own, so a
   state stored in another order was decoded against the wrong tokens (autoregressive and
-  conditional). `mbr_rerank` ignored the map altogether. Affected releases: every release that
-  takes a map, 0.1.0a12 to 0.6.2 (`mbr_rerank` from 0.1.0a11); no release has handled this route
-  correctly. Sampling, scoring and reranking results for non-identity maps all change; recompute
-  earlier ones. Identity maps give the same bytes as before.
+  conditional). `mbr_rerank` ignored the map altogether. The fault was introduced while the
+  version was 0.1.0a12 (`mbr_rerank`: 0.1.0a11); the tagged releases from v0.1.0a28 to v0.6.2 have
+  it, and no release has handled this route correctly. Sampling, scoring and reranking results for
+  non-identity maps all change; recompute earlier ones. Identity maps give the same bytes as before.
   - This includes maps that are the identity apart from -1 at interior positions. A residue that
     no reference position refers to now contributes its backbone and no sequence; before, it was
     given the reference token at its own index.

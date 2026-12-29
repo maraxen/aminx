@@ -15,6 +15,7 @@ import pytest
 from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
 
 from aminx.inference.bundle_builder import build_inference_bundle
+from aminx.inference.decode._kernel import _ar_mask_to_states
 from aminx.inference.decode.autoregressive import AutoregressiveDecode
 from aminx.inference.decode.conditional import ConditionalDecode
 from aminx.inference.decode.unfused import decode_states_unfused
@@ -318,4 +319,15 @@ def test_a_map_that_only_drops_padding_changes_nothing(model: Aminx, mode: str) 
     ]
     results.append(_run(model, states, mode))
   np.testing.assert_allclose(results[1][:n_residues], results[0][:n_residues], rtol=0, atol=1e-5)
+
+
+def test_nothing_sees_or_is_seen_by_a_residue_without_a_reference_position() -> None:
+  spm = np.arange(LENGTH, dtype=np.int32)[None]
+  spm[0, UNALIGNED] = -1
+  everything = jnp.ones((1, LENGTH, LENGTH), jnp.int8)
+  native = np.asarray(_ar_mask_to_states(everything, jnp.asarray(spm)))[0]
+  expected = np.ones((LENGTH, LENGTH), np.int8)
+  expected[UNALIGNED, :] = 0
+  expected[:, UNALIGNED] = 0
+  np.testing.assert_array_equal(native, expected)
 
