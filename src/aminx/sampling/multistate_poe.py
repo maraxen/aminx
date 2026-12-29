@@ -105,6 +105,7 @@ if TYPE_CHECKING:
   from aminx.types.bundles import InferenceBundle
   from aminx.types.configs import InferenceConfig
   from aminx.types.stages import StageSet
+  from aminx.utils.decoding_order import DecodingOrderFn
 
 
 @eqx.filter_jit
@@ -120,6 +121,8 @@ def sample_states_fused(
   decoding_order_seed: int | None = None,
   fixed_position_context: str = "random_order",
   max_positions_per_wave: int | None = None,
+  decoding_order_fn: DecodingOrderFn | None = None,
+  num_groups: int | None = None,
 ) -> tuple[Int[Array, "n_samples L"], Float[Array, "n_samples L 21"]]:
   """Draw n_samples independent samples from an already-built, already-fused bundle.
 
@@ -204,6 +207,11 @@ def sample_states_fused(
       the largest tie-group size when ``bundle.conditioning.tie_group_map`` has ties of size
       >= 2 so decoding stays on the incremental path instead of falling back to ``run_full()``.
 
+  decoding_order_fn : DecodingOrderFn | None, default None
+      Draws each sample's order instead of the default. See ``with_decoding_order``.
+  num_groups : int | None, default None
+      Number of tie groups; ``decoding_order_fn`` receives the tie map only when it is given.
+
   Returns
   -------
   tuple
@@ -212,11 +220,14 @@ def sample_states_fused(
 
   """
   if not randomize_decoding_order and (
-    fixed_position_context != "random_order" or decoding_order_seed is not None
+    fixed_position_context != "random_order"
+    or decoding_order_seed is not None
+    or decoding_order_fn is not None
   ):
     msg = (
-      "fixed_position_context / decoding_order_seed have no effect with randomize_decoding_order=False "
-      "(the bundle's own schedule is used); unset them or randomize the order."
+      "fixed_position_context / decoding_order_seed / decoding_order_fn have no effect with "
+      "randomize_decoding_order=False (the bundle's own schedule is used); unset them or "
+      "randomize the order."
     )
     raise ValueError(msg)
   sample_keys = jax.random.split(prng_key, n_samples)
@@ -242,7 +253,11 @@ def sample_states_fused(
     # keeps whatever schedule the caller built into `bundle`.
     sample_bundle = (
       with_decoding_order(
-        bundle, decoding_order_key(key, decoding_order_seed), fixed_context=fixed_position_context
+        bundle,
+        decoding_order_key(key, decoding_order_seed),
+        decoding_order_fn,
+        num_groups,
+        fixed_context=fixed_position_context,
       )
       if randomize_decoding_order
       else bundle
@@ -479,6 +494,16 @@ def sample_multistate_poe_bead(
   # A caller's schedule, in reference order. Without one, each sample draws its own order.
   wave = spec.wave if spec.wave is not None else spec.run_spec.sampling.wave
 
+  order_fn = spec.run_spec.sampling.decoding_order_fn
+  if order_fn is not None and wave is not None:
+    msg = "decoding_order_fn and a supplied wave both set the decoding order; pass one of them."
+    raise ValueError(msg)
+  order_num_groups = (
+    int(jnp.max(tie_group_map)) + 1
+    if order_fn is not None and tie_group_map is not None
+    else None
+  )
+
   bundle, config = build_inference_bundle(
     wave=wave,
     coords=batched_ensemble.coordinates,
@@ -559,6 +584,8 @@ def sample_multistate_poe_bead(
     decoding_order_seed=spec.run_spec.sampling.decoding_order_seed,
     fixed_position_context=spec.run_spec.sampling.fixed_position_context,
     max_positions_per_wave=max_tie_group_size,
+    decoding_order_fn=order_fn,
+    num_groups=order_num_groups,
   )
 
 

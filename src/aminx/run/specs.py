@@ -448,8 +448,8 @@ class RunSpecification:
     if self.fixed_position_context != "random_order" or self.decoding_order_seed is not None:
       bypass = []
       fused_input = isinstance(self.inputs, (list, tuple)) and len(self.inputs) > 1
-      # The fused (multi-input) path never receives decoding_order_fn, so there a seed beside it
-      # would be recorded while the function is ignored; on the single-input path the seed is live.
+      # A seed beside a custom function stays refused for multi-input specifications; on the
+      # single-input path the seed is live.
       if self.decoding_order_fn is not None and (
         self.fixed_position_context != "random_order"
         or (self.decoding_order_seed is not None and fused_input)

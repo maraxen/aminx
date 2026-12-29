@@ -83,3 +83,44 @@ def test_a_campaign_cannot_drop_a_wave(tmp_path) -> None:  # noqa: ANN001
       designs_per_library_type=1,
       samples_chunk_size=1,
     )
+
+
+def _last_first(key, num_residues, tie_group_map=None, num_groups=None):  # noqa: ANN001, ANN202, ARG001
+  return jnp.arange(num_residues - 1, -1, -1), key
+
+
+@pytest.mark.parametrize("tied", [False, True])
+def test_the_fused_sampler_uses_the_callers_order(tied: bool) -> None:
+  model = _model()
+  seen = []
+
+  def order_fn(key, num_residues, tie_group_map=None, num_groups=None):  # noqa: ANN001, ANN202
+    seen.append((tie_group_map is not None, num_groups))
+    return _last_first(key, num_residues)
+
+  with patch("aminx.host.prep.load_model", return_value=model):
+    batch = next(iter(prep_protein_stream_and_model(_spec())[0]))
+    length = batch.coordinates.shape[1]
+    tie = np.arange(length)
+    if tied:
+      tie[1] = 0
+      tie = np.unique(tie, return_inverse=True)[1]
+    kwargs = {"tie_group_map": jnp.asarray(tie, jnp.int32)} if tied else {}
+    key = jax.random.PRNGKey(5)
+    _, logits_default = sample_multistate_poe_bead(_spec(**kwargs), key, 2)
+    seq, logits = sample_multistate_poe_bead(
+      _spec(decoding_order_fn=order_fn, **kwargs), key, 2,
+    )
+    reverse = WaveScheduleBundle.from_decoding_order(
+      jnp.arange(length - 1, -1, -1), jnp.asarray(tie, jnp.int32),
+    )
+    seq_wave, logits_wave = sample_multistate_poe_bead(_spec(wave=reverse, **kwargs), key, 2)
+    with pytest.raises(ValueError, match="both set the decoding order"):
+      sample_multistate_poe_bead(_spec(wave=reverse, decoding_order_fn=order_fn), key, 2)
+
+  assert seen
+  assert set(seen) == {(tied, int(tie.max()) + 1 if tied else None)}
+  assert not np.allclose(logits, logits_default, rtol=0, atol=1e-4)
+  np.testing.assert_array_equal(seq, seq_wave)
+  np.testing.assert_allclose(logits, logits_wave, rtol=0, atol=1e-5)
+
