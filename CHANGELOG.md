@@ -94,8 +94,11 @@
   `aminx` unit function is refused, before anything is skipped or moved, when a row lacks that
   hash or records another one, as every manifest saved before this change does. Call
   `attach_client_input_hashes` on the manifest again, or use a new output folder. The check wraps
-  the `xtrax` executors' `run` when `aminx.host.xtrax_campaign` is imported; a `run` given some
-  other unit function (which a Slurm submission ignores) is not checked.
+  the `xtrax` executors when `aminx.host.xtrax_campaign` is imported. A Slurm submission checks the
+  function named by `fn_spec`, which is what its tasks run. For a function that cannot be
+  imported or looked into (your own wrapper, say), a finished `aminx` row with no hash at all is
+  refused; a row carrying another hash is checked only when the wrapper reaches the `aminx` unit
+  function, which it never does for a skipped unit.
 
 ## 0.6.2 (2026-12-10)
 

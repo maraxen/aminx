@@ -1269,31 +1269,119 @@ class AminxCampaignUnitFn:
     return result
 
 
-def _guard_xtrax_executors() -> None:
-  """Wrap each ``xtrax`` executor's ``run`` so an ``aminx`` unit function checks reuse first.
+def _is_aminx_row(row: ManifestRow) -> bool:
+  backend = str(row.arm_backend).strip()
+  if backend in _GENERIC_AMINX_BACKENDS or backend in MODEL_FAMILIES:
+    return True
+  try:
+    normalize_backend_arm(backend)
+  except ValueError:
+    return False
+  return True
 
-  ``xtrax`` has no hook for this. The wrapper does nothing for any other unit function.
+
+def _refuse_finished_unkeyed(
+  manifest: CampaignManifest,
+  output_dir: str | Path,
+  row_indices: Sequence[int] | None,
+) -> None:
+  """For a unit function this module cannot look into: no finished row without a reuse key."""
+  indices = range(len(manifest.rows)) if row_indices is None else row_indices
+  for index in indices:
+    row = manifest.rows[index]
+    if not _is_aminx_row(row) or row.parameters.get(_REUSE_KEY) is not None:
+      continue
+    store = Path(_resolve_locator_path(row.output_locator, output_dir))
+    if store.with_name(f"{store.name}.done.json").exists():
+      msg = (
+        f"ManifestRow({row.job_id!r}) records no reuse key and {store} is finished, so it "
+        "would be reused without knowing its settings or numerics. It is left as it is. "
+        "Call attach_client_input_hashes on the manifest and run the result (units go to new "
+        "stores), or use a new output folder."
+      )
+      raise InputHashMismatchError(msg)
+
+
+def _check_before_skip(
+  unit_fn: object,
+  fn_spec: str | None,
+  manifest: CampaignManifest,
+  output_dir: str | Path,
+  row_indices: Sequence[int] | None,
+) -> None:
+  """Check the unit function that will compute, before ``xtrax`` skips anything.
+
+  ``SlurmArrayExecutor`` drops the unit function it is given: its tasks import ``fn_spec``.
+  """
+  if fn_spec:
+    from xtrax.cli.loader import load_fn  # noqa: PLC0415
+
+    try:
+      unit_fn = load_fn(fn_spec)
+    except Exception:  # noqa: BLE001 - unimportable here: the row check below still applies
+      unit_fn = None
+  if isinstance(unit_fn, AminxCampaignUnitFn):
+    unit_fn.check_reuse(manifest, output_dir, row_indices)
+  else:
+    _refuse_finished_unkeyed(manifest, output_dir, row_indices)
+
+
+def _guard_xtrax_executors() -> None:
+  """Wrap the ``xtrax`` executors so ``aminx`` rows are checked before a unit is skipped.
+
+  ``xtrax`` has no hook for this. Rows of other backends are not looked at.
   """
   try:
     from xtrax import campaign  # noqa: PLC0415
   except ImportError:
     return
-  for name in ("LocalSequentialExecutor", "LocalProcessPoolExecutor", "SlurmArrayExecutor"):
+
+  def _wrap_run(run: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(run)
+    def guarded(self: Any, manifest: Any, unit_fn: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+      _check_before_skip(
+        unit_fn,
+        getattr(self, "fn_spec", None),
+        manifest,
+        kwargs["output_dir"],
+        kwargs.get("row_indices"),
+      )
+      return run(self, manifest, unit_fn, **kwargs)
+
+    return guarded
+
+  def _wrap_script(generate: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(generate)
+    def guarded(
+      self: Any,  # noqa: ANN401
+      manifest: Any,  # noqa: ANN401
+      output_dir: Any,  # noqa: ANN401
+      **kwargs: Any,  # noqa: ANN401
+    ) -> Any:  # noqa: ANN401
+      if kwargs.get("resume", True):
+        _check_before_skip(
+          None,
+          kwargs.get("fn_spec") or self.fn_spec,
+          manifest,
+          output_dir,
+          kwargs.get("row_indices"),
+        )
+      return generate(self, manifest, output_dir, **kwargs)
+
+    return guarded
+
+  for name, method, wrap in (
+    ("LocalSequentialExecutor", "run", _wrap_run),
+    ("LocalProcessPoolExecutor", "run", _wrap_run),
+    ("SlurmArrayExecutor", "run", _wrap_run),
+    ("SlurmArrayExecutor", "generate_script", _wrap_script),
+  ):
     executor = getattr(campaign, name, None)
-    if executor is None or getattr(executor.run, "_aminx_reuse_guard", False):
+    if executor is None or getattr(getattr(executor, method), "_aminx_reuse_guard", False):
       continue
-
-    def _wrap(run: Callable[..., Any]) -> Callable[..., Any]:
-      @functools.wraps(run)
-      def guarded(self: Any, manifest: Any, unit_fn: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        if isinstance(unit_fn, AminxCampaignUnitFn):
-          unit_fn.check_reuse(manifest, kwargs["output_dir"], kwargs.get("row_indices"))
-        return run(self, manifest, unit_fn, **kwargs)
-
-      guarded._aminx_reuse_guard = True  # type: ignore[attr-defined]  # noqa: SLF001
-      return guarded
-
-    executor.run = _wrap(executor.run)
+    guarded = wrap(getattr(executor, method))
+    guarded._aminx_reuse_guard = True  # type: ignore[attr-defined]  # noqa: SLF001
+    setattr(executor, method, guarded)
 
 
 # At import, not when a unit function is built: in ``executor.run(manifest, make_aminx_unit_fn())``

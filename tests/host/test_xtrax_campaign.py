@@ -23,6 +23,7 @@ from xtrax.campaign import (
   LocalSequentialExecutor,
   ManifestRow,
   ParamGrid,
+  SlurmArrayExecutor,
   audit_campaign_seed_policy,
   build_manifest_row,
   plan_campaign,
@@ -1122,7 +1123,12 @@ def test_replanning_over_an_old_folder_recomputes_and_keeps_the_old_stores(
 
 @pytest.mark.parametrize(
   "setting",
-  [{"altloc": "occupancy"}, {"residue_reading": "proteinmpnn"}, {"gap_averaging": "all_states"}],
+  [
+    {"altloc": "occupancy"},
+    {"residue_reading": "proteinmpnn"},
+    {"gap_averaging": "all_states"},
+    {"tie_combination": "weighted_mean"},
+  ],
 )
 def test_a_setting_that_changes_results_gives_a_new_unit(setting: dict[str, Any]) -> None:
   plain = attach_client_input_hashes(plan_campaign(_stale_campaign_spec()))
@@ -1152,3 +1158,78 @@ def test_importing_the_bridge_guards_the_executors_before_any_unit_fn_exists() -
     "  assert executor.run._aminx_reuse_guard\n"
   )
   subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})  # noqa: S603
+
+
+def test_a_unit_from_another_numerics_epoch_is_not_reused(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  with monkeypatch.context() as patched:
+    patched.setattr(legacy_campaign, "SAMPLING_NUMERICS_EPOCH", 5)
+    manifest = attach_client_input_hashes(plan_campaign(_stale_campaign_spec()))
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest, make_aminx_unit_fn(sample_fn=_write_store), output_dir=str(tmp_path),
+    )
+  before = _stores(tmp_path)
+
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="another reuse key"):
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest, make_aminx_unit_fn(sample_fn=_fail_if_computed), output_dir=str(tmp_path),
+    )
+  assert _stores(tmp_path) == before
+
+
+_TASK_MODULES = {
+  "bridge": "from aminx.host.xtrax_campaign import make_aminx_unit_fn\nunit = make_aminx_unit_fn()\n",
+  "wrapped": "def unit(row):\n  raise AssertionError('a unit was computed')\n",
+  "absent": None,
+}
+
+
+@pytest.mark.parametrize("task", sorted(_TASK_MODULES))
+def test_slurm_submission_does_not_reuse_an_old_folder(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task: str,
+) -> None:
+  """``SlurmArrayExecutor`` ignores the unit function given to it and imports ``fn_spec``."""
+  manifest = _folder_from_the_old_rules(tmp_path, monkeypatch)
+  before = _stores(tmp_path)
+  module = f"aminx_reuse_task_{task}"
+  source = _TASK_MODULES[task]
+  if source is not None:
+    (tmp_path / f"{module}.py").write_text(source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+  executor = SlurmArrayExecutor(
+    manifest_path=tmp_path / "manifest.json", fn_spec=f"{module}:unit", compilation_cache="off",
+  )
+
+  with pytest.raises(legacy_campaign.InputHashMismatchError):
+    executor.run(manifest, None, output_dir=str(tmp_path))
+  with pytest.raises(legacy_campaign.InputHashMismatchError):
+    executor.generate_script(manifest, tmp_path)
+  assert _stores(tmp_path) == before
+  assert not (tmp_path / "submit_campaign.sh").exists()
+
+
+def test_a_wrapping_unit_fn_does_not_reuse_an_old_folder(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  manifest = _folder_from_the_old_rules(tmp_path, monkeypatch)
+  inner = make_aminx_unit_fn(sample_fn=_fail_if_computed)
+
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="no reuse key"):
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest, lambda row: inner(row), output_dir=str(tmp_path),
+    )
+
+
+def test_the_reuse_check_leaves_other_campaigns_alone(tmp_path: Path) -> None:
+  manifest = plan_campaign(_stale_campaign_spec())
+  rows = [dataclasses.replace(row, arm_backend="not_an_aminx_backend") for row in manifest.rows]
+  manifest = dataclasses.replace(manifest, rows=rows)
+
+  def _unit(row: ManifestRow) -> None:
+    zarr.open_group(row.output_locator, mode="w").attrs["other"] = True
+
+  executor = LocalSequentialExecutor(cache_dir="off")
+  executor.run(manifest, _unit, output_dir=str(tmp_path))
+  again = executor.run(manifest, _unit, output_dir=str(tmp_path))
+  assert again.skipped_units == len(rows)
