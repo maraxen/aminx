@@ -310,6 +310,8 @@ def build_manifest_row(
     "temperature": [str(float(t)) for t in temperature_list],
     "backbone_noise": [str(float(n)) for n in backbone_noise_list],
   }
+  if getattr(spec, "gap_averaging", None) is not None:
+    hash_payload["gap_averaging"] = spec.gap_averaging
   if getattr(spec, "tie_combination", None) is not None:
     hash_payload["tie_combination"] = spec.tie_combination
     if spec.tie_weights is not None:
@@ -1407,7 +1409,9 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
     for k, v in sampling_spec_payload.items()
     if k not in ("output_h5_path", "output_path", "output_zarr_path")
     and not _is_inactive_pssm_default(k, v)
-    and not (k in ("seed_scope_key", "tie_combination", "tie_weights") and v is None)
+    and not (
+      k in ("seed_scope_key", "gap_averaging", "tie_combination", "tie_weights") and v is None
+    )
   }
   seed_scope_key = sampling_spec_payload.get("seed_scope_key")
   seed_hash_schema_pin = (
@@ -3651,6 +3655,7 @@ def campaign_residue_overrides(
   tie_group_map_path: str | Path | None,
   max_length: int | None = None,
   *,
+  gap_averaging: str | None = None,
   tie_combination: str | None = None,
   tie_weights_path: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -3664,6 +3669,8 @@ def campaign_residue_overrides(
     Parameter ``tie_group_map_path``.
   max_length : int | None
     Campaign padded length; falls back to ``SamplingSpecification.max_length`` (512) when ``None``.
+  gap_averaging : str | None
+    ``--gap-averaging``: means where a state lacks a position.
   tie_combination : str | None
     ``--tie-combination``: how tied positions combine.
   tie_weights_path : str | Path | None
@@ -3681,6 +3688,8 @@ def campaign_residue_overrides(
     overrides["bias"] = load_campaign_bias(bias_path, length=length)
   if tie_group_map_path is not None:
     overrides["tie_group_map"] = load_campaign_tie_group_map(tie_group_map_path, length=length)
+  if gap_averaging is not None:
+    overrides["gap_averaging"] = gap_averaging
   if tie_combination is not None:
     overrides["tie_combination"] = tie_combination
   if tie_weights_path is not None:
@@ -3801,6 +3810,12 @@ def _add_residue_override_arguments(parser: argparse.ArgumentParser) -> None:
     metavar="PATH.npy",
     help="(L,) integer .npy of per-position tie-group ids (equal ids are decoded tied), "
     "applied to every row.",
+  )
+  parser.add_argument(
+    "--gap-averaging",
+    choices=("present_states", "all_states"),
+    default=None,
+    help="Means where a state lacks a position (default: present_states).",
   )
   parser.add_argument(
     "--tie-combination",
@@ -4048,6 +4063,7 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
       args.bias,
       args.tie_group_map,
       max_length=args.max_length,
+      gap_averaging=args.gap_averaging,
       tie_combination=args.tie_combination,
       tie_weights_path=args.tie_weights,
     ),
@@ -4135,6 +4151,7 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
       args.bias,
       args.tie_group_map,
       max_length=args.max_length,
+      gap_averaging=args.gap_averaging,
       tie_combination=args.tie_combination,
       tie_weights_path=args.tie_weights,
     ),

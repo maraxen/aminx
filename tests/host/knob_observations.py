@@ -402,6 +402,9 @@ OBSERVATIONS: dict[str, Verdict] = {
   "multi_state_temperature": UnsupportedSamplingMode(
     reason="reaches stage_set.logit_transform, only affects geometric_mean in logits.py:130,175",
   ),
+  "gap_averaging": UnsupportedSamplingMode(
+    reason="reaches the stage_set and tie fusion in tests/inference/test_gap_averaging.py",
+  ),
   "multi_state_sharpness": UnsupportedSamplingMode(
     reason="reaches stage_set.logit_transform in tests/inference/test_product_sharpness.py and logits.py:150",
   ),

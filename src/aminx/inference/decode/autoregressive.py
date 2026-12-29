@@ -33,6 +33,8 @@ from xtrax.tiling import CarryShape, MapIterator, ScanIterator
 from aminx.inference.decode._kernel import (
   _ar_mask_to_states,
   _decode_one_step,
+  _fuse_states,
+  _present_states,
   _project_logits,
   _realign_states_to_reference,
   _sequence_to_states,
@@ -202,6 +204,7 @@ def _fuse_one_group(
   mask_group: jnp.ndarray,
   tie_group_fuse: Callable | None,
   tie_weights: jnp.ndarray | None = None,
+  held: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
   """Average per-position `logits` (L, 21) over one group's boolean mask (L,).
 
@@ -209,6 +212,12 @@ def _fuse_one_group(
   slot), so callers can safely combine results across the G axis (e.g. via
   einsum) without NaN propagation from 0 * (-inf).
   """
+  # A mean leaves out positions no state has (``held`` False); a product is left as it is.
+  if held is not None and (
+    tie_weights is not None or getattr(tie_group_fuse, "averages_members", False)
+  ):
+    mask_group = mask_group & held
+
   if tie_weights is not None:
     return tie_weighted_mean(logits, mask_group, tie_weights)
 
@@ -287,6 +296,7 @@ def _fuse_and_sample(
   pssm_bias_flag: bool = False,
   pssm_log_odds_flag: bool = False,
   tie_weights: jnp.ndarray | None = None,
+  present: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
   """Fuse states, average tied positions, sample one token per group slot.
 
@@ -309,6 +319,8 @@ def _fuse_and_sample(
   tie_weights : (N,), optional
       When given, a group combines by ``tie_weighted_mean`` and the bias of its highest-index
       member is added after the mean, so a negative weight never flips the sign of a bias.
+  present : (S, N), optional
+      Which states have each position; state and tie means leave the others out.
 
   Returns
   -------
@@ -318,33 +330,34 @@ def _fuse_and_sample(
   """
   zeros_bias = jnp.zeros_like(cond_bias)
   if stage_set.ar_logit_transform is not None:
-    stored_logits = jax.vmap(
-      stage_set.ar_logit_transform,
-      in_axes=(1, 0),
-      out_axes=0,
-    )(logits, zeros_bias)  # (N, 21)
-    sampling_logits = jax.vmap(
-      stage_set.ar_logit_transform,
-      in_axes=(1, 0),
-      out_axes=0,
-    )(logits, cond_bias)  # (N, 21)
+    transform = stage_set.ar_logit_transform
+    if present is None or not getattr(transform, "accepts_present", False):
+
+      def fuse(bias: jnp.ndarray) -> jnp.ndarray:
+        return jax.vmap(transform, in_axes=(1, 0), out_axes=0)(logits, bias)
+    else:
+
+      def fuse(bias: jnp.ndarray) -> jnp.ndarray:
+        return jax.vmap(
+          lambda states, row, here: transform(states, row, present=here),
+          in_axes=(1, 0, 1),
+          out_axes=0,
+        )(logits, bias, present)
+
+    stored_logits = fuse(zeros_bias)  # (N, 21)
+    sampling_logits = fuse(cond_bias)  # (N, 21)
   else:
-    stored_logits = stage_set.logit_transform(
-      logits,
-      bias=zeros_bias,
-    )
-    sampling_logits = stage_set.logit_transform(
-      logits,
-      bias=cond_bias,
-    )
+    stored_logits = _fuse_states(stage_set.logit_transform, logits, zeros_bias, present)
+    sampling_logits = _fuse_states(stage_set.logit_transform, logits, cond_bias, present)
+  held = None if present is None else jnp.any(present, axis=0)
 
   # Per-group logit averaging (tied positions within each group slot).
   avg_stored = jax.vmap(
-    lambda mg: _fuse_one_group(stored_logits, mg, stage_set.tie_group_fuse, tie_weights),
+    lambda mg: _fuse_one_group(stored_logits, mg, stage_set.tie_group_fuse, tie_weights, held),
   )(mask_group)  # (G, 21)
   if tie_weights is None:
     avg_sampling = jax.vmap(
-      lambda mg: _fuse_one_group(sampling_logits, mg, stage_set.tie_group_fuse),
+      lambda mg: _fuse_one_group(sampling_logits, mg, stage_set.tie_group_fuse, held=held),
     )(mask_group)  # (G, 21)
   else:
     avg_sampling = avg_stored + cond_bias[jax.vmap(last_member)(mask_group)]
@@ -906,6 +919,7 @@ class AutoregressiveDecode(eqx.Module):
             if cond.tie_weights is not None
             else None
           ),
+          present=_present_states(cond.state_position_map, stage_set) if mapped else None,
         )
 
         # Groups within a wave are disjoint (by construction of a valid
@@ -1156,6 +1170,7 @@ class AutoregressiveDecode(eqx.Module):
             pssm_bias_flag=cond.pssm_bias_flag,
             pssm_log_odds_flag=cond.pssm_log_odds_flag,
             tie_weights=cond.tie_weights[positions] if cond.tie_weights is not None else None,
+            present=_present_states(cond.state_position_map[:, positions], stage_set),
           )
           token_grid = jnp.where(mask_group, final_token[:, None], 0)  # (G, B)
           covered = jnp.any(mask_group, axis=0)

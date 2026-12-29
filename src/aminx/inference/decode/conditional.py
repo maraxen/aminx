@@ -22,6 +22,7 @@ from aminx.inference.decode._base import _ConditionalDecodeBase
 from aminx.inference.decode._kernel import (
   _ar_mask_to_states,
   _decode_one_step,
+  _present_states,
   _project_logits,
   _sequence_to_states,
 )
@@ -163,10 +164,12 @@ class ConditionalDecode(_ConditionalDecodeBase):
       bias=cond.bias if cond.tie_weights is None else jnp.zeros_like(cond.bias),
       state_position_map=cond.state_position_map,
     )
+    present = _present_states(cond.state_position_map, stage_set)
     return self._apply_tie_group_fuse(
       fused_states,
       stage_set,
       cond.tie_group_map[0],
       tie_weights=cond.tie_weights,
       bias=cond.bias,
+      held=None if present is None else jnp.any(present, axis=0),
     )

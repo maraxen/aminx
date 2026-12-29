@@ -2697,6 +2697,7 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
         state_position_map=state_position_map,
         multi_state_strategy=spec.multi_state_strategy,
         multi_state_temperature=spec.multi_state_temperature,
+        gap_averaging=spec.gap_averaging,
         **noise_kwargs,
       )
 

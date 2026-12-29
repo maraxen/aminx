@@ -137,6 +137,7 @@ def assert_partition_is_exhaustive() -> None:
     backbone_noise=0.25,
     temperature=0.1,
     # Left out of the document when unset, so set here.
+    gap_averaging="all_states",
     tie_combination="weighted_mean",
     tie_weights=[1.0],
     campaign_mode=True,

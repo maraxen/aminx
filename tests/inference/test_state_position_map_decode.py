@@ -159,7 +159,13 @@ def _forced(model: Aminx, order: np.ndarray, failed_check: str):  # noqa: ANN202
   return _decoder(model, states, "force", failed_check)
 
 
-def _decoder(model: Aminx, states: list, incremental: str, failed_check: str = "raise"):  # noqa: ANN202
+def _decoder(  # noqa: ANN202
+  model: Aminx,
+  states: list,
+  incremental: str,
+  failed_check: str = "raise",
+  strategy: str = "geometric_mean",
+):
   """A sampling decode of ``states`` as a function of the position map, and that map."""
   coords, mask, residue_index, spm = (np.stack(x) for x in zip(*states, strict=True))
   bundle, config = build_inference_bundle(
@@ -172,7 +178,7 @@ def _decoder(model: Aminx, states: list, incremental: str, failed_check: str = "
     mode="sample_autoregressive",
   )
   encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
-  stage_set = make_stage_set("geometric_mean", state_weights=bundle.conditioning.state_weights)
+  stage_set = make_stage_set(strategy, state_weights=bundle.conditioning.state_weights)
   decode = AutoregressiveDecode(
     model=model,
     state_iterator=VmapIterator(),
@@ -228,10 +234,13 @@ def _short_second_state() -> list:
   ]
 
 
+@pytest.mark.parametrize("strategy", ["geometric_mean", "product"])
 @pytest.mark.parametrize("traced", [False, True])
-def test_force_accepts_a_map_that_only_marks_padding(model: Aminx, traced: bool) -> None:
-  forced, position_map = _decoder(model, _short_second_state(), "force")
-  full, _ = _decoder(model, _short_second_state(), "off")
+def test_force_accepts_a_map_that_only_marks_padding(
+  model: Aminx, traced: bool, strategy: str,
+) -> None:
+  forced, position_map = _decoder(model, _short_second_state(), "force", strategy=strategy)
+  full, _ = _decoder(model, _short_second_state(), "off", strategy=strategy)
   want = full(position_map)
   got = jax.jit(forced)(position_map) if traced else forced(position_map)
   np.testing.assert_array_equal(np.asarray(got.sequence), np.asarray(want.sequence))

@@ -16,7 +16,12 @@ import jax.numpy as jnp
 from jaxtyping import PRNGKeyArray
 from xtrax.tiling import MapIterator
 
-from aminx.inference.decode._kernel import _project_logits
+from aminx.inference.decode._kernel import (
+  _fuse_states,
+  _present_states,
+  _project_logits,
+  _realign_states_to_reference,
+)
 from aminx.types.bundles import EncoderOutput, InferenceBundle
 from aminx.types.stages import StageSet
 
@@ -120,16 +125,19 @@ class UnconditionalDecode(eqx.Module):
     # Project to logits: (S, L, H) -> (S, L, V)
     logits_stack = _project_logits(self.model, decoded)
 
-    # Fuse across states: (S, L, V) -> (L, V)
-    return self._apply_logit_transform(logits_stack, stage_set, bias=cond.bias)
+    # Fuse across states: (S, L, V) -> (L, V), aligned by the position map as the other routes are.
+    return self._apply_logit_transform(
+      logits_stack, stage_set, bias=cond.bias, state_position_map=cond.state_position_map,
+    )
 
   @staticmethod
   def _apply_logit_transform(
     logits: jnp.ndarray,
     stage_set: StageSet,
     bias: jnp.ndarray | None = None,
+    state_position_map: jnp.ndarray | None = None,
   ) -> jnp.ndarray:
-    """Apply logit fusion via stage_set.logit_transform.
+    """Align states to the reference frame and fuse them.
 
     Parameters
     ----------
@@ -139,6 +147,8 @@ class UnconditionalDecode(eqx.Module):
         Contains logit_transform.
     bias : ndarray | None, default None
         Optional position-specific bias. Shape (L, V).
+    state_position_map : ndarray | None, default None
+        Per-state gather index into the reference frame, shape (S, L).
 
     Returns
     -------
@@ -150,5 +160,10 @@ class UnconditionalDecode(eqx.Module):
       # Identity: single-state passthrough
       return logits
 
+    present = None
+    if state_position_map is not None and logits.ndim == 3:
+      logits = _realign_states_to_reference(logits, state_position_map)
+      present = _present_states(state_position_map, stage_set)
+
     # logit_transform signature: (S, L, V) + (L, V) -> (L, V)
-    return stage_set.logit_transform(logits, bias=bias)
+    return _fuse_states(stage_set.logit_transform, logits, bias, present)

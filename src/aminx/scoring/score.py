@@ -209,7 +209,9 @@ def make_score_fn(
     int(getattr(model, "w_s_embed", None).num_embeddings) if hasattr(model, "w_s_embed") else 21
   )
 
-  @partial(jax.jit, static_argnames=("multi_state_strategy", "use_rolling_state"))
+  @partial(
+    jax.jit, static_argnames=("multi_state_strategy", "use_rolling_state", "gap_averaging"),
+  )
   def score_sequence(
     prng_key: jax.Array,
     sequence: jax.Array,
@@ -235,6 +237,7 @@ def make_score_fn(
     ligand_atom_types: jax.Array | None = None,
     ligand_mask: jax.Array | None = None,
     noise_key: jax.Array | None = None,
+    gap_averaging: str | None = None,
     **kwargs,  # Accept but ignore extra kwargs (e.g., _k_neighbors for backward compat)
   ) -> tuple[jax.Array, jax.Array, jax.Array]:
 
@@ -302,6 +305,7 @@ def make_score_fn(
       strategy=multi_state_strategy,
       strategy_temperature=multi_state_temperature,
       state_weights=state_weights,
+      gap_averaging=gap_averaging,
     )
 
     if noise_key is None:

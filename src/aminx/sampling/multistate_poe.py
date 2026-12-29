@@ -554,6 +554,7 @@ def sample_multistate_poe_bead(
     strategy=spec.multi_state_strategy,
     strategy_temperature=getattr(spec, "multi_state_temperature", 1.0) or 1.0,
     state_weights=state_weights,
+    gap_averaging=spec.gap_averaging,
   )
 
   # Consult the SAME decode-mode resolver host/plan.py::make_inference_plan uses (aminx#110):

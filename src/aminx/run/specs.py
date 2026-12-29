@@ -333,6 +333,11 @@ class RunSpecification:
   # gather index into a shared reference frame, shape (S, L); -1 marks an indel.
   # See ConditioningBundle.state_position_map and utils.align.build_state_position_map.
   state_position_map: ArrayLike | None = None
+  # What a mean over states or tied positions does where a state lacks a position (-1 in
+  # state_position_map). None (= "present_states") averages over the states that have it, with
+  # their state_weights renormalised. "all_states" counts an absent state as zero logits, the
+  # earlier behaviour. "product" and product-of-experts ties are sums and are not affected.
+  gap_averaging: Literal["present_states", "all_states"] | None = None
   structure_mapping: ArrayLike | None = None
   multi_state_temperature: float = 1.0
   fixed_mask: ArrayLike | MappedBy[ArrayLike] | None = None
@@ -364,6 +369,19 @@ class RunSpecification:
   def _resolve_family_defaults(self) -> None:
     """Family-specific field defaults. Sampling overrides this; the base is a no-op."""
     return
+
+  def _validate_gap_averaging(self) -> None:
+    """Normalise ``gap_averaging`` and refuse the legacy value where nothing would read it."""
+    mode = self.gap_averaging
+    if mode not in (None, "present_states", "all_states"):
+      msg = f"gap_averaging must be 'present_states' or 'all_states', got {mode!r}."
+      raise ValueError(msg)
+    if mode != "all_states":
+      # The explicit default is stored as None, so it keeps the identity of an unset one.
+      object.__setattr__(self, "gap_averaging", None)
+    elif self.model_family in DRIVER_MODEL_FAMILIES:
+      msg = f"gap_averaging='all_states' is not supported for model_family={self.model_family!r}."
+      raise ValueError(msg)
 
   def _validate_tie_combination(self) -> None:
     """Normalise ``tie_combination`` / ``tie_weights`` and refuse routes that would ignore them."""
@@ -588,6 +606,7 @@ class RunSpecification:
     if self.tied_positions is not None and self.tie_group_map is not None:
       msg = "Specify either tied_positions or tie_group_map, not both."
       raise ValueError(msg)
+    self._validate_gap_averaging()
     self._validate_tie_combination()
     if self.tied_positions in ("auto", "direct") and self.pass_mode != "inter":  # noqa: S105
       msg = (

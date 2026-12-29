@@ -608,6 +608,7 @@ class _RunBase:
   potts_options_json: str | None = None
   protonpotts_options_json: str | None = None
   laser_options_json: str | None = None
+  gap_averaging: str | None = None
   tie_combination: str | None = None
   tie_weights: Path | None = None
 
@@ -687,6 +688,11 @@ def _run_base(
     _OPT("--tied-position", help="Tied position pair A:B (repeatable) or 'auto'/'direct'"),
   ] = [],  # noqa: B006
   pass_mode: Annotated[str, _OPT(help="Pass mode: inter or intra")] = "intra",
+  gap_averaging: Annotated[
+    str | None,
+    _OPT("--gap-averaging", help="Means where a state lacks a position: present_states (default) "
+    "or all_states (the absent state counts as zero logits)"),
+  ] = None,
   tie_combination: Annotated[
     str | None,
     _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
@@ -786,6 +792,7 @@ def _run_base(
     potts_options_json=potts_options_json,
     protonpotts_options_json=protonpotts_options_json,
     laser_options_json=laser_options_json,
+    gap_averaging=gap_averaging,
     tie_combination=tie_combination,
     tie_weights=tie_weights,
   )
@@ -851,6 +858,7 @@ def _base_spec_kwargs(b: _RunBase) -> dict[str, Any]:
       _parse_options_json(b.protonpotts_options_json),
     ),
     "laser": options_from_json_value(LaserOptions, _parse_options_json(b.laser_options_json)),
+    **({} if b.gap_averaging is None else {"gap_averaging": b.gap_averaging}),
     **({} if b.tie_combination is None else {"tie_combination": b.tie_combination}),
     **({} if b.tie_weights is None else {"tie_weights": _load_tie_weights(b.tie_weights)}),
   }
@@ -1361,6 +1369,11 @@ def _spec_base(
     _OPT("--tied-position", help="Tied position pair A:B (repeatable) or 'auto'/'direct'"),
   ] = [],  # noqa: B006
   pass_mode: Annotated[str, _OPT(help="Pass mode: inter or intra")] = "intra",
+  gap_averaging: Annotated[
+    str | None,
+    _OPT("--gap-averaging", help="Means where a state lacks a position: present_states (default) "
+    "or all_states (the absent state counts as zero logits)"),
+  ] = None,
   tie_combination: Annotated[
     str | None,
     _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
@@ -1445,6 +1458,7 @@ def _spec_base(
     potts_options_json=potts_options_json,
     protonpotts_options_json=protonpotts_options_json,
     laser_options_json=laser_options_json,
+    gap_averaging=gap_averaging,
     tie_combination=tie_combination,
     tie_weights=tie_weights,
   )
@@ -2049,6 +2063,11 @@ def campaign_plan(
       ),
     ),
   ] = None,
+  gap_averaging: Annotated[
+    str | None,
+    _OPT("--gap-averaging", help="Means where a state lacks a position: present_states (default) "
+    "or all_states (the absent state counts as zero logits)"),
+  ] = None,
   tie_combination: Annotated[
     str | None,
     _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
@@ -2137,6 +2156,7 @@ def campaign_plan(
       bias,
       tie_group_map,
       max_length=max_length,
+      gap_averaging=gap_averaging,
       tie_combination=tie_combination,
       tie_weights_path=tie_weights,
     ),
@@ -2460,6 +2480,11 @@ def campaign_ramp_plan(
       ),
     ),
   ] = None,
+  gap_averaging: Annotated[
+    str | None,
+    _OPT("--gap-averaging", help="Means where a state lacks a position: present_states (default) "
+    "or all_states (the absent state counts as zero logits)"),
+  ] = None,
   tie_combination: Annotated[
     str | None,
     _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean (states are fused "
@@ -2515,6 +2540,7 @@ def campaign_ramp_plan(
       bias,
       tie_group_map,
       max_length=max_length,
+      gap_averaging=gap_averaging,
       tie_combination=tie_combination,
       tie_weights_path=tie_weights,
     ),
