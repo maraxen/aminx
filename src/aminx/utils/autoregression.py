@@ -11,6 +11,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from aminx.utils.reference_frame import reference_residue_mask
+
 if TYPE_CHECKING:
   from collections.abc import Sequence
 
@@ -49,6 +51,9 @@ def _explicit_tied_position_groups(
   residue_idx_arr: np.ndarray,
   mask_arr: np.ndarray | None,
   seq_len: int,
+  *,
+  label_mask_arr: np.ndarray | None = None,
+  require_match: bool = False,
 ) -> list[list[int]]:
   """Resolve explicit ``tied_positions`` specs into 0-based index groups.
 
@@ -56,6 +61,9 @@ def _explicit_tied_position_groups(
   - ``[(pos_a, pos_b), ...]``: sequence of 0-based position pairs (e.g. CLI ``--tied-position A:B``).
   - ``[[pos_0, pos_1, ...], ...]``: sequence of 0-based position groups (e.g. upstream ``tied_pos``).
   - ``[[(chain_idx, res_idx), ...], ...]``: sequence of groups of ``(chain_idx, res_idx)`` pairs.
+
+  ``mask_arr`` filters integer positions; ``label_mask_arr`` (default ``mask_arr``) filters the
+  residues the labels are read from. ``require_match`` refuses a pair that names no residue.
   """
   groups: list[list[int]] = []
   for item in tied_positions:
@@ -69,11 +77,15 @@ def _explicit_tied_position_groups(
           raise ValueError(msg)
         chain_idx, res_idx = pair
         hit_mask = (chain_id_arr == chain_idx) & (residue_idx_arr == res_idx)
-        if mask_arr is not None:
-          hit_mask = hit_mask & (mask_arr > 0)
+        labelled = mask_arr if label_mask_arr is None else label_mask_arr
+        if labelled is not None:
+          hit_mask = hit_mask & (labelled > 0)
         hits = np.flatnonzero(hit_mask)
         if hits.size > 0:
           indices.append(int(hits[0]))
+        elif require_match:
+          msg = f"tied_positions pair {tuple(pair)!r} matches no residue of the first state."
+          raise ValueError(msg)
       if indices:
         groups.append(indices)
     else:
@@ -94,11 +106,47 @@ def _explicit_tied_position_groups(
   return groups
 
 
+def _reference_tie_mask(
+  tied_positions: Sequence[Any],
+  state_mask: object,
+  state_position_map: object,
+) -> np.ndarray | None:
+  """Mask for integer ``tied_positions`` in reference order; refuse labels it cannot place.
+
+  ``state_mask`` is ``(S, L)``, each state in its own order. A map of another shape is left to
+  fusion to reject, and the first state's mask is returned.
+  """
+  if state_mask is None:
+    return None
+  state_mask = np.asarray(state_mask)
+  if state_position_map is None:
+    return state_mask[0]
+  spm = np.asarray(state_position_map)
+  if spm.shape != state_mask.shape:
+    return state_mask[0]
+  index = np.arange(spm.shape[1])
+  first_in_place = np.all((spm[0] == index) | ((spm[0] == -1) & (state_mask[0] <= 0.5)))
+  labelled = any(
+    isinstance(item, (list, tuple)) and item and isinstance(item[0], (list, tuple))
+    for item in tied_positions
+  )
+  if labelled and not first_in_place:
+    msg = (
+      "tied_positions as (chain_idx, res_idx) pairs are read with the first state's "
+      "numbering, which is not the reference numbering under this state_position_map; "
+      "give reference positions as integers."
+    )
+    raise ValueError(msg)
+  return np.asarray(reference_residue_mask(jnp.asarray(state_mask), jnp.asarray(spm)))
+
+
 def resolve_tie_groups(
   spec: RunSpecification,
   combined_protein: Protein | object,
   structure_mappings: Sequence[dict] | None = None,
   num_structures: int | None = None,
+  *,
+  state_position_map: object = None,
 ) -> jnp.ndarray:
   """Resolve tie groups for tied_positions modes.
 
@@ -107,6 +155,10 @@ def resolve_tie_groups(
       combined_protein: Protein dataclass with batch_dim=1 (1, seq_len, ...).
       structure_mappings: Optional, for 'auto' mode.
       num_structures: Optional, number of structures concatenated (for 'direct' mode).
+      state_position_map: Optional ``(S, L)`` map when ``combined_protein``'s rows are states
+          fused in one reference numbering. Integer positions are then reference positions.
+          ``(chain_idx, res_idx)`` pairs are read from the first state, and refused unless that
+          state is in reference order or if a pair names none of its residues.
 
   Returns:
       tie_group_map: jnp.ndarray of shape (n,) with group ids.
@@ -160,12 +212,19 @@ def resolve_tie_groups(
     _, tie_group_map = jnp.unique(tie_group_map, return_inverse=True)
     return tie_group_map
 
+  # Integer positions are filtered in reference order; labels are read from the first state.
+  label_mask_arr, mask_arr = mask_arr, _reference_tie_mask(
+    tied_positions, raw_mask, state_position_map,
+  )
+
   groups = _explicit_tied_position_groups(
     tied_positions,
     chain_ids,
     residue_indices,
     mask_arr,
     n,
+    label_mask_arr=label_mask_arr,
+    require_match=state_position_map is not None,
   )
   if not groups:
     return tie_group_map
@@ -195,6 +254,26 @@ def resolve_tie_groups(
   roots = np.asarray([_find(i) for i in range(n)], dtype=np.int32)
   _, inverse = np.unique(roots, return_inverse=True)
   return jnp.asarray(inverse, dtype=jnp.int32)
+
+
+def spec_tie_weights(spec: object, length: int) -> jnp.ndarray | None:
+  """``(length,)`` weights when ``spec.tie_combination == "weighted_mean"``, else ``None``.
+
+  A shorter ``spec.tie_weights`` is padded with 1. A longer one is refused: a weight would be
+  dropped.
+  """
+  if getattr(spec, "tie_combination", None) != "weighted_mean":
+    return None
+  given = getattr(spec, "tie_weights", None)
+  if given is None:
+    return jnp.ones((length,), dtype=jnp.float32)
+  weights = np.asarray(given, dtype=np.float32)
+  if weights.shape[0] > length:
+    if np.any(weights[length:] != 1.0):
+      msg = f"tie_weights has {weights.shape[0]} positions, more than the {length} decoded."
+      raise ValueError(msg)
+    weights = weights[:length]
+  return jnp.asarray(np.pad(weights, (0, length - weights.shape[0]), constant_values=1.0))
 
 
 def resolve_tie_groups_batch(

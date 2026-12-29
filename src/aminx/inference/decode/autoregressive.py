@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import equinox as eqx
 import jax
@@ -31,15 +31,20 @@ from jaxtyping import PRNGKeyArray
 from xtrax.tiling import CarryShape, MapIterator, ScanIterator
 
 from aminx.inference.decode._kernel import (
+  _ar_mask_to_states,
   _decode_one_step,
+  _fuse_states,
+  _present_states,
   _project_logits,
   _realign_states_to_reference,
+  _sequence_to_states,
 )
 from aminx.inference.sample_autoregressive import SampleResult
 from aminx.types.bundles import EncoderOutput, InferenceBundle
 from aminx.types.configs import InferenceConfig
 from aminx.types.stages import StageSet
 from aminx.utils.sampling_support import exclude_x_logits
+from aminx.utils.ties import last_member, tie_weighted_mean
 
 if TYPE_CHECKING:
   from aminx.types.bundles import ConditioningBundle, WaveScheduleBundle
@@ -64,6 +69,20 @@ except ImportError:
 #:
 #: Any position still holding this value after a completed decode was never scheduled.
 UNDRAWN_TOKEN = -1
+#: Token written over the whole result when a check fails under
+#: ``failed_check="mark_output_caller_must_check"``. Fits in int8, and is neither a residue nor
+#: ``UNDRAWN_TOKEN``.
+INVALID_TOKEN = -128
+_FailedCheck = Literal["raise", "mark_output_caller_must_check"]
+_WAVE_REFUSAL = (
+  "A wave of this schedule holds model neighbours, or the states are not in one numbering "
+  "(state_position_map). Build the schedule with at least the model's k_neighbors, or "
+  "decode one tie group per wave."
+)
+_FORCE_REFUSAL = (
+  'incremental="force" needs an identity state_position_map (-1 only on padding); use '
+  'incremental="auto" or "off".'
+)
 
 _N_TOKENS = 21
 
@@ -107,6 +126,20 @@ def _is_identity_state_position_map(state_position_map: object) -> bool | None:
     expected = np.arange(arr.shape[1], dtype=arr.dtype)[None, :]
     return bool(np.all(arr == expected))
   return False
+
+
+def _keeps_every_residue_in_place(
+  state_position_map: jnp.ndarray,
+  mask: jnp.ndarray,
+) -> jnp.ndarray:
+  """Whether no state is renumbered: each ``(S, L)`` entry is its own index, or -1 on padding.
+
+  ``-1`` is accepted only where the state's own slot of that index holds no residue
+  (``mask`` 0), so every residue a state has keeps its index.
+  """
+  index = jnp.arange(state_position_map.shape[-1])[None, :]
+  padding = (state_position_map == -1) & (mask <= 0.5)
+  return jnp.all((state_position_map == index) | padding)
 
 
 def _log_incremental_fallback_hints(
@@ -170,6 +203,8 @@ def _fuse_one_group(
   logits: jnp.ndarray,
   mask_group: jnp.ndarray,
   tie_group_fuse: Callable | None,
+  tie_weights: jnp.ndarray | None = None,
+  held: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
   """Average per-position `logits` (L, 21) over one group's boolean mask (L,).
 
@@ -177,6 +212,15 @@ def _fuse_one_group(
   slot), so callers can safely combine results across the G axis (e.g. via
   einsum) without NaN propagation from 0 * (-inf).
   """
+  # A mean leaves out positions no state has (``held`` False); a product is left as it is.
+  if held is not None and (
+    tie_weights is not None or getattr(tie_group_fuse, "averages_members", False)
+  ):
+    mask_group = mask_group & held
+
+  if tie_weights is not None:
+    return tie_weighted_mean(logits, mask_group, tie_weights)
+
   if tie_group_fuse is not None:
     fused = tie_group_fuse(logits, mask_group).reshape((21,))
     return jnp.where(jnp.any(mask_group), fused, 0.0)
@@ -251,6 +295,8 @@ def _fuse_and_sample(
   pssm_multi: jnp.ndarray | float = 0.0,
   pssm_bias_flag: bool = False,
   pssm_log_odds_flag: bool = False,
+  tie_weights: jnp.ndarray | None = None,
+  present: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
   """Fuse states, average tied positions, sample one token per group slot.
 
@@ -270,6 +316,11 @@ def _fuse_and_sample(
       Fixed-position override for the same N positions.
   group_id : (G,)
       Tie-group id per slot (seeds each slot's sampling key).
+  tie_weights : (N,), optional
+      When given, a group combines by ``tie_weighted_mean`` and the bias of its highest-index
+      member is added after the mean, so a negative weight never flips the sign of a bias.
+  present : (S, N), optional
+      Which states have each position; state and tie means leave the others out.
 
   Returns
   -------
@@ -279,33 +330,37 @@ def _fuse_and_sample(
   """
   zeros_bias = jnp.zeros_like(cond_bias)
   if stage_set.ar_logit_transform is not None:
-    stored_logits = jax.vmap(
-      stage_set.ar_logit_transform,
-      in_axes=(1, 0),
-      out_axes=0,
-    )(logits, zeros_bias)  # (N, 21)
-    sampling_logits = jax.vmap(
-      stage_set.ar_logit_transform,
-      in_axes=(1, 0),
-      out_axes=0,
-    )(logits, cond_bias)  # (N, 21)
+    transform = stage_set.ar_logit_transform
+    if present is None or not getattr(transform, "accepts_present", False):
+
+      def fuse(bias: jnp.ndarray) -> jnp.ndarray:
+        return jax.vmap(transform, in_axes=(1, 0), out_axes=0)(logits, bias)
+    else:
+
+      def fuse(bias: jnp.ndarray) -> jnp.ndarray:
+        return jax.vmap(
+          lambda states, row, here: transform(states, row, present=here),
+          in_axes=(1, 0, 1),
+          out_axes=0,
+        )(logits, bias, present)
+
+    stored_logits = fuse(zeros_bias)  # (N, 21)
+    sampling_logits = fuse(cond_bias)  # (N, 21)
   else:
-    stored_logits = stage_set.logit_transform(
-      logits,
-      bias=zeros_bias,
-    )
-    sampling_logits = stage_set.logit_transform(
-      logits,
-      bias=cond_bias,
-    )
+    stored_logits = _fuse_states(stage_set.logit_transform, logits, zeros_bias, present)
+    sampling_logits = _fuse_states(stage_set.logit_transform, logits, cond_bias, present)
+  held = None if present is None else jnp.any(present, axis=0)
 
   # Per-group logit averaging (tied positions within each group slot).
   avg_stored = jax.vmap(
-    lambda mg: _fuse_one_group(stored_logits, mg, stage_set.tie_group_fuse),
+    lambda mg: _fuse_one_group(stored_logits, mg, stage_set.tie_group_fuse, tie_weights, held),
   )(mask_group)  # (G, 21)
-  avg_sampling = jax.vmap(
-    lambda mg: _fuse_one_group(sampling_logits, mg, stage_set.tie_group_fuse),
-  )(mask_group)  # (G, 21)
+  if tie_weights is None:
+    avg_sampling = jax.vmap(
+      lambda mg: _fuse_one_group(sampling_logits, mg, stage_set.tie_group_fuse, held=held),
+    )(mask_group)  # (G, 21)
+  else:
+    avg_sampling = avg_stored + cond_bias[jax.vmap(last_member)(mask_group)]
   # Support rule (debt #2660): upstream LigandMPNN samples 20 columns, so X is never drawn.
   # The stored logits above stay unmasked; only the draw below uses the masked copy.
   avg_sampling = exclude_x_logits(avg_sampling)
@@ -418,6 +473,40 @@ def _decode_positions(
   return h, layer_outputs
 
 
+def _wave_holds_neighbors(
+  *,
+  enc: Any,  # noqa: ANN401
+  cond: ConditioningBundle,
+  group_first_rank: jnp.ndarray,
+  max_groups_per_wave: int,
+  unscheduled_rank: int,
+) -> jnp.ndarray:
+  """Whether any wave holds two groups that are model neighbours in some state.
+
+  Uses the neighbours the encoder chose, so noise, masking and structure isolation are
+  accounted for. A ``state_position_map`` that renumbers a residue counts as a violation:
+  neighbour indices are in each state's own numbering while the schedule is in the reference
+  one. A map that only marks padding with -1 is accepted.
+  """
+  neighbors = enc.neighbor_indices  # (S, L, K)
+  num_states, length = neighbors.shape[0], neighbors.shape[1]
+  if cond.state_position_map.shape != (num_states, length):
+    return jnp.ones((), dtype=bool)
+  framed = _keeps_every_residue_in_place(cond.state_position_map, enc.mask)
+  tie = cond.tie_group_map[0]
+  rank = group_first_rank[tie]
+  scheduled = rank < unscheduled_rank
+  wave_of = rank // max_groups_per_wave
+  reads = (
+    (enc.mask[:, :, None] > 0.5)
+    & scheduled[None, :, None]
+    & scheduled[neighbors]
+    & (tie[None, :, None] != tie[neighbors])
+    & (wave_of[None, :, None] == wave_of[neighbors])
+  )
+  return jnp.any(reads) | ~framed
+
+
 class AutoregressiveDecode(eqx.Module):
   """Autoregressive decode mode: carry-bearing wave iteration with post-hoc scatter.
 
@@ -488,9 +577,11 @@ class AutoregressiveDecode(eqx.Module):
          ``min(max(G * P, max_positions_per_wave or 0), L)``.
 
       ``incremental="force"`` skips the runtime ``can_increment`` check and therefore
-      **requires** an identity ``state_position_map`` (as well as consistent ``ar_mask``
-      and sufficient ``max_positions_per_wave``); passing a gapped/non-identity
-      ``state_position_map`` with ``incremental="force"`` produces incorrect logits.
+      **requires** a map that keeps every residue at its own index, with -1 only on padding (as
+      well as consistent ``ar_mask`` and sufficient ``max_positions_per_wave``); a map that
+      renumbers or drops a residue is refused: ``ValueError`` when the map and mask are
+      concrete, otherwise as ``failed_check`` says. A traced map therefore needs a check in the
+      graph, which under ``failed_check="raise"`` is a host callback, even for an identity map.
   max_positions_per_wave : int | None = eqx.field(static=True, default=None)
       Static capacity floor for the incremental path's per-wave position slab.
       Schedules produced by ``WaveScheduleBundle.from_decoding_order`` (via
@@ -499,6 +590,13 @@ class AutoregressiveDecode(eqx.Module):
       >= 2, callers must set ``max_positions_per_wave >= max_tie_group_size`` (wired
       on host by ``make_inference_plan`` and ``sample_multistate_poe_bead``);
       otherwise ``incremental="auto"`` falls back to ``run_full()``.
+  failed_check : str = eqx.field(static=True, default="raise")
+      What happens when a check that depends on traced data fails (a multi-group wave holding
+      model neighbours; ``incremental="force"`` with a non-identity map). ``"raise"`` raises at
+      run time through a host callback, which ``jax.export`` cannot serialise.
+      ``"mark_output_caller_must_check"`` adds no callback, for export: **nothing is raised**;
+      every token becomes ``INVALID_TOKEN`` (-128) and every logit NaN, and the caller must
+      check for them before using the result.
   intent_loop : bool = eqx.field(static=True)
       When True, the wave axis is ``xtrax.intent.loop``: a single ``while_loop``
       undifferentiated and ``lax.scan`` under differentiation, so it is safe on
@@ -531,6 +629,7 @@ class AutoregressiveDecode(eqx.Module):
   incremental: str = eqx.field(static=True, default="auto")
   max_positions_per_wave: int | None = eqx.field(static=True, default=None)
   intent_loop: bool = eqx.field(static=True, default=False)
+  failed_check: _FailedCheck = eqx.field(static=True, default="raise")
 
   def __check_init__(self) -> None:
     """Refuse ``intent_loop=True`` when the installed xtrax has no ``xtrax.intent``.
@@ -539,8 +638,16 @@ class AutoregressiveDecode(eqx.Module):
     ------
     ImportError
         ``intent_loop`` is True and ``xtrax.intent`` could not be imported.
+    ValueError
+        ``failed_check`` is not one of its two values.
 
     """
+    if self.failed_check not in ("raise", "mark_output_caller_must_check"):
+      msg = (
+        'failed_check must be "raise" or "mark_output_caller_must_check", '
+        f"got {self.failed_check!r}"
+      )
+      raise ValueError(msg)
     if self.intent_loop and _intent_loop is None:
       msg = (
         "intent_loop=True needs xtrax.intent (xtrax after 0.4.1b3); the installed xtrax "
@@ -668,6 +775,13 @@ class AutoregressiveDecode(eqx.Module):
       jnp.full((L,), no_occurrence_sentinel, dtype=jnp.int32).at[flat_group_id].min(flat_rank)
     )
 
+    # The sequence and ar_mask are in reference order; each state's encoder output is in its
+    # own. A map of another shape is left to _realign_states_to_reference to reject.
+    mapped = cond.state_position_map.shape == (S, L)
+    state_ar_mask = (
+      _ar_mask_to_states(cond.ar_mask, cond.state_position_map) if mapped else cond.ar_mask
+    )
+
     # 2. Build step function that processes one wave at a time. A wave may pack
     # multiple (conditionally independent, for a proper coloring) tie groups
     # into its G group slots -- all groups in an active wave are decoded from
@@ -709,10 +823,11 @@ class AutoregressiveDecode(eqx.Module):
         """Decode (once, shared across groups), fuse/sample/update per group."""
         # One-hot encode sequence for all S states
         seq_oh = _one_hot_tokens(seq)  # (L, 21)
-        seq_oh_stack = jnp.broadcast_to(
-          seq_oh[None, ...],
-          (S, L, 21),
-        )  # (S, L, 21)
+        seq_oh_stack = (
+          _sequence_to_states(seq_oh, cond.state_position_map)
+          if mapped
+          else jnp.broadcast_to(seq_oh[None, ...], (S, L, 21))
+        )  # (S, L, 21), each state in its own residue order
 
         # Per-state inputs
         per_state_inputs = (
@@ -720,7 +835,7 @@ class AutoregressiveDecode(eqx.Module):
           enc.edge_features,
           enc.neighbor_indices,
           enc.mask,
-          cond.ar_mask,
+          state_ar_mask,
           seq_oh_stack,
         )
 
@@ -799,6 +914,12 @@ class AutoregressiveDecode(eqx.Module):
           pssm_multi=cond.pssm_multi,
           pssm_bias_flag=cond.pssm_bias_flag,
           pssm_log_odds_flag=cond.pssm_log_odds_flag,
+          tie_weights=(
+            _align_pos_array(cond.tie_weights, spm_row, ref_len)
+            if cond.tie_weights is not None
+            else None
+          ),
+          present=_present_states(cond.state_position_map, stage_set) if mapped else None,
         )
 
         # Groups within a wave are disjoint (by construction of a valid
@@ -814,6 +935,18 @@ class AutoregressiveDecode(eqx.Module):
         return seq, jnp.zeros((max_groups_per_wave, 21))
 
       return jax.lax.cond(wave_has_active_group, do_sample, no_sample, sequence)
+
+    # A wave with several groups draws them from one forward pass, which is only the same model
+    # as one-at-a-time decoding if no two of them are neighbours in any state.
+    bad_wave = None
+    if max_groups_per_wave > 1 and not wave.dependent_groups:
+      bad_wave = _wave_holds_neighbors(
+        enc=enc,
+        cond=cond,
+        group_first_rank=group_first_rank,
+        max_groups_per_wave=max_groups_per_wave,
+        unscheduled_rank=no_occurrence_sentinel,
+      )
 
     # 3. Run wave iteration: full recompute, or the incremental cache when it is exact.
     def iterate(
@@ -858,6 +991,21 @@ class AutoregressiveDecode(eqx.Module):
       and cond.bias.shape[-2] == L
       and cond.state_position_map.shape == (S, L)
     )
+    # (flag, message) for every check that can only be evaluated with the data.
+    refusals: list[tuple[jnp.ndarray, str]] = []
+    if bad_wave is not None:
+      refusals.append((bad_wave, _WAVE_REFUSAL))
+    if static_ok and self.incremental == "force":
+      position_map = cond.state_position_map
+      traced = isinstance(position_map, jax.core.Tracer)
+      # A concrete identity map needs no look at the mask, so it adds nothing to the graph.
+      if traced or np.any(np.asarray(position_map) != np.arange(L)):
+        if not traced and not isinstance(enc.mask, jax.core.Tracer):
+          if not _keeps_every_residue_in_place(position_map, enc.mask):
+            raise ValueError(_FORCE_REFUSAL)
+        else:
+          renumbered = ~_keeps_every_residue_in_place(position_map, enc.mask)
+          refusals.append((renumbered, _FORCE_REFUSAL))
     if not static_ok:
       if self.incremental != "off" and logger.isEnabledFor(logging.DEBUG):
         logger.debug(
@@ -998,6 +1146,10 @@ class AutoregressiveDecode(eqx.Module):
           seq, cache = c
           h_final, layer_out = decode_slab(seq, cache, positions, pvalid)
           logits = _project_logits(self.model, h_final)  # (S, B, 21)
+          # As _realign_states_to_reference does: a state padded at a position adds no logits.
+          logits = jnp.where(
+            (cond.state_position_map[:, positions] >= 0)[..., None], logits, 0.0,
+          )
           final_token, avg_stored = _fuse_and_sample(
             logits,
             cond.bias[positions],
@@ -1017,6 +1169,8 @@ class AutoregressiveDecode(eqx.Module):
             pssm_multi=cond.pssm_multi,
             pssm_bias_flag=cond.pssm_bias_flag,
             pssm_log_odds_flag=cond.pssm_log_odds_flag,
+            tie_weights=cond.tie_weights[positions] if cond.tie_weights is not None else None,
+            present=_present_states(cond.state_position_map[:, positions], stage_set),
           )
           token_grid = jnp.where(mask_group, final_token[:, None], 0)  # (G, B)
           covered = jnp.any(mask_group, axis=0)
@@ -1059,6 +1213,10 @@ class AutoregressiveDecode(eqx.Module):
         )
         final_seq, logits_stack = jax.lax.cond(can_increment, run_incremental, run_full)
 
+    if self.failed_check == "raise":
+      for flag, message in refusals:
+        final_seq, logits_stack = eqx.error_if((final_seq, logits_stack), flag, message)
+
     # 4. Per-position logits: each position takes its group's slot at the group's first
     # occurrence (O(L) gather; replaces a per-wave (L, G) scatter scan that was O(L^2)).
     pos_first_rank = group_first_rank[cond.tie_group_map[0]]  # (L,)
@@ -1069,6 +1227,11 @@ class AutoregressiveDecode(eqx.Module):
       logits_stack[safe_rank // max_groups_per_wave, safe_rank % max_groups_per_wave],
       0.0,
     )
+
+    if self.failed_check == "mark_output_caller_must_check" and refusals:
+      failed = jnp.any(jnp.stack([flag for flag, _ in refusals]))
+      final_seq = jnp.where(failed, INVALID_TOKEN, final_seq)
+      logits_final = jnp.where(failed, jnp.nan, logits_final)
 
     # 5. Return SampleResult
     return SampleResult(

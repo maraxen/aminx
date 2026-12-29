@@ -21,7 +21,7 @@ import optax
 from jaxtyping import PRNGKeyArray
 
 from aminx.inference.decode._base import _ConditionalDecodeBase
-from aminx.inference.decode._kernel import _tied_group_einsum_average
+from aminx.inference.decode._kernel import _present_states, _tied_group_einsum_average
 from aminx.inference.encode import make_encode_fn
 from aminx.types.arrays import Logits, ProteinSequence
 from aminx.types.bundles import InferenceBundle
@@ -33,6 +33,7 @@ from aminx.utils.decoding_order import (
   random_decoding_order,
   resolve_decoding_order_fn,
 )
+from aminx.utils.reference_frame import reference_residue_mask
 from aminx.utils.ste import gumbel_softmax, straight_through_estimator
 
 _DEFAULT_DECODING_ORDER_FN = cast("DecodingOrderFn", random_decoding_order)
@@ -189,6 +190,9 @@ class STEDecode(eqx.Module):
     order_fn = resolve_decoding_order_fn(self.decoding_order_fn, fixed_mask)
     fixed_tokens = bundle.conditioning.fixed_tokens
     tie_group_map = bundle.conditioning.tie_group_map
+    if bundle.conditioning.tie_weights is not None:
+      msg = "straight_through optimisation does not implement tie_combination='weighted_mean'"
+      raise ValueError(msg)
 
     # Handle fixed positions
     CLAMP_LOGIT = 1e4
@@ -325,7 +329,8 @@ class STEDecode(eqx.Module):
         labels=labels,
       )
 
-      mask = bundle.geometry.mask[0]  # Assuming identical masks
+      # The fused logits are in reference order.
+      mask = reference_residue_mask(bundle.geometry.mask, bundle.conditioning.state_position_map)
       return (loss * mask).sum() / (mask.sum() + 1e-8)
 
     def update_step(
@@ -360,10 +365,15 @@ class STEDecode(eqx.Module):
       if tie_group_map is not None and num_groups is not None:
         # Expand to (1, L, V) for the einsum helper
         next_logits_expanded = next_logits[None, :, :]
+        present = _present_states(
+          bundle.conditioning.state_position_map,
+          stage_set if stage_set is not None else StageSet(),
+        )
         next_logits_averaged = _tied_group_einsum_average(
           next_logits_expanded,
           tie_group_map[0],
           num_groups,
+          held=None if present is None else jnp.any(present, axis=0),
         )
         next_logits = next_logits_averaged[0, :, :]
 

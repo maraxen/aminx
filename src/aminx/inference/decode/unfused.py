@@ -12,10 +12,16 @@ from collections.abc import Callable
 from typing import Any
 
 import jax.numpy as jnp
-from jaxtyping import Array, Float, Float32, Int8, PRNGKeyArray
+from jaxtyping import Array, Float, Float32, Int, Int8, PRNGKeyArray
 from xtrax.tiling import MapIterator
 
-from aminx.inference.decode._kernel import _decode_one_step, _project_logits
+from aminx.inference.decode._kernel import (
+  _ar_mask_to_states,
+  _decode_one_step,
+  _project_logits,
+  _realign_states_to_reference,
+  _sequence_to_states,
+)
 from aminx.types.bundles import EncoderOutput
 from aminx.types.configs import InferenceConfig
 
@@ -29,6 +35,8 @@ def decode_states_unfused(
   config: InferenceConfig,
   state_iterator: MapIterator,
   decode_step: Callable | None = None,
+  *,
+  state_position_map: Int[Array, "S L"] | None = None,
 ) -> Float[Array, "S L V"]:
   """Genuine per-state, unfused conditional logits via jax.vmap over states.
 
@@ -68,6 +76,9 @@ def decode_states_unfused(
       an axis that's guaranteed uniform.
   decode_step : Callable | None, default None
       Optional override decode function; None uses model.decoder.call_conditional.
+  state_position_map : ndarray | None, default None
+      ``ConditioningBundle.state_position_map``. When given, ``sequence_oh`` and ``ar_mask``
+      are read in reference order and the logits are returned in reference order.
 
   Returns
   -------
@@ -79,8 +90,12 @@ def decode_states_unfused(
 
   # Broadcast sequence one-hot to all states: (L, V) -> (S, L, V). Mirrors
   # ConditionalDecode.__call__ lines 112-116 exactly.
-  seq_oh_stack = jnp.broadcast_to(sequence_oh[None, ...], (S, *sequence_oh.shape))
-
+  if state_position_map is None:
+    seq_oh_stack = jnp.broadcast_to(sequence_oh[None, ...], (S, *sequence_oh.shape))
+  else:
+    # sequence_oh and ar_mask are in reference order; each encoding is in its state's own.
+    seq_oh_stack = _sequence_to_states(sequence_oh, state_position_map)
+    ar_mask = _ar_mask_to_states(ar_mask, state_position_map)
   per_state_inputs = (
     encodings.node_features,
     encodings.edge_features,
@@ -122,4 +137,8 @@ def decode_states_unfused(
   decoded = state_iterator(per_state_fn, per_state_inputs, in_axes=0)
 
   # Project to logits and STOP -- no _apply_logit_transform, no _apply_tie_group_fuse.
-  return _project_logits(model, decoded)
+  logits = _project_logits(model, decoded)
+  if state_position_map is None:
+    return logits
+  # Back to reference order; a position the state does not have gets zero logits.
+  return _realign_states_to_reference(logits, state_position_map)

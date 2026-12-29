@@ -5,6 +5,8 @@ These functions contain zero side-effects and are suitable for JAX transforms
 (jit, vmap, scan).
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from typing import Any
 
@@ -110,10 +112,33 @@ def _project_logits(
   return jax.vmap(jax.vmap(model.w_out, in_axes=0), in_axes=0)(decoded)
 
 
+def _present_states(
+  state_position_map: jnp.ndarray | None,
+  stage_set: Any,  # noqa: ANN401
+) -> jnp.ndarray | None:
+  """``(S, L)`` which states have each reference position, or ``None`` if that is not used."""
+  if state_position_map is None or stage_set.gap_averaging == "all_states":
+    return None
+  return state_position_map >= 0
+
+
+def _fuse_states(
+  transform: Any,  # noqa: ANN401
+  logits: jnp.ndarray,
+  bias: jnp.ndarray | None,
+  present: jnp.ndarray | None,
+) -> jnp.ndarray:
+  """Call ``transform``, telling it which states are present if it can use that."""
+  if present is None or not getattr(transform, "accepts_present", False):
+    return transform(logits, bias=bias)
+  return transform(logits, bias=bias, present=present)
+
+
 def _tied_group_einsum_average(
   logits: jnp.ndarray,
   tie_group_map: jnp.ndarray,
   num_groups: int,
+  held: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
   """Average logits over tied positions (Risk D-2).
 
@@ -128,6 +153,9 @@ def _tied_group_einsum_average(
       Shape (L,) group index for each position. Values in [0, num_groups).
   num_groups : int
       Total number of groups.
+  held : ndarray, optional
+      Shape (L,). False where no state has the position; the average leaves it out, and the
+      position still receives its group's average.
 
   Returns
   -------
@@ -159,8 +187,9 @@ def _tied_group_einsum_average(
       dtype=jnp.float32,
     )
 
-    group_logit_sums = jnp.einsum("ng,na->ga", group_one_hot, state_logits)
-    group_counts = group_one_hot.sum(axis=0)
+    counted = group_one_hot if held is None else group_one_hot * held[:, None]
+    group_logit_sums = jnp.einsum("ng,na->ga", counted, state_logits)
+    group_counts = counted.sum(axis=0)
     group_avg_logits = group_logit_sums / (group_counts[:, None] + 1e-8)
     averaged = jnp.einsum("ng,ga->na", group_one_hot, group_avg_logits)
 
@@ -168,6 +197,45 @@ def _tied_group_einsum_average(
 
   # Vmap over S axis
   return jax.vmap(average_one_state, in_axes=0)(logits)
+
+
+def _sequence_to_states(
+  sequence_oh: Float[Array, "L V"],
+  state_position_map: Int[Array, "S L"],
+) -> Float[Array, "S L V"]:
+  """Carry a reference-order one-hot sequence into each state's own residue order.
+
+  The inverse direction of :func:`_realign_states_to_reference`: native index
+  ``state_position_map[s, i]`` receives reference row ``i``. A native residue that no
+  reference position refers to receives the all-zero row, i.e. no token. It still
+  contributes its backbone (see ``ConditioningBundle.state_position_map``).
+  """
+  length = sequence_oh.shape[0]
+
+  def one_state(row: Int[Array, " L"]) -> Float[Array, "L V"]:
+    # -1 would wrap to the last residue; send it out of bounds and drop it.
+    native = jnp.where(row < 0, length, row)
+    return jnp.zeros_like(sequence_oh).at[native].set(sequence_oh, mode="drop")
+
+  return jax.vmap(one_state)(state_position_map)
+
+
+def _ar_mask_to_states(
+  ar_mask: Int[Array, "S L L"],
+  state_position_map: Int[Array, "S L"],
+) -> Int[Array, "S L L"]:
+  """Carry reference-order visibility masks into each state's own residue order.
+
+  A native residue with no reference position sees no token and no other position sees one
+  there.
+  """
+  length = ar_mask.shape[-1]
+
+  def one_state(mask: Int[Array, "L L"], row: Int[Array, " L"]) -> Int[Array, "L L"]:
+    native = jnp.where(row < 0, length, row)
+    return jnp.zeros_like(mask).at[native[:, None], native[None, :]].set(mask, mode="drop")
+
+  return jax.vmap(one_state)(ar_mask, state_position_map)
 
 
 def _realign_states_to_reference(
@@ -186,18 +254,9 @@ def _realign_states_to_reference(
   from itself), reproducing pre-fix behavior exactly.
 
   Gap positions (``state_position_map == -1``, i.e. an indel relative to the
-  reference) are filled with zero logits. This is an exact neutral element for
-  the ``product`` strategy (a weighted *sum* of logits -- a zero contribution
-  from a missing state leaves the sum unchanged, correctly excluding it). It is
-  a documented approximation, not an exact per-position renormalization, for
-  ``arithmetic_mean``/``geometric_mean``: both divide by a fixed,
-  position-independent sum of per-state weights (``LOGIT_STRATEGIES``'s
-  ``weights`` are shape (S,), not position-aware), so a state's zero-logit
-  contribution at a gap still participates in that denominator rather than
-  being excluded from it. Exact renormalization for those two strategies would
-  require making ``LOGIT_STRATEGIES``'s weights position-aware -- out of scope
-  here (the necklace campaign's locked strategy is ``product`` specifically,
-  which this handles exactly; see praxia debt #572/#575).
+  reference) are filled with zero logits. That is neutral for the ``product`` sum. The mean
+  strategies are told which states are present (``_present_states``) and average over those,
+  unless ``gap_averaging="all_states"``, where the zero logits count.
 
   Parameters
   ----------

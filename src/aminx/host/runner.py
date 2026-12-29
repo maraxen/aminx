@@ -71,6 +71,7 @@ from aminx.run.specs import (
   ScoringSpecification,
   SidechainPackSpecification,
 )
+from aminx.utils.reference_frame import reference_residue_mask
 
 # Families whose dispatch REQUIRES a registered FamilyDriver. The stock MPNN path
 # cannot serve these, so a missing driver is an error, never a silent fallback.
@@ -643,8 +644,13 @@ def _make_averaged_score_fn(
       plan.stage_set.encoding_fusion,
     )
 
-    # Compute NLL using the extracted helper
-    nll = _nll_from_logits(logits, sequence, mask)
+    # Compute NLL using the extracted helper, with the residue mask in reference order.
+    first = bundles_per_noise[0]
+    nll = _nll_from_logits(
+      logits,
+      sequence,
+      reference_residue_mask(mask, first.conditioning.state_position_map),
+    )
 
     # Scoring is full-context (non-autoregressive), so decoding order is not applicable.
     # Return None instead of a meaningless random permutation.
@@ -1472,6 +1478,7 @@ def _score_multi_order(  # noqa: PLR0915
   imports stay isolated (guarded by ``tests/test_import_isolation.py``).
   """
   from aminx.scoring.multi_order import score_multi_order_average  # noqa: PLC0415
+  from aminx.utils.autoregression import spec_tie_weights  # noqa: PLC0415
 
   num_orders = int(cast("int", spec.multi_order_num_orders))
 
@@ -1638,6 +1645,8 @@ def _score_multi_order(  # noqa: PLR0915
     batch_keys = jnp.stack(flat_keys, axis=0).reshape(batch_size, n_candidates, -1)
     batch_noise_keys = jax.vmap(lambda idx: _score_noise_key(spec, idx))(jnp.arange(batch_size))
 
+    batch_tie_weights = spec_tie_weights(spec, work_len)
+
     def _run_structure_multi_order(
       struct_coords: jax.Array,
       struct_mask: jax.Array,
@@ -1651,6 +1660,7 @@ def _score_multi_order(  # noqa: PLR0915
       _stacked_sequences: jax.Array = stacked_sequences,
       _fixed_mask: jax.Array | None = batch_fixed_mask,
       _num_groups: int | None = batch_num_groups,
+      _tie_weights: jax.Array | None = batch_tie_weights,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
       ligand_kwargs = (
         {}
@@ -1684,6 +1694,7 @@ def _score_multi_order(  # noqa: PLR0915
             backbone_noise=noise_val,
             noise_key=noise_key,
             tie_group_map=struct_tie,
+            tie_weights=_tie_weights,
             num_groups=_num_groups,
             fixed_mask=_fixed_mask,
             multi_state_strategy=spec.multi_state_strategy,
@@ -2687,6 +2698,7 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
         state_position_map=state_position_map,
         multi_state_strategy=spec.multi_state_strategy,
         multi_state_temperature=spec.multi_state_temperature,
+        gap_averaging=spec.gap_averaging,
         **noise_kwargs,
       )
 

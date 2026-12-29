@@ -44,7 +44,7 @@ from aminx.run.spec import mpnn_temperatures
 from aminx.run.specs import SamplingSpecification
 from aminx.tiling.strategy import ChunkedMap, DedupGather, Scan, Vmap
 from aminx.utils.aa_convert import MPNN_ALPHABET
-from aminx.utils.autoregression import resolve_tie_groups_batch
+from aminx.utils.autoregression import resolve_tie_groups_batch, spec_tie_weights
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
@@ -327,6 +327,10 @@ def _sample_batch(  # noqa: PLR0915
       (batch_size, spec.tie_group_map.shape[0]),
     )
 
+  tie_weights_for_vmap = spec_tie_weights(spec, seq_len)
+  if tie_weights_for_vmap is not None:
+    tie_weights_for_vmap = jnp.broadcast_to(tie_weights_for_vmap, (batch_size, seq_len))
+
   # Ensure state_position_map (cross-state alignment, debt #572) has a batch
   # dimension for vmap. Shape (S, L) — shared across the batch — or already
   # (batch_size, S, L) if the caller supplies one map per structure.
@@ -381,6 +385,9 @@ def _sample_batch(  # noqa: PLR0915
       chain_index_for_vmap, rung, residue_axis("chain_index"),
     )
     tie_map_for_vmap = trim_residue_axis(tie_map_for_vmap, rung, residue_axis("tie_group_map"))
+    tie_weights_for_vmap = trim_residue_axis(
+      tie_weights_for_vmap, rung, residue_axis("tie_weights"),
+    )
     state_position_map_for_vmap = trim_residue_axis(
       state_position_map_for_vmap, rung, residue_axis("state_position_map"),
     )
@@ -430,6 +437,7 @@ def _sample_batch(  # noqa: PLR0915
     "pssm_bias": pssm_bias_for_vmap,
     "pssm_log_odds_mask": pssm_log_odds_mask_for_vmap,
     "tie_group_map": tie_map_for_vmap,
+    "tie_weights": tie_weights_for_vmap,
     "state_position_map": state_position_map_for_vmap,
     "structure_mapping": mapping_for_vmap,
   }

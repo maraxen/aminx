@@ -6,7 +6,7 @@ It consumes a unified InferenceBundle and returns a structured SampleResult.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import equinox as eqx
 import jax
@@ -83,6 +83,7 @@ def kernel(
   state_strategy: AxisStrategy | None = None,
   gumbel_noise: Float[Array, "L 21"] | None = None,
   max_positions_per_wave: int | None = None,
+  failed_check: Literal["raise", "mark_output_caller_must_check"] = "raise",
 ) -> SampleResult:
   """Autoregressive sampling kernel.
 
@@ -120,6 +121,9 @@ def kernel(
       ``AutoregressiveConfig(max_positions_per_wave=...)`` so tied schedules
       (``with_decoding_order`` or ``WaveScheduleBundle.empty()``) stay on the
       incremental decoder path when tie groups have size >= 2.
+    failed_check: ``"raise"`` (default), or ``"mark_output_caller_must_check"`` for
+      ``jax.export``: nothing is raised, and **the caller must check** for tokens of -128 and
+      NaN logits. See ``AutoregressiveDecode``.
 
   """
   k_enc, k_dec = jax.random.split(prng_key)
@@ -135,6 +139,7 @@ def kernel(
     inference_only=inference_only,
     gumbel_noise=gumbel_noise,
     max_positions_per_wave=max_positions_per_wave,
+    failed_check=failed_check,
   )
 
 
@@ -168,6 +173,7 @@ def decode_sampling(
   inference_only: bool = False,
   gumbel_noise: Float[Array, "L 21"] | None = None,
   max_positions_per_wave: int | None = None,
+  failed_check: Literal["raise", "mark_output_caller_must_check"] = "raise",
 ) -> SampleResult:
   """Autoregressive decode of an existing encoder output (see ``encode_for_sampling``)."""
   from xtrax.tiling import Vmap
@@ -182,6 +188,7 @@ def decode_sampling(
     autoregressive_config=AutoregressiveConfig(
       inference_only=inference_only,
       max_positions_per_wave=max_positions_per_wave,
+      failed_check=failed_check,
     ),
   )
   return decode_fn(k_dec, enc, bundle, config, stage_set, gumbel_noise=gumbel_noise)

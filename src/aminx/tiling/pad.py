@@ -42,7 +42,13 @@ def pad_bundle(bundle: InferenceBundle, target_length: int) -> InferenceBundle:
   fixed_mask = jnp.pad(cond.fixed_mask, (0, pad_amt))
   fixed_tokens = jnp.pad(cond.fixed_tokens, (0, pad_amt))
   bias = jnp.pad(cond.bias, ((0, pad_amt), (0, 0)))
-  tie_group_map = jnp.pad(cond.tie_group_map, ((0, 0), (0, pad_amt)))
+  # Each padded position is its own group, its own index. Id 0 would tie it to position 0's
+  # group and mix its logits in. Ids must stay below target_length.
+  pad_ids = jnp.arange(L, target_length, dtype=cond.tie_group_map.dtype)
+  tie_group_map = jnp.concatenate(
+    [cond.tie_group_map, jnp.broadcast_to(pad_ids, (*cond.tie_group_map.shape[:-1], pad_amt))],
+    axis=-1,
+  )
   # Preserve an identity state_position_map across the padded suffix so incremental
   # AR decoding remains eligible; pad non-identity/gapped maps with -1 (neutral gap).
   spm_dtype = cond.state_position_map.dtype
@@ -81,6 +87,12 @@ def pad_bundle(bundle: InferenceBundle, target_length: int) -> InferenceBundle:
       ar_mask,
     ),
   )
+  if cond.tie_weights is not None:
+    new_cond = eqx.tree_at(
+      lambda c: c.tie_weights,
+      new_cond,
+      jnp.pad(cond.tie_weights, (0, pad_amt), constant_values=1.0),
+    )
   if cond.pssm_coef is not None:
     new_cond = eqx.tree_at(
       lambda c: c.pssm_coef,

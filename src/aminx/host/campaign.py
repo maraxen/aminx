@@ -75,6 +75,10 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # keys, all-conformer Gaussian noising, and 50-step Euler Atom37 sidechain packing.
 # Epoch 6: ``altloc`` is honoured. Before, the run path kept the last position of every atom with
 # alternate locations while the spec said "first", so no earlier stamp may stand for "first".
+# The same epoch covers the multi-state fixes: a non-identity ``state_position_map`` reaches each
+# state's decoder, means skip states that lack a position, the score and integer ties use the
+# reference order, bucket padding no longer joins padded positions to a tie group, and fused
+# sampling honours ``wave`` and ``decoding_order_fn``.
 SAMPLING_NUMERICS_EPOCH = 6
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
@@ -314,6 +318,12 @@ def build_manifest_row(
     "temperature": [str(float(t)) for t in temperature_list],
     "backbone_noise": [str(float(n)) for n in backbone_noise_list],
   }
+  if getattr(spec, "gap_averaging", None) is not None:
+    hash_payload["gap_averaging"] = spec.gap_averaging
+  if getattr(spec, "tie_combination", None) is not None:
+    hash_payload["tie_combination"] = spec.tie_combination
+    if spec.tie_weights is not None:
+      hash_payload["tie_weights"] = [str(float(w)) for w in spec.tie_weights]
   if declared_state_weights is not None:
     hash_payload["state_weights"] = [str(float(w)) for w in declared_state_weights]
   if backend_arm is not None:
@@ -693,6 +703,7 @@ def _validate_sampling_spec_lengths(
     ("fixed_mask", 1),
     ("fixed_tokens", 1),
     ("tie_group_map", 1),
+    ("tie_weights", 1),
     ("bias", 2),
   ):
     value = spec_payload.get(field_name)
@@ -1414,8 +1425,10 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
     for k, v in sampling_spec_payload.items()
     if k not in ("output_h5_path", "output_path", "output_zarr_path")
     and not _is_inactive_pssm_default(k, v)
-    and not (k == "seed_scope_key" and v is None)
     and not (k == "residue_reading" and v == "unknown")
+    and not (
+      k in ("seed_scope_key", "gap_averaging", "tie_combination", "tie_weights") and v is None
+    )
   }
   seed_scope_key = sampling_spec_payload.get("seed_scope_key")
   seed_hash_schema_pin = (
@@ -2609,6 +2622,7 @@ def run_manifest_row(  # noqa: PLR0915
           "fixed_tokens": sampling_spec.fixed_tokens,
           "bias": sampling_spec.bias,
           "tie_group_map": sampling_spec.tie_group_map,
+          "tie_weights": sampling_spec.tie_weights,
         },
         row_hash=manifest_hash,
       )
@@ -3666,8 +3680,12 @@ def campaign_residue_overrides(
   bias_path: str | Path | None,
   tie_group_map_path: str | Path | None,
   max_length: int | None = None,
-) -> dict[str, np.ndarray]:
-  """``SamplingSpecification`` kwargs for ``--bias`` / ``--tie-group-map`` (empty if neither).
+  *,
+  gap_averaging: str | None = None,
+  tie_combination: str | None = None,
+  tie_weights_path: str | Path | None = None,
+) -> dict[str, Any]:
+  """``SamplingSpecification`` kwargs for the per-residue and tie options (empty if none given).
 
   Parameters
   ----------
@@ -3677,10 +3695,16 @@ def campaign_residue_overrides(
     Parameter ``tie_group_map_path``.
   max_length : int | None
     Campaign padded length; falls back to ``SamplingSpecification.max_length`` (512) when ``None``.
+  gap_averaging : str | None
+    ``--gap-averaging``: means where a state lacks a position.
+  tie_combination : str | None
+    ``--tie-combination``: how tied positions combine.
+  tie_weights_path : str | Path | None
+    ``--tie-weights``: ``(n,)`` float ``.npy``, ``n`` at most the padded length, padded with 1.
 
   Returns
   -------
-  dict[str, np.ndarray]
+  dict[str, Any]
     Result of ``campaign_residue_overrides``.
   """
   _validate_max_length(max_length)
@@ -3690,6 +3714,21 @@ def campaign_residue_overrides(
     overrides["bias"] = load_campaign_bias(bias_path, length=length)
   if tie_group_map_path is not None:
     overrides["tie_group_map"] = load_campaign_tie_group_map(tie_group_map_path, length=length)
+  if gap_averaging is not None:
+    overrides["gap_averaging"] = gap_averaging
+  if tie_combination is not None:
+    overrides["tie_combination"] = tie_combination
+  if tie_weights_path is not None:
+    weights = _load_campaign_npy("--tie-weights", tie_weights_path)
+    if weights.ndim != 1 or weights.shape[0] > length:
+      msg = (
+        f"--tie-weights {str(tie_weights_path)!r} has shape {weights.shape}; expected (n,) with "
+        f"n <= the padded campaign length {length}."
+      )
+      raise ValueError(msg)
+    overrides["tie_weights"] = np.pad(
+      weights.astype(np.float32), (0, length - weights.shape[0]), constant_values=1.0,
+    )
   return overrides
 
 
@@ -3797,6 +3836,24 @@ def _add_residue_override_arguments(parser: argparse.ArgumentParser) -> None:
     metavar="PATH.npy",
     help="(L,) integer .npy of per-position tie-group ids (equal ids are decoded tied), "
     "applied to every row.",
+  )
+  parser.add_argument(
+    "--gap-averaging",
+    choices=("present_states", "all_states"),
+    default=None,
+    help="Means where a state lacks a position (default: present_states).",
+  )
+  parser.add_argument(
+    "--tie-combination",
+    choices=("product_of_experts", "weighted_mean"),
+    default=None,
+    help="How tied positions combine (default: product_of_experts).",
+  )
+  parser.add_argument(
+    "--tie-weights",
+    default=None,
+    metavar="PATH.npy",
+    help="(n,) float .npy of per-position weights for weighted_mean (negative allowed).",
   )
 
 
@@ -4058,7 +4115,14 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
     altloc=args.altloc,
     residue_reading=args.residue_reading,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
-    **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
+    **campaign_residue_overrides(
+      args.bias,
+      args.tie_group_map,
+      max_length=args.max_length,
+      gap_averaging=args.gap_averaging,
+      tie_combination=args.tie_combination,
+      tie_weights_path=args.tie_weights,
+    ),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
     **(
       {"omit_aa_per_position": parsed_omit_aa_per_position}
@@ -4141,7 +4205,14 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
     altloc=args.altloc,
     residue_reading=args.residue_reading,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
-    **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
+    **campaign_residue_overrides(
+      args.bias,
+      args.tie_group_map,
+      max_length=args.max_length,
+      gap_averaging=args.gap_averaging,
+      tie_combination=args.tie_combination,
+      tie_weights_path=args.tie_weights,
+    ),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
     **(
       {"omit_aa_per_position": parsed_omit_aa_per_position}

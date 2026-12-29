@@ -8,6 +8,7 @@ the S dimension to produce a single logit set.
 from __future__ import annotations
 
 import dataclasses
+from typing import ClassVar
 
 import equinox as eqx
 import jax
@@ -18,7 +19,24 @@ from aminx.registry import Registry
 from aminx.types.stages import BatchLogitFn
 
 # Registry for logit combination strategies
+#: ``gap_averaging`` values; the first is the default.
+GAP_AVERAGING = ("present_states", "all_states")
+
 LOGIT_STRATEGIES: Registry[type[BatchLogitFn]] = Registry[type[BatchLogitFn]]("logit_strategies")
+
+
+def _where_states_are_absent(
+  present: Bool[Array, "S ..."],
+  decided: Bool[Array, "..."],
+  over_present: Float[Array, "... V"],
+  over_all: Float[Array, "... V"],
+) -> Float[Array, "... V"]:
+  """``over_all`` where every state has the position; else ``over_present``, or zero if none.
+
+  Selecting the unchanged expression keeps results without gaps byte-identical.
+  """
+  gap = jnp.where(decided[..., None], over_present, 0.0)
+  return jnp.where(jnp.all(present, axis=0)[..., None], over_all, gap)
 
 
 @LOGIT_STRATEGIES.register("arithmetic_mean")
@@ -40,6 +58,8 @@ class ArithmeticMeanLogits(eqx.Module):
      https://doi.org/10.1126/science.add2187
 
   """
+
+  accepts_present: ClassVar[bool] = True
 
   weights: Float[Array, " S"]
   transforms: tuple[object, ...] = ()
@@ -90,6 +110,8 @@ class ArithmeticMeanLogits(eqx.Module):
     self,
     per_state: Float[Array, "S ... V"],
     bias: Float[Array, "... V"] | None = None,
+    *,
+    present: Bool[Array, "S ..."] | None = None,
   ) -> Float[Array, "... V"]:
     """Fuse per-state logits via weighted arithmetic mean in log-space.
 
@@ -99,6 +121,10 @@ class ArithmeticMeanLogits(eqx.Module):
         Per-state logits. S = number of states, V = vocabulary size.
     bias : Float[Array, "... V"] | None
         Optional per-position logit bias to add after fusion.
+    present : Bool[Array, "S ..."] | None
+        Which states have each position. Where one lacks it, the mean is over the others,
+        with their weights renormalised; a position none has gets zero logits (it is left
+        unread rather than refused, since padding is such a position).
 
     Returns
     -------
@@ -143,6 +169,20 @@ class ArithmeticMeanLogits(eqx.Module):
 
     result = max_logits + jnp.log(sum_exp) - log_sum_w
 
+    if present is not None:
+      w_present = jnp.where(present, weights.reshape((S,) + (1,) * (present.ndim - 1)), 0.0)
+      total = jnp.sum(w_present, axis=0)
+      decided = total > 0
+      # A position no state decides keeps every state in the sum, so nothing is -inf or nan.
+      terms = jnp.where((present | ~decided)[..., None], weighted_logits, -jnp.inf)
+      top = jnp.max(terms, axis=0)
+      over_present = (
+        top
+        + jnp.log(jnp.sum(jnp.exp(terms - top[None, ...]), axis=0))
+        - jnp.log(jnp.where(decided, total, 1.0))[..., None]
+      )
+      result = _where_states_are_absent(present, decided, over_present, result)
+
     if bias is not None:
       result = result + bias
 
@@ -183,6 +223,8 @@ class GeometricMeanLogits(eqx.Module):
 
   """
 
+  accepts_present: ClassVar[bool] = True
+
   weights: Float[Array, "S"]
   temperature: Float[Array, ""] = eqx.field(converter=_as_temperature_array, default=1.0)
 
@@ -190,6 +232,8 @@ class GeometricMeanLogits(eqx.Module):
     self,
     per_state: Float[Array, "S ... V"],
     bias: Float[Array, "... V"] | None = None,
+    *,
+    present: Bool[Array, "S ..."] | None = None,
   ) -> Float[Array, "... V"]:
     """Fuse per-state logits via weighted geometric mean.
 
@@ -199,6 +243,10 @@ class GeometricMeanLogits(eqx.Module):
         Per-state logits. S = number of states, V = vocabulary size.
     bias : Float[Array, "... V"] | None
         Optional per-position logit bias to add after fusion.
+    present : Bool[Array, "S ..."] | None
+        Which states have each position. Where one lacks it, the mean is over the others,
+        with their weights renormalised; a position none has gets zero logits (it is left
+        unread rather than refused, since padding is such a position).
 
     Returns
     -------
@@ -230,6 +278,15 @@ class GeometricMeanLogits(eqx.Module):
     sum_w = jnp.sum(weights)
 
     result = sum_weighted / (self.temperature * sum_w)
+
+    if present is not None:
+      w_present = jnp.where(present, weights.reshape((S,) + (1,) * (present.ndim - 1)), 0.0)
+      total = jnp.sum(w_present, axis=0)
+      decided = total != 0
+      over_present = jnp.sum(per_state * w_present[..., None], axis=0) / (
+        self.temperature * jnp.where(decided, total, 1.0)[..., None]
+      )
+      result = _where_states_are_absent(present, decided, over_present, result)
 
     if bias is not None:
       result = result + bias
@@ -381,7 +438,15 @@ class ARLogitFuse(eqx.Module):
 
   """
 
-  def __call__(self, logits: Float[Array, "S V"], bias: Float[Array, "V"]) -> Float[Array, "V"]:
+  accepts_present: ClassVar[bool] = True
+
+  def __call__(
+    self,
+    logits: Float[Array, "S V"],
+    bias: Float[Array, "V"],
+    *,
+    present: Bool[Array, " S"] | None = None,
+  ) -> Float[Array, "V"]:
     """Fuse per-state logits and add bias.
 
     Parameters
@@ -397,7 +462,14 @@ class ARLogitFuse(eqx.Module):
         Fused logits with bias applied.
 
     """
-    return jnp.mean(logits, axis=0) + bias
+    mean = jnp.mean(logits, axis=0)
+    if present is not None:
+      count = jnp.sum(present, axis=0)
+      over_present = jnp.sum(jnp.where(present[..., None], logits, 0.0), axis=0) / jnp.maximum(
+        count, 1,
+      )[..., None]
+      mean = _where_states_are_absent(present, count > 0, over_present, mean)
+    return mean + bias
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +493,8 @@ class TieGroupLogsumexpMean(eqx.Module):
      https://doi.org/10.1126/science.add2187
 
   """
+
+  averages_members: ClassVar[bool] = True
 
   def __call__(
     self,
@@ -496,6 +570,7 @@ def make_stage_set(
   state_weights: jax.Array | None = None,
   decoder_sink: tuple = (),
   sharpness: float | None = 1.0,
+  gap_averaging: str | None = None,
 ) -> StageSet:
   """Construct a StageSet with strategy-resolved logit_transform.
 
@@ -519,6 +594,13 @@ def make_stage_set(
       weights (``Σw = 1``) with ``sharpness=1`` give a logarithmic opinion pool,
       NOT a product — see :class:`ProductOfProbabilities`.
 
+  gap_averaging : str | None
+      What a mean does where a state lacks a position (``state_position_map == -1``).
+      ``"present_states"`` (``None``, the default) averages over the states that have it and
+      leaves positions no state has out of tie means. ``"all_states"`` counts an absent state
+      as zero logits, the earlier behaviour. ``"product"`` and product-of-experts ties are
+      sums and do not depend on it.
+
   Returns
   -------
   StageSet
@@ -530,6 +612,9 @@ def make_stage_set(
   """
   from aminx.types.stages import StageSet
 
+  if gap_averaging not in (None, *GAP_AVERAGING):
+    msg = f"gap_averaging must be one of {GAP_AVERAGING}, got {gap_averaging!r}."
+    raise ValueError(msg)
   strategy_cls = LOGIT_STRATEGIES.get(strategy)
   if strategy_cls is None:
     msg = f"Logit strategy '{strategy}' not found in LOGIT_STRATEGIES"
@@ -585,6 +670,7 @@ def make_stage_set(
     sample_step=None,
     tie_group_fuse=TieGroupProductOfExperts(),
     decoder_sink=decoder_sink,
+    gap_averaging=gap_averaging or GAP_AVERAGING[0],
   )
 
 

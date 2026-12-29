@@ -14,9 +14,14 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from aminx.inference.decode._kernel import _realign_states_to_reference
+from aminx.inference.decode._kernel import (
+  _fuse_states,
+  _present_states,
+  _realign_states_to_reference,
+)
 from aminx.types.bundles import EncoderOutput, InferenceBundle
 from aminx.types.stages import StageSet
+from aminx.utils.ties import last_member, tie_weighted_mean
 
 _MULTI_STATE_NDIM = 3
 
@@ -123,13 +128,21 @@ class _ConditionalDecodeBase(eqx.Module, abc.ABC):
       logits = _realign_states_to_reference(logits, state_position_map)
 
     # logit_transform signature: (S, L, V) + (L, V) -> (L, V)
-    return stage_set.logit_transform(logits, bias=bias)
+    present = (
+      _present_states(state_position_map, stage_set)
+      if logits.ndim == _MULTI_STATE_NDIM
+      else None
+    )
+    return _fuse_states(stage_set.logit_transform, logits, bias, present)
 
   @staticmethod
   def _apply_tie_group_fuse(
     logits: jnp.ndarray,
     stage_set: StageSet,
     tie_group_map: jnp.ndarray,
+    tie_weights: jnp.ndarray | None = None,
+    bias: jnp.ndarray | None = None,
+    held: jnp.ndarray | None = None,
   ) -> jnp.ndarray:
     """Fuse logits across tied positions so a tie group shares one distribution.
 
@@ -147,6 +160,13 @@ class _ConditionalDecodeBase(eqx.Module, abc.ABC):
         Contains tie_group_fuse (no-op when None).
     tie_group_map : ndarray
         Group id per position. Shape (L,).
+    tie_weights : ndarray, optional
+        Shape (L,). When given, groups (singletons included) combine by
+        ``tie_weighted_mean``; ``logits`` must then be bias-free and ``bias`` (L, V) is added
+        afterwards, taken from each group's highest-index member.
+    held : ndarray, optional
+        Shape (L,). False where no state has the position; a mean over tied positions leaves
+        it out. A product (the default) does not use it.
 
     Returns
     -------
@@ -154,6 +174,12 @@ class _ConditionalDecodeBase(eqx.Module, abc.ABC):
         Logits with tied groups fused. Shape (L, V).
 
     """
+    if tie_weights is not None:
+      same_group = tie_group_map[:, None] == tie_group_map[None, :]
+      counted = same_group if held is None else same_group & held[None, :]
+      fused = jax.vmap(lambda members: tie_weighted_mean(logits, members, tie_weights))(counted)
+      return fused if bias is None else fused + bias[jax.vmap(last_member)(same_group)]
+
     if stage_set.tie_group_fuse is None:
       return logits
 
@@ -162,9 +188,14 @@ class _ConditionalDecodeBase(eqx.Module, abc.ABC):
     group_size = jnp.sum(same_group, axis=1)  # (L,)
 
     # For each position i, fuse over its group members via the configured strategy.
+    counted = same_group
+    if held is not None and getattr(stage_set.tie_group_fuse, "averages_members", False):
+      counted = same_group & held[None, :]
     fused = jax.vmap(lambda member_mask: stage_set.tie_group_fuse(logits, member_mask))(
-      same_group,
+      counted,
     )  # (L, V)
+    if counted is not same_group:
+      fused = jnp.where(jnp.any(counted, axis=1)[:, None], fused, logits)
 
     # Only non-singleton groups are fused; singletons keep their raw logits.
     is_tied = group_size > 1

@@ -26,6 +26,7 @@ from aminx.inference.score_conditional import kernel as score_conditional
 from aminx.types.bundles import InferenceBundle
 from aminx.types.configs import InferenceConfig
 from aminx.types.stages import StageSet
+from aminx.utils.reference_frame import reference_residue_mask
 
 logger = logging.getLogger(__name__)
 
@@ -230,7 +231,8 @@ def make_optimize_sequence_fn(
           labels=labels,
         )
 
-        mask = bundle.geometry.mask[0]  # assuming identical masks across states for the loss
+        # The fused logits are in reference order.
+        mask = reference_residue_mask(bundle.geometry.mask, bundle.conditioning.state_position_map)
         return (loss * mask).sum() / (mask.sum() + 1e-8)
 
       _, grads = jax.value_and_grad(loss_fn)(current_logits)

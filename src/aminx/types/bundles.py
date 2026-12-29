@@ -111,6 +111,14 @@ class ConditioningBundle(eqx.Module):
       different PDB depositions of the same protein) so per-position multistate
       fusion (_apply_logit_transform, ar_logit_transform) combines logits for the
       same physical residue rather than the same raw array index.
+
+      A residue a state has but no reference position refers to (which includes the residue
+      stored at an index where the state's row is -1 and no other entry points to it)
+      contributes its backbone, through the encoder and as a decoder neighbour, and no
+      sequence: it gets no token, no position sees one there, and its logits are dropped.
+      This holds for a map that is the identity apart from -1 at interior positions, too.
+      Padding (``mask == 0``) does not reach real residues while there are more of those than
+      the model has neighbours.
   state_weights : Float[Array, "S"]
       Per-state contribution weights for logit fusion in multi-state models.
       Traced leaf; summed to 1.0 across states before fusion.
@@ -147,6 +155,9 @@ class ConditioningBundle(eqx.Module):
   pssm_multi: Float[Array, ""] = eqx.field(default_factory=lambda: jnp.array(0.0))
   pssm_bias_flag: bool = eqx.field(static=True, default=False)
   pssm_log_odds_flag: bool = eqx.field(static=True, default=False)
+  # Present only for tie_combination="weighted_mean": tied positions then combine by
+  # aminx.inference.logits.tie_weighted_mean instead of the stage set's product of experts.
+  tie_weights: Float[Array, " L"] | None = None
 
 
 class LigandBundle(eqx.Module):
@@ -208,6 +219,9 @@ class WaveScheduleBundle(eqx.Module):
       wave/mask consistency precondition holds by construction and does not recompute it from
       the (per-sample, hence batched) wave and mask -- see aminx #272. Default False: any
       schedule paired with a caller-supplied mask is checked on device as before.
+  dependent_groups : bool
+      Static. True only for a schedule that puts model neighbours in one wave on purpose (the
+      ``improper_coloring`` ablation arm). Otherwise the decoder refuses such a wave.
 
   References
   ----------
@@ -222,6 +236,7 @@ class WaveScheduleBundle(eqx.Module):
   group_valid: Bool[Array, "W G"]
   position_valid: Bool[Array, "W G P"]
   mask_consistent: bool = eqx.field(static=True, default=False)
+  dependent_groups: bool = eqx.field(static=True, default=False)
 
   @staticmethod
   def from_tie_groups(

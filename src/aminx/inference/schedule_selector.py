@@ -40,6 +40,7 @@ not a kernel one.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Literal
 
 import jax
@@ -206,7 +207,7 @@ def build_wave_schedule_per_sample(
   return jax.tree.map(lambda *leaves: jnp.stack(leaves), *bundles)
 
 
-def build_position_adjacency(
+def _structure_adjacency(
   coords: Float[Array, "L 4 3"],
   mask: Float[Array, " L"],
   *,
@@ -216,7 +217,7 @@ def build_position_adjacency(
   ligand_mask: Float[Array, " A"] | None = None,
   ligand_contact_radius: float = 6.0,
 ) -> list[set[int]]:
-  """Build the coloring adjacency from the model's edge set (confound B3).
+  """Coloring adjacency of one structure; see :func:`build_position_adjacency`.
 
   Protein-protein edges use CA k-NN — the same metric `aminx.utils.wave_parallel`
   uses for its existing wave-coloring utility — masked by `mask` and (for
@@ -269,6 +270,67 @@ def build_position_adjacency(
         if i != j:
           adjacency[int(i)].add(int(j))
 
+  # With fewer than k valid residues in its structure, the model's k-NN fills the spare slots
+  # with masked or other-structure positions, and the decoder reads their tokens.
+  valid = np.asarray(mask) > 0.5
+  mapping = None if structure_mapping is None else np.asarray(structure_mapping)
+  for i in np.flatnonzero(valid):
+    usable = valid if mapping is None else valid & (mapping == mapping[i])
+    if usable.sum() < k_neighbors:
+      for j in np.flatnonzero(~usable):
+        adjacency[int(i)].add(int(j))
+        adjacency[int(j)].add(int(i))
+
+  return adjacency
+
+
+def build_position_adjacency(
+  coords: Float[Array, "*S L 4 3"],
+  mask: Float[Array, "*S L"],
+  *,
+  k_neighbors: int,
+  structure_mapping: Int[Array, "*S L"] | None = None,
+  ligand_coords: Float[Array, "*S A 3"] | None = None,
+  ligand_mask: Float[Array, "*S A"] | None = None,
+  ligand_contact_radius: float = 6.0,
+) -> list[set[int]]:
+  """Build the coloring adjacency from the model's edge set (confound B3).
+
+  Protein-protein edges use CA k-NN masked by ``mask`` and ``structure_mapping``. Ligand-mediated
+  edges connect any two positions that both have a CA within ``ligand_contact_radius`` of a
+  (masked-valid) ligand atom. Where a structure has fewer than ``k_neighbors`` valid residues,
+  its valid positions are also joined to every other position.
+
+  With a leading state axis the result is the union of the states' graphs. Positions are matched
+  by index, so the states must share one numbering. ``structure_mapping`` and the ligand arrays
+  may carry the state axis or be shared by all states.
+
+  This graph is built from the coordinates given here. The decoder checks the schedule against
+  the neighbours the model actually chose (which differ under backbone noise) and refuses a
+  wave that holds two of them.
+
+  Returns:
+    adjacency: length-L list of neighbor-index sets (undirected, symmetric).
+
+  """
+  states = coords.shape[0] if coords.ndim == 4 else None
+
+  def per_state(value: Array | None, s: int, shared_ndim: int) -> Array | None:
+    return value if value is None or value.ndim == shared_ndim else value[s]
+
+  adjacency: list[set[int]] = [set() for _ in range(coords.shape[-3])]
+  for s in range(1 if states is None else states):
+    state = _structure_adjacency(
+      coords if states is None else coords[s],
+      per_state(mask, s, 1),
+      k_neighbors=k_neighbors,
+      structure_mapping=per_state(structure_mapping, s, 1),
+      ligand_coords=per_state(ligand_coords, s, 2),
+      ligand_mask=per_state(ligand_mask, s, 1),
+      ligand_contact_radius=ligand_contact_radius,
+    )
+    for i, neighbors in enumerate(state):
+      adjacency[i] |= neighbors
   return adjacency
 
 
@@ -278,6 +340,9 @@ def assert_model_adj_subset(
   mask: Float[Array, " L"] | None = None,
 ) -> None:
   """Assert `model_adj ⊆ coloring_adj` (confound C_knn_alignment, B3).
+
+  Rows of masked positions are skipped (their output reads no token); masked neighbours are not,
+  because a valid position reads their token.
 
   Raises AssertionError naming the first model edge with no corresponding entry
   in `coloring_adjacency`.
@@ -290,8 +355,6 @@ def assert_model_adj_subset(
     for neighbor in neighbor_np[i].reshape(-1):
       j = int(neighbor)
       if j == i:
-        continue
-      if mask_np is not None and mask_np[j] <= 0.5:
         continue
       if j not in coloring_adjacency[i]:
         msg = (
@@ -357,6 +420,51 @@ def select_decoding_order(
   return jax.random.permutation(key, seq_len).astype(jnp.int32)
 
 
+def _color_tie_groups(
+  adjacency: list[set[int]],
+  tie_group_map: Int[Array, " L"],
+  *,
+  improper: bool = False,
+  key: PRNGKeyArray | None = None,
+) -> np.ndarray:
+  """Colour tie groups; two are adjacent if any member of one neighbours any of the other."""
+  group_ids_sorted = sorted({int(g) for g in tie_group_map.tolist()})
+  group_index = {g: n for n, g in enumerate(group_ids_sorted)}
+  position_group = [group_index[int(g)] for g in tie_group_map.tolist()]
+  group_adjacency: list[set[int]] = [set() for _ in group_ids_sorted]
+  for position, neighbors in enumerate(adjacency):
+    group_adjacency[position_group[position]].update(position_group[p] for p in neighbors)
+  for n, neighbors in enumerate(group_adjacency):
+    neighbors.discard(n)
+
+  return color_positions(group_adjacency, improper=improper, key=key)
+
+
+def wave_schedule_from_neighbors(
+  neighbor_indices: Int[Array, "*S L K"],
+  tie_group_map: Int[Array, " L"],
+  mask: Float[Array, "*S L"],
+) -> WaveScheduleBundle:
+  """Chromatic schedule over the neighbours the model chose (host-side).
+
+  ``neighbor_indices`` is ``EncoderOutput.neighbor_indices``, so the graph is the one of the
+  coordinates the encoder saw, noise included. With a state axis it is the union of the states.
+  """
+  neighbors = np.asarray(neighbor_indices)
+  valid = np.asarray(mask) > 0.5
+  if neighbors.ndim == 2:
+    neighbors, valid = neighbors[None], valid[None]
+  adjacency: list[set[int]] = [set() for _ in range(neighbors.shape[1])]
+  for state, rows in enumerate(neighbors):
+    for i in np.flatnonzero(valid[state]):
+      for j in rows[i]:
+        if j != i:
+          adjacency[int(i)].add(int(j))
+          adjacency[int(j)].add(int(i))
+  colors = _color_tie_groups(adjacency, tie_group_map)
+  return WaveScheduleBundle.from_colors(jnp.asarray(colors), tie_group_map)
+
+
 def build_wave_schedule(
   mode: DecodingSchedule,
   *,
@@ -400,20 +508,14 @@ def build_wave_schedule(
     ligand_coords=ligand_coords,
     ligand_mask=ligand_mask,
   )
-  group_ids_sorted = sorted({int(g) for g in tie_group_map.tolist()})
-  representative_position = {
-    g: int(jnp.argmax((tie_group_map == g).astype(jnp.int32))) for g in group_ids_sorted
-  }
-  group_adjacency: list[set[int]] = []
-  for g in group_ids_sorted:
-    pos = representative_position[g]
-    neighbor_positions = adjacency[pos]
-    neighbor_groups = {int(tie_group_map[p]) for p in neighbor_positions}
-    neighbor_groups.discard(g)
-    group_adjacency.append({group_ids_sorted.index(ng) for ng in neighbor_groups})
-
-  group_colors = color_positions(group_adjacency, improper=(mode == "improper_coloring"), key=key)
-  return WaveScheduleBundle.from_colors(jnp.asarray(group_colors), tie_group_map)
+  group_colors = _color_tie_groups(
+    adjacency, tie_group_map, improper=(mode == "improper_coloring"), key=key,
+  )
+  schedule = WaveScheduleBundle.from_colors(jnp.asarray(group_colors), tie_group_map)
+  if mode == "improper_coloring":
+    # The ablation arm breaks independence on purpose; say so, or the decoder refuses it.
+    schedule = dataclasses.replace(schedule, dependent_groups=True)
+  return schedule
 
 
 __all__ = [
@@ -428,4 +530,5 @@ __all__ = [
   "schedule_consumes_key",
   "schedule_key_policy",
   "select_decoding_order",
+  "wave_schedule_from_neighbors",
 ]

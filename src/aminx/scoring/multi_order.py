@@ -115,6 +115,7 @@ def score_multi_order_average(
   backbone_noise: float | jax.Array = 0.0,
   noise_key: PRNGKeyArray | None = None,
   tie_group_map: jax.Array | None = None,
+  tie_weights: jax.Array | None = None,
   num_groups: int | None = None,
   fixed_mask: jax.Array | None = None,
   ligand_coords: jax.Array | None = None,
@@ -157,6 +158,8 @@ def score_multi_order_average(
       When ``None`` (default), derived from ``order_keys[0]``.
     tie_group_map: Optional (L,) tie group id per position, ids in ``[0, num_groups)``. Tied
       positions decode together and are mutually visible in each order's mask.
+    tie_weights: Optional (L,) weights; when given, tied positions combine by their weighted
+      mean instead of the product of experts.
     num_groups: Number of tie groups (static). Required when ``tie_group_map`` is traced, that
       is, when this function runs under ``jax.jit``/``jax.vmap`` over the map. If omitted, it is
       derived as ``max(tie_group_map) + 1``, which needs a concrete map.
@@ -234,6 +237,7 @@ def score_multi_order_average(
     backbone_noise=backbone_noise,
     ar_mask=ar_mask_from_decoding_order(decoding_orders[0], tie_group_map=tie_group_map),
     tie_group_map=tie_group_map,
+    tie_weights=tie_weights,
     ligand_coords=ligand_coords,
     ligand_atom_types=ligand_atom_types,
     ligand_mask=ligand_mask,
@@ -257,6 +261,7 @@ def score_multi_order_average(
       backbone_noise=backbone_noise,
       ar_mask=ar_mask,
       tie_group_map=tie_group_map,
+      tie_weights=tie_weights,
       ligand_coords=ligand_coords,
       ligand_atom_types=ligand_atom_types,
       ligand_mask=ligand_mask,
