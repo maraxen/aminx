@@ -12,8 +12,15 @@ from types import SimpleNamespace
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
+from xtrax.tiling import VmapIterator
 
+from aminx.inference.bundle_builder import build_inference_bundle
+from aminx.inference.decode.conditional import ConditionalDecode
+from aminx.inference.decode.ste import STEDecode
+from aminx.inference.logits import make_stage_set
+from aminx.inference.optimize_ste import make_optimize_sequence_fn
 from aminx.run.specs import SamplingSpecification, ScoringSpecification
 from aminx.utils.autoregression import resolve_tie_groups
 from aminx.utils.reference_frame import reference_residue_mask, unpadded_lengths
@@ -203,3 +210,39 @@ def test_the_reference_mask_with_lengths_matches_an_explicit_gap() -> None:
   np.testing.assert_array_equal(got, reference_residue_mask(mask, explicit))
   assert got[SHORT:].all()
   assert got[3] == mask[0, 3]  # unresolved in the second state only: the first decides
+
+
+@pytest.mark.parametrize("entry", ["decode_step", "optimizer"])
+def test_the_straight_through_loss_covers_positions_past_a_short_first_state(model, entry) -> None:  # noqa: ANN001
+  explicit = IDENTITY.copy()
+  explicit[0, SHORT:] = -1
+  rng = np.random.default_rng(1)
+  coords = jnp.asarray(rng.normal(scale=4.0, size=(2, LENGTH, 4, 3)).astype(np.float32))
+  got = {}
+  for name, spm, lengths in (
+    ("identity", IDENTITY, jnp.asarray([SHORT, LENGTH])),
+    ("explicit", explicit, None),
+  ):
+    bundle, config = build_inference_bundle(
+      coords=coords,
+      mask=jnp.asarray(_two_states_short_first().mask, dtype=jnp.float32),
+      residue_index=jnp.tile(jnp.arange(LENGTH), (2, 1)),
+      chain_index=jnp.zeros((2, LENGTH), jnp.int32),
+      state_weights=jnp.ones(2) / 2,
+      state_position_map=jnp.asarray(spm),
+      state_lengths=lengths,
+      sequence=jnp.zeros(LENGTH, jnp.int32),
+      mode="score_conditional",
+    )
+    stage_set = make_stage_set("arithmetic_mean", state_weights=bundle.conditioning.state_weights)
+    if entry == "decode_step":
+      ste = STEDecode(
+        inner=ConditionalDecode(model=model, state_iterator=VmapIterator()),
+        iterations=3,
+        optimizer=optax.adam(1.0),
+      )
+      got[name] = np.asarray(ste(jax.random.PRNGKey(0), bundle, config, 1.0, stage_set)[2])
+    else:
+      optimize = make_optimize_sequence_fn(model, stage_set, batch_size=2)
+      got[name] = np.asarray(optimize(jax.random.PRNGKey(0), bundle, config, 3, 1.0, 1.0)[2])
+  np.testing.assert_allclose(got["identity"], got["explicit"], rtol=0, atol=1e-4)

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
+from aminx.host import campaign as campaign_rules
 from aminx.host.campaign import (
   _ARM_RESIDUE_RE,
   _EQUAL_PROFILE,
@@ -1120,7 +1121,7 @@ def attach_client_input_hashes(
         arm_id=row.arm_id,
         arm_backend=row.arm_backend,
         seed=row.seed,
-        parameters={**row.parameters, _REUSE_KEY: client_hash},
+        parameters={**row.parameters, _REUSE_KEY: _reuse_key(client_hash)},
         output_locator=row.output_locator if custom else None,
         resource_requirements=row.resource_requirements,
         client_input_hash=client_hash,
@@ -1193,7 +1194,7 @@ class AminxCampaignUnitFn:
       state_weight_profiles=self.state_weight_profiles,
     )
     recorded = row.parameters.get(_REUSE_KEY)
-    if recorded == current:
+    if recorded == _reuse_key(current):
       return
     what = "no reuse key" if recorded is None else "another reuse key"
     msg = (
@@ -1269,6 +1270,11 @@ class AminxCampaignUnitFn:
     return result
 
 
+def _reuse_key(input_hash: str) -> str:
+  """``"<epoch>:<input hash>"``: the epoch stays readable where the hash cannot be recomputed."""
+  return f"{campaign_rules.SAMPLING_NUMERICS_EPOCH}:{input_hash}"
+
+
 def _is_aminx_row(row: ManifestRow) -> bool:
   backend = str(row.arm_backend).strip()
   if backend in _GENERIC_AMINX_BACKENDS or backend in MODEL_FAMILIES:
@@ -1280,22 +1286,28 @@ def _is_aminx_row(row: ManifestRow) -> bool:
   return True
 
 
-def _refuse_finished_unkeyed(
+def _refuse_finished_stale(
   manifest: CampaignManifest,
   output_dir: str | Path,
   row_indices: Sequence[int] | None,
 ) -> None:
-  """For a unit function this module cannot look into: no finished row without a reuse key."""
+  """For a unit function this module cannot look into: refuse a finished row by its epoch alone.
+
+  The full key needs the function's ``base_spec``, so only the recorded epoch is compared.
+  """
   indices = range(len(manifest.rows)) if row_indices is None else row_indices
   for index in indices:
     row = manifest.rows[index]
-    if not _is_aminx_row(row) or row.parameters.get(_REUSE_KEY) is not None:
+    epoch = str(row.parameters.get(_REUSE_KEY, "")).partition(":")[0]
+    if not _is_aminx_row(row) or epoch == str(campaign_rules.SAMPLING_NUMERICS_EPOCH):
       continue
     store = Path(_resolve_locator_path(row.output_locator, output_dir))
     if store.with_name(f"{store.name}.done.json").exists():
       msg = (
-        f"ManifestRow({row.job_id!r}) records no reuse key and {store} is finished, so it "
-        "would be reused without knowing its settings or numerics. It is left as it is. "
+        f"ManifestRow({row.job_id!r}) records "
+        f"{f'numerics epoch {epoch}' if epoch else 'no numerics epoch'}, not "
+        f"{campaign_rules.SAMPLING_NUMERICS_EPOCH}, and {store} is finished, so it would be "
+        "reused. It is left as it is. "
         "Call attach_client_input_hashes on the manifest and run the result (units go to new "
         "stores), or use a new output folder."
       )
@@ -1323,7 +1335,7 @@ def _check_before_skip(
   if isinstance(unit_fn, AminxCampaignUnitFn):
     unit_fn.check_reuse(manifest, output_dir, row_indices)
   else:
-    _refuse_finished_unkeyed(manifest, output_dir, row_indices)
+    _refuse_finished_stale(manifest, output_dir, row_indices)
 
 
 def _guard_xtrax_executors() -> None:

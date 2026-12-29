@@ -1215,7 +1215,7 @@ def test_a_wrapping_unit_fn_does_not_reuse_an_old_folder(
   manifest = _folder_from_the_old_rules(tmp_path, monkeypatch)
   inner = make_aminx_unit_fn(sample_fn=_fail_if_computed)
 
-  with pytest.raises(legacy_campaign.InputHashMismatchError, match="no reuse key"):
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="no numerics epoch"):
     LocalSequentialExecutor(cache_dir="off").run(
       manifest, lambda row: inner(row), output_dir=str(tmp_path),
     )
@@ -1233,3 +1233,30 @@ def test_the_reuse_check_leaves_other_campaigns_alone(tmp_path: Path) -> None:
   executor.run(manifest, _unit, output_dir=str(tmp_path))
   again = executor.run(manifest, _unit, output_dir=str(tmp_path))
   assert again.skipped_units == len(rows)
+
+
+@pytest.mark.parametrize("route", ["wrapper", "unimportable_fn_spec"])
+def test_another_epoch_is_not_reused_where_the_unit_fn_cannot_be_looked_into(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str,
+) -> None:
+  with monkeypatch.context() as patched:
+    patched.setattr(legacy_campaign, "SAMPLING_NUMERICS_EPOCH", 5)
+    manifest = attach_client_input_hashes(plan_campaign(_stale_campaign_spec()))
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest, make_aminx_unit_fn(sample_fn=_write_store), output_dir=str(tmp_path),
+    )
+  before = _stores(tmp_path)
+
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="numerics epoch"):
+    if route == "wrapper":
+      inner = make_aminx_unit_fn(sample_fn=_fail_if_computed)
+      LocalSequentialExecutor(cache_dir="off").run(
+        manifest, lambda row: inner(row), output_dir=str(tmp_path),
+      )
+    else:
+      SlurmArrayExecutor(
+        manifest_path=tmp_path / "manifest.json",
+        fn_spec="no_such_module:unit",
+        compilation_cache="off",
+      ).run(manifest, None, output_dir=str(tmp_path))
+  assert _stores(tmp_path) == before
