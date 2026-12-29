@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import functools
+import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
@@ -73,6 +75,10 @@ if TYPE_CHECKING:
   from xtrax.campaign.manifest import CampaignManifest, ManifestRow
 
 _GENERIC_AMINX_BACKENDS: frozenset[str] = frozenset({"aminx", "mpnn"})
+
+# Row parameter holding the row's ``aminx`` input hash (inputs, checkpoint, settings and numerics
+# epoch). It is part of the row's identity, so a change in any of them moves the unit to a new store.
+_REUSE_KEY = "aminx_reuse_key"
 
 # Known campaign-layer parameters that xtrax or aminx campaign configs legitimately place in
 # ManifestRow.parameters and that are translated (or explicitly accounted for) by this bridge.
@@ -227,7 +233,9 @@ def _validate_parameter_keys(params: Mapping[str, Any], *, job_id: str) -> None:
     )
     raise ValueError(msg)
 
-  allowed = _VALID_SPEC_INIT_FIELDS | _BRIDGE_PARAMETER_KEYS | set(EXCLUDED_WITH_REASON)
+  allowed = (
+    _VALID_SPEC_INIT_FIELDS | _BRIDGE_PARAMETER_KEYS | set(EXCLUDED_WITH_REASON) | {_REUSE_KEY}
+  )
   unknown = sorted(set(params) - allowed)
   if unknown:
     candidates = sorted(_VALID_SPEC_INIT_FIELDS | _BRIDGE_PARAMETER_KEYS)
@@ -763,7 +771,7 @@ def _build_payload_and_metadata(
   state_weight_profiles: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], SamplingSpecification, dict[str, Any]]:
   _validate_row_envelope(row)
-  params = row.parameters
+  params = {key: value for key, value in row.parameters.items() if key != _REUSE_KEY}
   _validate_parameter_keys(params, job_id=row.job_id)
 
   logical_job_id = strip_xtrax_chunk_suffix(row.job_id, row.chunk_id)
@@ -1082,12 +1090,15 @@ def attach_client_input_hashes(
   fixed_arms: Mapping[str, Any] | None = None,
   state_weight_profiles: Mapping[str, Any] | None = None,
 ) -> CampaignManifest:
-  """Return a copy of ``manifest`` with ``client_input_hash`` populated on every row.
+  """Return a copy of ``manifest`` whose rows carry their ``aminx`` input hash.
 
-  Uses :func:`dataclasses.replace` so ``xtrax``'s ``input_hash`` and
-  ``manifest_row_hash`` stay untouched and :func:`xtrax.campaign.manifest.verify_manifest_row_hashes`
-  passes cleanly on reload.
+  The hash is stored as ``client_input_hash`` and in the row's parameters, so it is part of
+  ``xtrax``'s ``input_hash``, ``manifest_row_hash`` and default output locator: a unit computed
+  under other settings, inputs or numerics is a different unit and is recomputed into its own
+  store. A locator that is not the default is kept.
   """
+  from xtrax.campaign.manifest import build_manifest_row, default_output_locator  # noqa: PLC0415
+
   updated_rows = []
   for row in manifest.rows:
     client_hash, _ = compute_xtrax_row_input_hash(
@@ -1097,7 +1108,25 @@ def attach_client_input_hashes(
       fixed_arms=fixed_arms,
       state_weight_profiles=state_weight_profiles,
     )
-    updated_rows.append(dataclasses.replace(row, client_input_hash=client_hash))
+    custom = row.output_locator != default_output_locator(row.campaign_id, row.manifest_row_hash)
+    updated_rows.append(
+      build_manifest_row(
+        campaign_id=row.campaign_id,
+        job_id=row.job_id,
+        chunk_id=row.chunk_id,
+        sample_start=row.sample_start,
+        sample_count=row.sample_count,
+        target_input=row.target_input,
+        arm_id=row.arm_id,
+        arm_backend=row.arm_backend,
+        seed=row.seed,
+        parameters={**row.parameters, _REUSE_KEY: client_hash},
+        output_locator=row.output_locator if custom else None,
+        resource_requirements=row.resource_requirements,
+        client_input_hash=client_hash,
+        seed_scope_key=row.seed_scope_key,
+      ),
+    )
   return dataclasses.replace(manifest, rows=updated_rows)
 
 
@@ -1124,7 +1153,59 @@ class AminxCampaignUnitFn:
   sample_fn: Callable[[SamplingSpecification], dict[str, Any]] | None = None
   multistate_poe_fn: Callable[[SamplingSpecification], dict[str, Any]] | None = None
 
+  def check_reuse(
+    self,
+    manifest: CampaignManifest,
+    output_dir: str | Path,
+    row_indices: Sequence[int] | None = None,
+  ) -> None:
+    """Refuse a run that could reuse a unit computed under other settings or numerics.
+
+    ``xtrax`` skips a finished unit without calling any client code, matching only its own row
+    hashes. Every scheduled row must therefore carry the input hash this code computes for it,
+    and a store at a row's path must be that row's. Nothing is moved or written.
+
+    Raises:
+        InputHashMismatchError: A row has no reuse key or another one, or its store belongs to
+          another unit.
+    """
+    indices = range(len(manifest.rows)) if row_indices is None else row_indices
+    for index in indices:
+      row = manifest.rows[index]
+      self._require_current(row)
+      store = Path(_resolve_locator_path(row.output_locator, output_dir))
+      marker = store.with_name(f"{store.name}.done.json")
+      if marker.exists():
+        found = json.loads(marker.read_text(encoding="utf-8")).get("manifest_row_hash")
+        if found != row.manifest_row_hash:
+          msg = (
+            f"ManifestRow({row.job_id!r}): {store} holds another unit's output. It is left "
+            "as it is; use a new output folder."
+          )
+          raise InputHashMismatchError(msg)
+
+  def _require_current(self, row: ManifestRow) -> None:
+    current, _ = compute_xtrax_row_input_hash(
+      row,
+      base_spec=self.base_spec,
+      output_dir=self.output_dir,
+      fixed_arms=self.fixed_arms,
+      state_weight_profiles=self.state_weight_profiles,
+    )
+    recorded = row.parameters.get(_REUSE_KEY)
+    if recorded == current:
+      return
+    what = "no reuse key" if recorded is None else "another reuse key"
+    msg = (
+      f"ManifestRow({row.job_id!r}) records {what}: it was not planned for these settings, "
+      "inputs and numerics, and an output already stored for it is not reused or changed. "
+      "Call attach_client_input_hashes on the manifest and run the result (units go to new "
+      "stores), or use a new output folder."
+    )
+    raise InputHashMismatchError(msg)
+
   def __call__(self, row: ManifestRow) -> dict[str, Any]:
+    self._require_current(row)
     payload, spec, meta = _build_payload_and_metadata(
       row,
       base_spec=self.base_spec,
@@ -1186,6 +1267,38 @@ class AminxCampaignUnitFn:
       )
       raise RuntimeError(msg)
     return result
+
+
+def _guard_xtrax_executors() -> None:
+  """Wrap each ``xtrax`` executor's ``run`` so an ``aminx`` unit function checks reuse first.
+
+  ``xtrax`` has no hook for this. The wrapper does nothing for any other unit function.
+  """
+  try:
+    from xtrax import campaign  # noqa: PLC0415
+  except ImportError:
+    return
+  for name in ("LocalSequentialExecutor", "LocalProcessPoolExecutor", "SlurmArrayExecutor"):
+    executor = getattr(campaign, name, None)
+    if executor is None or getattr(executor.run, "_aminx_reuse_guard", False):
+      continue
+
+    def _wrap(run: Callable[..., Any]) -> Callable[..., Any]:
+      @functools.wraps(run)
+      def guarded(self: Any, manifest: Any, unit_fn: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if isinstance(unit_fn, AminxCampaignUnitFn):
+          unit_fn.check_reuse(manifest, kwargs["output_dir"], kwargs.get("row_indices"))
+        return run(self, manifest, unit_fn, **kwargs)
+
+      guarded._aminx_reuse_guard = True  # type: ignore[attr-defined]  # noqa: SLF001
+      return guarded
+
+    executor.run = _wrap(executor.run)
+
+
+# At import, not when a unit function is built: in ``executor.run(manifest, make_aminx_unit_fn())``
+# Python looks ``run`` up before it builds the argument.
+_guard_xtrax_executors()
 
 
 def make_aminx_unit_fn(

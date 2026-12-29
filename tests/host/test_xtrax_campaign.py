@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import pickle
+import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1029,3 +1032,123 @@ def test_explicit_altloc_in_parameters_gives_new_row_identities() -> None:
   other = SamplingSpecification(inputs=["x.pdb"], altloc="occupancy")
   assert spec_from_xtrax_row(silent.rows[0], base_spec=other).altloc == "occupancy"
   assert spec_from_xtrax_row(silent.rows[0]).altloc == "first"
+
+
+def _stale_campaign_spec(**parameters: Any) -> CampaignSpec:  # noqa: ANN401
+  return _single_state_campaign_spec(
+    campaign_id="stale_reuse",
+    arms=[
+      ArmSpec(
+        arm_id="arm_a",
+        backend="proteinmpnn",
+        parameters={"checkpoint_id": "proteinmpnn_v_48_020"},
+      ),
+    ],
+    samples_per_target=2,
+    chunk_size=2,
+    parameters={"temperature": 1.0, "max_length": 128, **parameters},
+  )
+
+
+def _write_store(spec: SamplingSpecification) -> dict[str, Any]:
+  zarr.open_group(str(spec.output_h5_path), mode="w").attrs["written"] = True
+  return {}
+
+
+def _fail_if_computed(_spec: SamplingSpecification) -> dict[str, Any]:
+  msg = "a unit was computed"
+  raise AssertionError(msg)
+
+
+def _folder_from_the_old_rules(output_dir: Path, monkeypatch: pytest.MonkeyPatch) -> CampaignManifest:
+  """A finished campaign as the earlier rules left it: rows carry no reuse key, epoch 5."""
+  manifest = plan_campaign(_stale_campaign_spec())
+  with monkeypatch.context() as patched:
+    patched.setattr(legacy_campaign, "SAMPLING_NUMERICS_EPOCH", 5)
+    rows = [
+      dataclasses.replace(row, client_input_hash=compute_xtrax_row_input_hash(row)[0])
+      for row in manifest.rows
+    ]
+  manifest = dataclasses.replace(manifest, rows=rows)
+
+  def _old_unit(row: ManifestRow) -> None:
+    zarr.open_group(row.output_locator, mode="w").attrs["old"] = True
+
+  done = LocalSequentialExecutor(cache_dir="off").run(manifest, _old_unit, output_dir=str(output_dir))
+  assert done.completed_units == len(manifest.rows)
+  return manifest
+
+
+def _stores(output_dir: Path) -> dict[str, bytes]:
+  return {
+    str(path.relative_to(output_dir)): path.read_bytes()
+    for path in sorted(output_dir.rglob("*"))
+    if path.is_file() and ".zarr" in str(path)
+  }
+
+
+def test_resuming_an_old_manifest_is_refused_not_reused(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  manifest = _folder_from_the_old_rules(tmp_path, monkeypatch)
+  before = _stores(tmp_path)
+
+  with pytest.raises(legacy_campaign.InputHashMismatchError, match="new output folder|replan"):
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest, make_aminx_unit_fn(sample_fn=_fail_if_computed), output_dir=str(tmp_path),
+    )
+  assert _stores(tmp_path) == before
+
+
+def test_replanning_over_an_old_folder_recomputes_and_keeps_the_old_stores(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  _folder_from_the_old_rules(tmp_path, monkeypatch)
+  before = _stores(tmp_path)
+
+  manifest = attach_client_input_hashes(plan_campaign(_stale_campaign_spec()))
+  summary = LocalSequentialExecutor(cache_dir="off").run(
+    manifest, make_aminx_unit_fn(sample_fn=_write_store), output_dir=str(tmp_path),
+  )
+  assert (summary.completed_units, summary.skipped_units) == (len(manifest.rows), 0)
+  after = _stores(tmp_path)
+  assert {name: after[name] for name in before} == before
+
+  again = LocalSequentialExecutor(cache_dir="off").run(
+    manifest, make_aminx_unit_fn(sample_fn=_fail_if_computed), output_dir=str(tmp_path),
+  )
+  assert (again.completed_units, again.skipped_units) == (0, len(manifest.rows))
+
+
+@pytest.mark.parametrize(
+  "setting",
+  [{"altloc": "occupancy"}, {"residue_reading": "proteinmpnn"}, {"gap_averaging": "all_states"}],
+)
+def test_a_setting_that_changes_results_gives_a_new_unit(setting: dict[str, Any]) -> None:
+  plain = attach_client_input_hashes(plan_campaign(_stale_campaign_spec()))
+  changed = attach_client_input_hashes(plan_campaign(_stale_campaign_spec(**setting)))
+  assert plain.rows[0].output_locator != changed.rows[0].output_locator
+
+
+def test_a_base_spec_change_is_refused_for_finished_units(tmp_path: Path) -> None:
+  manifest = attach_client_input_hashes(plan_campaign(_stale_campaign_spec()))
+  LocalSequentialExecutor(cache_dir="off").run(
+    manifest, make_aminx_unit_fn(sample_fn=_write_store), output_dir=str(tmp_path),
+  )
+  base = SamplingSpecification(inputs=[_PDB_1UBQ], altloc="occupancy")
+  with pytest.raises(legacy_campaign.InputHashMismatchError):
+    LocalSequentialExecutor(cache_dir="off").run(
+      manifest,
+      make_aminx_unit_fn(base_spec=base, sample_fn=_fail_if_computed),
+      output_dir=str(tmp_path),
+    )
+
+
+def test_importing_the_bridge_guards_the_executors_before_any_unit_fn_exists() -> None:
+  code = (
+    "import aminx.host.xtrax_campaign\n"
+    "from xtrax.campaign import LocalProcessPoolExecutor, LocalSequentialExecutor\n"
+    "for executor in (LocalSequentialExecutor, LocalProcessPoolExecutor):\n"
+    "  assert executor.run._aminx_reuse_guard\n"
+  )
+  subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})  # noqa: S603

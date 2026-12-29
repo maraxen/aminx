@@ -85,7 +85,14 @@
 - `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
 - Campaign rows with an `altloc` other than `first` have their own row hash and output path.
 - Preprocessing metadata records `altloc`. A resume under a different value raises; entries without one count as `occupancy`.
-- **Warning: resuming an `xtrax` campaign made before this change, with an unchanged manifest, reuses the old outputs. Use a new output folder.** `xtrax` decides what is finished from its own hash of the row `parameters`; it sees neither the epoch nor `client_input_hash` nor `base_spec`. For the same reason write `altloc` and `residue_reading` explicitly in `parameters`, never only in `base_spec`, and re-annotate manifests that carry `client_input_hash` with `attach_client_input_hashes`.
+- **`xtrax` campaigns no longer reuse outputs across settings or numerics.**
+  `attach_client_input_hashes` puts each row's input hash (inputs, checkpoint, settings, numerics
+  epoch) into its identity, so changed units go to new stores and old ones are kept. A run with an
+  `aminx` unit function is refused, before anything is skipped or moved, when a row lacks that
+  hash or records another one, as every manifest saved before this change does. Call
+  `attach_client_input_hashes` on the manifest again, or use a new output folder. The check wraps
+  the `xtrax` executors' `run` when `aminx.host.xtrax_campaign` is imported; a `run` given some
+  other unit function (which a Slurm submission ignores) is not checked.
 
 ## 0.6.2 (2026-12-10)
 
