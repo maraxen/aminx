@@ -58,7 +58,7 @@ def _bundle(tie: np.ndarray, weights, mode: str):  # noqa: ANN001, ANN202
   )
 
 
-def _run(model: Aminx, bundle, config, mode: str) -> np.ndarray:  # noqa: ANN001
+def _run(model: Aminx, bundle, config, mode: str, incremental: str = "off") -> np.ndarray:  # noqa: ANN001
   encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
   stage_set = make_stage_set("geometric_mean", state_weights=bundle.conditioning.state_weights)
   if mode == "conditional":
@@ -73,7 +73,7 @@ def _run(model: Aminx, bundle, config, mode: str) -> np.ndarray:  # noqa: ANN001
     wave_carry=CarryShape(
       name="sequence", shape=(bundle.geometry.mask.shape[1],), dtype=jnp.int32,
     ),
-    incremental="off",
+    incremental=incremental,
   )
   out = decode(
     key=jax.random.PRNGKey(7), enc=encoded, bundle=bundle, config=config, stage_set=stage_set,
@@ -95,6 +95,10 @@ def test_padded_equals_unpadded(model: Aminx, ties: str, combination: str, mode:
   want = _run(model, bundle, config, mode)
   got = _run(model, padded, config, mode)
   np.testing.assert_allclose(got, want, rtol=0, atol=1e-5)
+  if mode == "autoregressive":
+    # The default decoder path, which may use the incremental cache.
+    auto = _run(model, padded, config, mode, incremental="auto")
+    np.testing.assert_allclose(auto, want, rtol=0, atol=1e-5)
 
 
 def test_each_padding_position_is_its_own_group_of_weight_one() -> None:
