@@ -18,7 +18,9 @@ Record once under each tree, then compare::
   python diag_state_order_shift.py compare base.npz branch.npz
 
 ``compare`` exits non-zero if ``same_order`` or ``padding_only`` moved. That expectation needs a
-structure with more residues than the model has neighbours (48).
+structure with more residues than the model has neighbours (48). It refuses a recording with NaN
+or infinite logits (``record`` does not write one), and two recordings of the same source code,
+which it recognises by a hash of the imported ``aminx`` files.
 
 Weights are random (from ``--seed``) unless ``--checkpoint`` names a public checkpoint. This is
 a diagnostic for one structure: a number that is going to be quoted needs a pre-registered run.
@@ -40,6 +42,26 @@ SCENARIOS = (
 )
 _MUST_NOT_MOVE = ("same_order", "padding_only")
 _MUST_MATCH = ("structure_sha256", "weights", "seed", "samples", "temperature", "residues")
+
+
+def _source_sha256(package: Path) -> str:
+  """Hash every Python file of the imported package, by relative path and content."""
+  digest = hashlib.sha256()
+  for path in sorted(package.rglob("*.py")):
+    digest.update(path.relative_to(package).as_posix().encode() + b"\0")
+    digest.update(hashlib.sha256(path.read_bytes()).digest())
+  return digest.hexdigest()
+
+
+def _require_finite(recording, label: str) -> None:  # noqa: ANN001
+  """Refuse NaN or infinite logits: they compare as neither moved nor unmoved."""
+  bad = [
+    name for name in recording
+    if name.endswith("logits") and not np.isfinite(recording[name]).all()
+  ]
+  if bad:
+    msg = f"{label} has non-finite values in {', '.join(bad)}"
+    raise SystemExit(msg)
 
 
 def _states(protein, scenario: str, rng: np.random.Generator):  # noqa: ANN001, ANN202
@@ -131,6 +153,8 @@ def _record(args: argparse.Namespace) -> None:
     "samples": args.samples,
     "temperature": args.temperature,
     "residues": length,
+    "source_sha256": _source_sha256(Path(aminx.__file__).parent),
+    "source_path": str(Path(aminx.__file__).parent),
   }
   weights = jnp.ones(2) / 2
   for scenario in SCENARIOS:
@@ -162,6 +186,7 @@ def _record(args: argparse.Namespace) -> None:
       logits.append(np.asarray(result.logits))
     out[f"{scenario}/tokens"] = np.stack(tokens)
     out[f"{scenario}/sample_logits"] = np.stack(logits)
+  _require_finite(out, "this run")
   np.savez(args.out, **out)
   logger.info("wrote %s (%d residues)", args.out, length)
 
@@ -172,6 +197,15 @@ def _compare(args: argparse.Namespace) -> None:
     if base[name] != branch[name]:
       msg = f"the recordings differ in {name}: {base[name]} and {branch[name]}"
       raise SystemExit(msg)
+
+  for label, recording in (("base", base), ("branch", branch)):
+    if "source_sha256" not in recording:
+      msg = f"{label} records no source hash; record it again"
+      raise SystemExit(msg)
+    _require_finite(recording, label)
+  if base["source_sha256"] == branch["source_sha256"]:
+    msg = f"both recordings are of the same source code ({base['source_path']})"
+    raise SystemExit(msg)
 
   real = slice(None, int(base["residues"]))
 
