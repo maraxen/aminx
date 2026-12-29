@@ -41,6 +41,7 @@ from aminx.host.plan import HoistedTopologyExecutor  # noqa: TID251
 from aminx.host.runner import sample, score
 from aminx.host.schema_versions import GRID_SCHEMA_VERSION, SAMPLING_SCHEMA_VERSION
 from aminx.host.spec_partition import campaign_sampling_spec_payload
+from aminx.io.altloc import ALTLOC_MODES, altloc_leaves_unchanged
 from aminx.io.campaign_sink import UnifiedCampaignSink
 from aminx.io.sink_provenance import resolve_aminx_version
 from aminx.io.weights import REVISION_ENV, WEIGHTS_DIR_ENV, family_checkpoints, weight_provenance
@@ -71,7 +72,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # Epoch 5 (#3288, #3121, #3240, #3242, #3243): Caliby Potts sampling switches from the 1-sweep
 # placeholder to 500-sweep DLMC/Chromatic sampling with exact -inf X masking, chained PRNG fold_in
 # keys, all-conformer Gaussian noising, and 50-step Euler Atom37 sidechain packing.
-SAMPLING_NUMERICS_EPOCH = 5
+# Epoch 6: ``altloc`` is honoured. Before, the run path kept the last position of every atom with
+# alternate locations while the spec said "first", so no earlier stamp may stand for "first".
+SAMPLING_NUMERICS_EPOCH = 6
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
@@ -315,6 +318,11 @@ def build_manifest_row(
   seed_scope_key = getattr(spec, "seed_scope_key", None)
   if seed_scope_key is not None:
     hash_payload["seed_scope_key"] = seed_scope_key
+  # Added only when not the default, so rows that leave it alone keep their identity. Two plans
+  # that differ only in altloc must not share a row hash, and so an output path.
+  altloc = getattr(spec, "altloc", "first")
+  if altloc != "first":
+    hash_payload["altloc"] = altloc
   row_hash = hashlib.sha256(canonical_json_bytes(hash_payload)).hexdigest()
   return {
     "manifest_row_hash": row_hash,
@@ -2956,6 +2964,12 @@ def adopt_legacy_done_markers(
       entry["skipped"] = "output_missing"
     elif zarr_content_digest(output_h5_path) != marker.get("content_digest_sha256"):
       entry["skipped"] = "artifact_digest_mismatch"
+    elif not altloc_leaves_unchanged(
+      _normalize_inputs(spec_payload.get("inputs") or []),
+      spec_payload.get("altloc") or "first",
+    ):
+      # A v2 marker predates the altloc repair: its output read the last position.
+      entry["skipped"] = "altloc_last_position_output"
     else:
       try:
         input_hash, components = compute_unit_input_hash(spec_payload)
@@ -3771,6 +3785,7 @@ def _add_plan_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
   _add_residue_override_arguments(parser)
   _add_campaign_output_arguments(parser)
   _add_omit_aa_arguments(parser)
+  _add_altloc_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -3869,6 +3884,7 @@ def _add_ramp_plan_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   _add_residue_override_arguments(parser)
   _add_campaign_output_arguments(parser)
   _add_omit_aa_arguments(parser)
+  _add_altloc_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -3892,6 +3908,18 @@ def _add_ramp_eval_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   parser.add_argument("--summary-path", default=None)
 
 
+def _add_altloc_argument(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    "--altloc",
+    choices=ALTLOC_MODES,
+    default="first",
+    help=(
+      "Which position to read for an atom at several alternate locations. all: protein atoms "
+      "keep the last position, with a warning; last: the same, no warning."
+    ),
+  )
+
+
 def _handle_plan_command(args: argparse.Namespace) -> int:
   _validate_max_length(args.max_length)
   parsed_omit_aa = _parse_omit_aa(args.omit_aa)
@@ -3899,6 +3927,7 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
+    altloc=args.altloc,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
@@ -3979,6 +4008,7 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
+    altloc=args.altloc,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),

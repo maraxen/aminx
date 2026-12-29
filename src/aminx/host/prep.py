@@ -63,7 +63,7 @@ def _proxide_parse_kwargs(spec: Specs) -> dict[str, object]:
   return {
     "chain_id": spec.chain_id,
     "model": spec.model,
-    "altloc": spec.altloc,
+    "altloc": "all" if spec.altloc == "last" else spec.altloc,
     "topology": spec.topology,
     "modified_residue_typing": MODIFIED_RESIDUE_TYPING,
   }
@@ -171,7 +171,7 @@ def prep_protein_stream_and_model(
   ram_mb, workers, buf = proxide_dataset_resource_kwargs(spec, context="inference")
   # proxide's loader ignores ``altloc``, so alternates are resolved in the text it reads.
   # A preprocessed input is an array record, not a structure file.
-  altloc = "all" if spec.use_preprocessed else spec.altloc
+  altloc = "last" if spec.use_preprocessed else spec.altloc
   with (
     normalized_charmm_inputs(
       _loader_inputs(spec.inputs),

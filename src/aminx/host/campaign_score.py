@@ -60,6 +60,7 @@ import numpy as np
 
 from aminx.host.bucketing import ligand_atom_rung, rung_for, sequence_count_rung
 from aminx.host.campaign import SCORE_CONDITIONALS_TASK
+from aminx.io.altloc import check_altloc
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,9 @@ class ScoreConditionalsUnit:
     Recorded; scores do not depend on it.
   max_length : int
     Loader padding length (the runner trims to its length rung).
+  altloc : str
+    Which position to read for an atom at several alternate locations
+    (``ScoringSpecification.altloc``).
   """
 
   label: str
@@ -122,6 +126,7 @@ class ScoreConditionalsUnit:
   fixed_position_context: str = "explicit_masks"
   random_seed: int = 0
   max_length: int = 512
+  altloc: str = "first"
   extra: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -255,6 +260,7 @@ def build_score_conditionals_row(
 
   from aminx.host.campaign import _row_output_path  # noqa: PLC0415 -- campaign imports lazily
 
+  check_altloc(unit.altloc)
   length = validate_mpnn_sequences(unit.sequences)
   masks = load_and_validate_masks(unit.ar_masks_path, unit.designable_mask, length)
   k, n = int(masks.shape[0]), len(unit.sequences)
@@ -319,12 +325,15 @@ def build_score_conditionals_row(
   }
   if fixed_mask_list is not None:
     hash_payload["fixed_mask"] = fixed_mask_list
+  if unit.altloc != "first":
+    hash_payload["altloc"] = unit.altloc
   row_hash = hashlib.sha256(canonical_json_bytes(hash_payload)).hexdigest()
   output_path = _row_output_path(Path(output_root), campaign_id=campaign_id, row_hash=row_hash)
   unit_spec: dict[str, Any] = {
     "task": SCORE_CONDITIONALS_TASK,
     "inputs": [str(unit.structure)],
     "chain_id": chain,
+    "altloc": unit.altloc,
     "checkpoint_id": unit.checkpoint_id,
     "model_family": family,
     "sequences": list(unit.sequences),
@@ -541,6 +550,7 @@ def scoring_spec_for_unit(
   return ScoringSpecification(
     inputs=list(payload["inputs"]),
     chain_id=payload.get("chain_id"),
+    altloc=payload.get("altloc") or "first",
     checkpoint_id=str(payload["checkpoint_id"]),
     model_family=str(payload["model_family"]),
     sequences_to_score=list(payload["sequences"] if sequences is None else sequences),
@@ -1048,6 +1058,7 @@ def execute_score_conditionals_unit(
     "structure_id": str(structure_ids[0]),
     "inputs": list(payload["inputs"]),
     "chain_id": payload.get("chain_id"),
+    "altloc": payload.get("altloc") or "first",
     "checkpoint_id": payload["checkpoint_id"],
     "model_family": payload["model_family"],
     "sequences": list(payload["sequences"]),

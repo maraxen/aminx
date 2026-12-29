@@ -301,7 +301,7 @@ def test_repeated_hetatm_names_without_altloc_are_not_merged() -> None:
   assert resolve_pdb_altlocs(text, "first") == text
 
 
-@pytest.mark.parametrize("bad", ["last", "A", "Occupancy", ""])
+@pytest.mark.parametrize("bad", ["middle", "A", "Occupancy", ""])
 def test_unknown_value_is_refused(tmp_path: Path, bad: str) -> None:
   with pytest.raises(ValueError, match="altloc"):
     SamplingSpecification(inputs=["x.pdb"], altloc=bad)  # type: ignore[arg-type]
@@ -309,7 +309,7 @@ def test_unknown_value_is_refused(tmp_path: Path, bad: str) -> None:
     parse_structure(_write(tmp_path, PLAIN, ".pdb"), altloc=bad)
 
 
-@pytest.mark.parametrize("altloc", ["first", "occupancy", "all"])
+@pytest.mark.parametrize("altloc", ["first", "occupancy", "all", "last"])
 def test_spec_file_round_trip(altloc: str) -> None:
   from aminx.run.spec_json import run_specification_from_json, run_specification_to_json
 
@@ -317,11 +317,11 @@ def test_spec_file_round_trip(altloc: str) -> None:
   text = run_specification_to_json(spec)
   assert run_specification_from_json(text).altloc == altloc
   with pytest.raises(Exception, match="altloc"):
-    run_specification_from_json(text.replace(f'"{altloc}"', '"last"'))
+    run_specification_from_json(text.replace(f'"{altloc}"', '"middle"'))
 
 
 @pytest.mark.parametrize("group", ["spec", "run"])
-def test_cli_help_names_the_three_values(group: str) -> None:
+def test_cli_help_names_the_values(group: str) -> None:
   from typer.testing import CliRunner
 
   from aminx.cli import app
@@ -329,9 +329,10 @@ def test_cli_help_names_the_three_values(group: str) -> None:
   result = CliRunner().invoke(app, [group, "--help"], env={"COLUMNS": "200"})
   assert result.exit_code == 0, result.output
   assert "occupancy" in result.output
+  assert "protein" in result.output
 
 
-@pytest.mark.parametrize(("altloc", "code"), [("occupancy", 0), ("last", 1)])
+@pytest.mark.parametrize(("altloc", "code"), [("occupancy", 0), ("middle", 1)])
 def test_cli_accepts_or_refuses(altloc: str, code: int) -> None:
   from typer.testing import CliRunner
 
@@ -341,3 +342,70 @@ def test_cli_accepts_or_refuses(altloc: str, code: int) -> None:
   assert min(result.exit_code, 1) == code, result.output
   if code == 0:
     assert '"occupancy"' in result.output
+
+
+# --- "all", "last", the warning, and no altloc ------------------------------------------------
+
+
+@pytest.fixture
+def _fresh_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+  from aminx.io import altloc
+
+  monkeypatch.setattr(altloc, "_warned_all", False)
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+  return [r.getMessage() for r in caplog.records if "altloc='all'" in r.getMessage()]
+
+
+@pytest.mark.parametrize("suffix", [".pdb", ".cif"])
+@pytest.mark.usefixtures("_fresh_warning")
+def test_all_warns_once_and_last_is_the_same_without_it(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+  caplog: pytest.LogCaptureFixture,
+  suffix: str,
+) -> None:
+  path = _write(tmp_path, THREE_POSITIONS, suffix)
+  other = tmp_path / f"other{suffix}"
+  other.write_text(path.read_text())
+  last = _run_path(monkeypatch, [str(path)], altloc="last")
+  assert _warnings(caplog) == []
+  every = _run_path(monkeypatch, [str(path), str(other)], altloc="all")
+  parse_structure(path, altloc="all")
+  assert len(_warnings(caplog)) == 1
+  assert "last position" in _warnings(caplog)[0]
+  assert np.asarray(every[0].coordinates).tolist() == np.asarray(last[0].coordinates).tolist()
+  assert np.asarray(last[0].coordinates).reshape(-1, 3)[CA, 0] == pytest.approx(3.5)
+
+
+@pytest.mark.usefixtures("_fresh_warning")
+def test_all_is_silent_for_plain_files_and_ligand_only_alternates(
+  tmp_path: Path,
+  caplog: pytest.LogCaptureFixture,
+) -> None:
+  ligand = "".join(
+    f"HETATM{serial:5d}  C1 {alt}LIG B   2    {x:8.3f}{0.0:8.3f}{0.0:8.3f}{0.5:6.2f}{10.0:6.2f}           C\n"
+    for serial, alt, x in ((20, "A", 8.0), (21, "B", 9.0))
+  )
+  path = tmp_path / "ligand.pdb"
+  path.write_text(_pdb(PLAIN) + ligand)
+  parse_structure(path, altloc="all")
+  parse_structure(path, altloc="last")
+  assert _warnings(caplog) == []
+
+
+def test_no_altloc_reads_the_file_as_the_loader_does(tmp_path: Path) -> None:
+  """``parse_structure`` with no ``altloc`` must not rewrite: callers that never asked are unmoved."""
+  path = _write(tmp_path, TWO_RESIDUES, ".pdb")
+  plain = np.asarray(parse_structure(path).coordinates).reshape(-1, 3)
+  ruled = np.asarray(parse_structure(path, altloc="occupancy").coordinates).reshape(-1, 3)
+  assert plain[OG, 0] == pytest.approx(4.0), "the loader keeps the other amino acid's OG"
+  assert ruled[OG, 0] == pytest.approx(0.0)
+
+
+def test_first_reads_a_pqr_file_with_pdb_columns(tmp_path: Path) -> None:
+  path = tmp_path / "t.pqr"
+  path.write_text(_pdb(THREE_POSITIONS))
+  got = np.asarray(parse_structure(path, altloc="first").coordinates).reshape(-1, 3)
+  assert got[CA, 0] == pytest.approx(1.5)

@@ -8,7 +8,16 @@
 
 ### Added
 
-- `altloc="occupancy"` (highest occupancy; ties: lower B-factor, then earlier line) on the specifications, spec JSON, `--altloc` and `PreprocessingSpecification` (which now defaults to `first`; it read highest occupancy before). `parse_structure` accepts `altloc` and keeps `occupancy` as its default. An unknown value raises `ValueError`. `all` leaves the file alone (one slot per protein atom, so the last line fills it). See `aminx.io.altloc`.
+- `altloc="occupancy"` (highest occupancy; ties: lower B-factor, then earlier line) and `altloc="all"` on the specifications, spec JSON, `--altloc` (including `campaign plan` and `ramp-plan`), `ScoreConditionalsUnit` and `PreprocessingSpecification`. `all` leaves the file alone: **protein atoms keep the last position** (one slot per atom), ligand atoms are all kept, and a warning is logged once when a file has alternates for protein atoms. `altloc="last"` is the same result without the warning. An unknown value raises `ValueError`. `parse_structure` accepts `altloc`; without it the file is read as before. See `aminx.io.altloc`.
+- `PreprocessingSpecification` keeps `occupancy` as its default, so training data prepared with the default does not change.
+
+### Changed: what has to be recomputed
+
+- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` is 6. Outputs stamped before are set aside and computed again on resume.
+- `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
+- Campaign rows with an `altloc` other than `first` have their own row hash and output path.
+- Preprocessing metadata records `altloc`. A resume under a different value raises; entries without one count as `occupancy`.
+- **Campaigns run by an `xtrax` executor are not covered.** `xtrax` decides what is finished from its own hash of the row parameters, which this change does not reach. Use a new output directory for runs on structures with alternate locations. Manifests carrying `client_input_hash` must be re-annotated with `attach_client_input_hashes`.
 
 ## 0.6.2 (2026-12-10)
 

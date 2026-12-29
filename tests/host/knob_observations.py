@@ -436,7 +436,7 @@ OBSERVATIONS: dict[str, Verdict] = {
     reason="NMR model index chosen at parse time in host/prep.py:85; not carried in host/campaign.py",
   ),
   "altloc": HostPolicyOnly(
-    reason="altloc chosen at parse time in host/prep.py:90; not carried in host/campaign.py",
+    reason="altloc chosen at parse time in host/prep.py; carried in each campaign row, and in the row hash when not first",
   ),
   "cache_path": HostPolicyOnly(
     reason="host-side cache location in host/prep.py:100; no model surface, not in host/campaign.py",

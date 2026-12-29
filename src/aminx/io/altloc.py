@@ -17,7 +17,10 @@ Modes:
   from atom to atom.
 ``"all"``
   The text is left alone. The atom37 representation has one slot per protein atom, so this does
-  **not** return every position: the last line fills the slot. Ligand atoms are all kept.
+  **not** return every position: protein atoms keep the last position. Ligand atoms are all kept.
+  A warning is logged, once per process, when a file does have alternates for protein atoms.
+``"last"``
+  The same result as ``"all"``, named for what happens to protein atoms. No warning.
 
 When the alternates of one residue are *different* amino acids, the residue gets one name:
 
@@ -36,6 +39,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -45,11 +49,15 @@ from typing import Any, Final, Literal, cast
 
 from aminx.io.charmm import _CIF_STOP_PREFIXES, _CIF_TOKEN_RE, _is_model_line, _unquote_cif
 
-AltlocMode = Literal["first", "occupancy", "all"]
-ALTLOC_MODES: Final[tuple[str, ...]] = ("first", "occupancy", "all")
+logger = logging.getLogger(__name__)
+
+AltlocMode = Literal["first", "occupancy", "all", "last"]
+ALTLOC_MODES: Final[tuple[str, ...]] = ("first", "occupancy", "all", "last")
+# Modes that leave the text alone, so that the last position fills a protein atom's slot.
+_UNRESOLVED: Final[frozenset[str]] = frozenset({"all", "last"})
 
 _BACKBONE: Final[frozenset[str]] = frozenset({"N", "CA", "C", "O"})
-_PDB_SUFFIXES: Final[frozenset[str]] = frozenset({".pdb", ".ent", ".brk"})
+_PDB_SUFFIXES: Final[frozenset[str]] = frozenset({".pdb", ".ent", ".brk", ".pqr"})
 _CIF_SUFFIXES: Final[frozenset[str]] = frozenset({".cif", ".mmcif"})
 _PDB_ID_LENGTH: Final[int] = 4
 
@@ -146,9 +154,19 @@ def _plan(records: list[_Record], mode: str) -> _Edits:
 
 def resolve_pdb_altlocs(text: str, mode: str) -> str:
   """``text`` (PDB) with one position per atom; the same object when nothing changes."""
-  if check_altloc(mode) == "all":
+  if check_altloc(mode) in _UNRESOLVED:
     return text
   lines = text.splitlines(keepends=True)
+  records = _pdb_records(lines)
+  edits = _plan(records, mode)
+  if not edits.drop and not edits.rename:
+    return text
+  for index, name in edits.rename.items():
+    lines[index] = f"{lines[index][:17]}{name:>3s}{lines[index][20:]}"
+  return "".join(line for index, line in enumerate(lines) if index not in edits.drop)
+
+
+def _pdb_records(lines: list[str]) -> list[_Record]:
   records: list[_Record] = []
   model = 0
   for index, line in enumerate(lines):
@@ -169,12 +187,7 @@ def resolve_pdb_altlocs(text: str, mode: str) -> str:
         is_atom=line.startswith("ATOM  "),
       ),
     )
-  edits = _plan(records, mode)
-  if not edits.drop and not edits.rename:
-    return text
-  for index, name in edits.rename.items():
-    lines[index] = f"{lines[index][:17]}{name:>3s}{lines[index][20:]}"
-  return "".join(line for index, line in enumerate(lines) if index not in edits.drop)
+  return records
 
 
 def _cif_loops(lines: list[str]) -> Iterator[tuple[list[str], list[int]]]:
@@ -206,9 +219,23 @@ def resolve_cif_altlocs(text: str, mode: str) -> str:
 
   Only rows written one per line are read, which is also all proxide's mmCIF reader reads.
   """
-  if check_altloc(mode) == "all":
+  if check_altloc(mode) in _UNRESOLVED:
     return text
   lines = text.splitlines(keepends=True)
+  records, comp_spans = _cif_records(lines)
+  edits = _plan(records, mode)
+  if not edits.drop and not edits.rename:
+    return text
+  for index, name in edits.rename.items():
+    line = lines[index]
+    for start, end in sorted(comp_spans[index], reverse=True):
+      line = line[:start] + name + line[end:]
+    lines[index] = line
+  return "".join(line for index, line in enumerate(lines) if index not in edits.drop)
+
+
+def _cif_records(lines: list[str]) -> tuple[list[_Record], dict[int, list[tuple[int, int]]]]:
+  """Atom records of an mmCIF file, and where each row states its residue name."""
   records: list[_Record] = []
   comp_spans: dict[int, list[tuple[int, int]]] = {}
   for tags, rows in _cif_loops(lines):
@@ -244,26 +271,48 @@ def resolve_cif_altlocs(text: str, mode: str) -> str:
           is_atom=present.get("group_PDB", "") != "HETATM",
         ),
       )
-  edits = _plan(records, mode)
-  if not edits.drop and not edits.rename:
-    return text
-  for index, name in edits.rename.items():
-    line = lines[index]
-    for start, end in sorted(comp_spans[index], reverse=True):
-      line = line[:start] + name + line[end:]
-    lines[index] = line
-  return "".join(line for index, line in enumerate(lines) if index not in edits.drop)
+  return records, comp_spans
+
+
+_warned_all = False
+
+
+def _warn_if_protein_alternates(text: str, source: str, *, is_cif: bool) -> None:
+  """Under ``"all"``, say once that a protein atom's earlier positions are not returned."""
+  global _warned_all  # noqa: PLW0603
+  if _warned_all:
+    return
+  lines = text.splitlines(keepends=True)
+  records = _cif_records(lines)[0] if is_cif else _pdb_records(lines)
+  seen: set[tuple[tuple[str, ...], str]] = set()
+  for record in records:
+    if not record.reference_reads:
+      continue
+    key = (record.residue, record.atom)
+    if key in seen:
+      _warned_all = True
+      logger.warning(
+        "altloc='all': %s has alternate locations for protein atoms. Protein atoms keep the "
+        "last position only (ligand atoms are all kept). Use altloc='first' or 'occupancy' to "
+        "choose, or 'last' to keep this result without the warning.",
+        source,
+      )
+      return
+    seen.add(key)
 
 
 def _resolve_file(path: Path, mode: str) -> str | None:
   """The resolved text of ``path``, or ``None`` when it needs no change."""
-  if mode == "all" or not path.is_file():
+  if mode == "last" or not path.is_file():
     return None
   suffix = path.suffix.lower()
   if suffix not in _PDB_SUFFIXES | _CIF_SUFFIXES | {""}:
     return None
   text = path.read_text(encoding="utf-8", errors="surrogateescape")
   is_cif = suffix in _CIF_SUFFIXES or (not suffix and "_atom_site." in text)
+  if mode == "all":
+    _warn_if_protein_alternates(text, str(path), is_cif=is_cif)
+    return None
   resolved = (resolve_cif_altlocs if is_cif else resolve_pdb_altlocs)(text, mode)
   return None if resolved is text else resolved
 
@@ -274,6 +323,30 @@ def _write(directory: str, slot: int, name: str, text: str) -> Path:
   target = folder / name
   target.write_text(text, encoding="utf-8", errors="surrogateescape")
   return target
+
+
+# Suffixes whose text this module can read. An input outside them is passed on unchanged.
+_READABLE_SUFFIXES: Final[frozenset[str]] = _PDB_SUFFIXES | _CIF_SUFFIXES | {""}
+
+
+def altloc_leaves_unchanged(inputs: Sequence[str], mode: str) -> bool:
+  """Whether ``mode`` reads every input exactly as the last-position rule does.
+
+  ``True`` for ``"all"`` and ``"last"``. Otherwise every input must be a local file, or a
+  directory of them, that this module can read and that needs no change. Anything else (a PDB id,
+  a missing path, another format) answers ``False``, because it cannot be checked.
+  """
+  if check_altloc(mode) in _UNRESOLVED:
+    return True
+  for item in inputs:
+    path = Path(item).expanduser()
+    files = [p for p in path.rglob("*") if p.is_file()] if path.is_dir() else [path]
+    for file in files:
+      if not file.is_file() or file.suffix.lower() not in _READABLE_SUFFIXES:
+        return False
+      if _resolve_file(file, mode) is not None:
+        return False
+  return True
 
 
 @contextmanager
@@ -293,7 +366,10 @@ def _resolve_stream(stream: Any, mode: str) -> Any:  # noqa: ANN401
   content = stream.read()
   is_bytes = isinstance(content, bytes)
   text = content.decode("utf-8", "surrogateescape") if is_bytes else content
-  resolver = resolve_cif_altlocs if "_atom_site." in text else resolve_pdb_altlocs
+  is_cif = "_atom_site." in text
+  if mode == "all":
+    _warn_if_protein_alternates(text, "an input stream", is_cif=is_cif)
+  resolver = resolve_cif_altlocs if is_cif else resolve_pdb_altlocs
   resolved = resolver(text, mode)
   if resolved is text and position is not None and hasattr(stream, "seek"):
     stream.seek(position)
@@ -328,7 +404,7 @@ def altloc_resolved_inputs(
   per-input ``chain_id`` is repeated to match. The loader parses eagerly, so the temporary files
   are only needed until it is constructed.
   """
-  if check_altloc(mode) == "all":
+  if check_altloc(mode) == "last":
     yield inputs, chain_id
     return
   single = isinstance(inputs, (str, Path)) or hasattr(inputs, "read")
@@ -356,7 +432,8 @@ def altloc_resolved_inputs(
       if hasattr(item, "read"):
         replacements = [_resolve_stream(item, mode)]
       elif isinstance(item, (str, Path)):
-        path = _fetch_if_pdb_id(item) if isinstance(item, str) else item
+        fetch = isinstance(item, str) and mode != "all"
+        path = _fetch_if_pdb_id(item) if fetch else Path(item)
         if path.is_dir():
           files = [p for p in path.rglob("*") if p.is_file()]
           new = [rewritten(p) for p in files]

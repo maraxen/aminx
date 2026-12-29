@@ -651,7 +651,7 @@ def _run_base(
   random_seed: Annotated[int, _OPT(help="Random seed")] = 42,
   chain_id: Annotated[str | None, _OPT(help="Chain ID")] = None,
   model: Annotated[int | None, _OPT(help="Model index")] = None,
-  altloc: Annotated[str, _OPT(help="Alternate location: first, occupancy or all")] = "first",
+  altloc: Annotated[str, _OPT(help="Alternate location: first, occupancy, all or last. all: protein atoms keep the last position, with a warning; last: the same, no warning")] = "first",
   cache_path: Annotated[Path | None, _OPT(help="Cache path")] = None,
   output_dir: Annotated[Path | None, _OPT(help="Output directory")] = None,
   max_buffer_size: Annotated[int | None, _OPT(help="Max buffer size (bytes)")] = None,
@@ -1306,7 +1306,7 @@ def _spec_base(
   random_seed: Annotated[int, _OPT(help="Random seed")] = 42,
   chain_id: Annotated[str | None, _OPT(help="Chain ID")] = None,
   model: Annotated[int | None, _OPT(help="Model index")] = None,
-  altloc: Annotated[str, _OPT(help="Alternate location: first, occupancy or all")] = "first",
+  altloc: Annotated[str, _OPT(help="Alternate location: first, occupancy, all or last. all: protein atoms keep the last position, with a warning; last: the same, no warning")] = "first",
   cache_path: Annotated[Path | None, _OPT(help="Cache path")] = None,
   output_dir: Annotated[Path | None, _OPT(help="Output directory")] = None,
   max_buffer_size: Annotated[int | None, _OPT(help="Max buffer size (bytes)")] = None,
@@ -2069,6 +2069,7 @@ def campaign_plan(
   logits_memory_budget_mb: _LogitsMemoryBudgetOpt = None,
   omit_aa: _OmitAaOpt = None,
   omit_aa_per_position: _OmitAaPerPositionOpt = None,
+  altloc: Annotated[str, _OPT("--altloc", help="Alternate location: first, occupancy, all or last. all: protein atoms keep the last position, with a warning; last: the same, no warning")] = "first",
 ) -> None:
   """Generate campaign manifest JSON."""
   from aminx.host.campaign import (  # noqa: PLC0415
@@ -2095,6 +2096,7 @@ def campaign_plan(
     **campaign_residue_overrides(bias, tie_group_map, max_length=max_length),
     **({"ligand_context_path": ligand_context_path} if ligand_context_path is not None else {}),
     **omit_kwargs,
+    altloc=altloc,
   )
   try:
     write_campaign_manifest(

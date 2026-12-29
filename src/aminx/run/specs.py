@@ -184,9 +184,11 @@ class RunSpecification:
         ``"first"`` (default): the first line in the file, per atom, as the reference
         ProteinMPNN does, so the atoms of one residue can come from different conformers.
         ``"occupancy"``: the highest occupancy (ties: lower B-factor, then earlier line).
-        ``"all"``: leave the file alone; atom37 has one slot per protein atom, so the last
-        line fills it. :mod:`aminx.io.altloc` states what happens when the alternates are
-        different amino acids. Any other value raises ``ValueError``.
+        ``"all"``: leave the file alone; atom37 has one slot per protein atom, so protein
+        atoms keep the last position (logged once when a file has alternates for them).
+        ``"last"``: the same result, without the warning. :mod:`aminx.io.altloc` states what
+        happens when the alternates are different amino acids. Any other value raises
+        ``ValueError``.
       decoding_order_fn: An optional function to generate the decoding order (default is None).
       decoding_order_seed: If set, every sample decodes in the order drawn from this seed alone
         (independent of the row hash and the sample key), so rows with the same seed share one
@@ -262,7 +264,7 @@ class RunSpecification:
   random_seed: int = 42
   chain_id: Sequence[str] | str | None = None
   model: int | None = None
-  altloc: Literal["first", "occupancy", "all"] = "first"
+  altloc: Literal["first", "occupancy", "all", "last"] = "first"
   decoding_order_fn: DecodingOrderFn | None = None
   decoding_order_seed: int | None = None
   fixed_position_context: str = "random_order"

@@ -72,7 +72,7 @@ def parse_structure(
   file_path: str | Path,
   k_neighbors: int = 48,
   *,
-  altloc: str = "occupancy",
+  altloc: str | None = None,
   **kwargs: Any,  # noqa: ANN401
 ) -> Protein:
   """Parse structure using proxide with customized OutputSpec.
@@ -80,11 +80,13 @@ def parse_structure(
   This wrapper enables RBF compilation and ensures Atom37-compatible
   Atom ordering.
 
-  ``altloc`` picks among an atom's alternate locations: ``"occupancy"`` (default here),
-  ``"first"`` (the run specification's default, the reference ProteinMPNN rule) or ``"all"``.
-  :mod:`aminx.io.altloc` states each rule. Any other value raises ``ValueError``.
+  ``altloc`` picks among an atom's alternate locations: ``"first"`` (the run specification's
+  default, the reference ProteinMPNN rule), ``"occupancy"``, ``"all"`` or ``"last"``;
+  :mod:`aminx.io.altloc` states each rule. ``None``, the default, leaves the choice to proxide
+  (highest occupancy) and the file untouched. Any other value raises ``ValueError``.
   """
-  check_altloc(altloc)
+  if altloc is not None:
+    check_altloc(altloc)
   spec = _output_spec(k_neighbors, kwargs)
 
   # Prefer legacy rust module when present, then proxide's current backend path,
@@ -110,14 +112,15 @@ def parse_structure(
 
   with (
     normalized_charmm_path(file_path) as (normalized_path, was_normalized),
-    altloc_resolved_path(normalized_path, altloc) as (resolved_path, was_resolved),
+    (
+      altloc_resolved_path(normalized_path, altloc)
+      if altloc is not None
+      else contextlib.nullcontext((normalized_path, False))
+    ) as (resolved_path, was_resolved),
   ):
     # Alternates are already resolved above; proxide's own pass must not choose differently.
-    protein = _parse_structure(
-      resolved_path,
-      spec=spec,
-      altloc="occupancy" if altloc == "occupancy" else "all",
-    )
+    backend = {} if altloc is None else {"altloc": "occupancy" if altloc == "occupancy" else "all"}
+    protein = _parse_structure(resolved_path, spec=spec, **backend)
   if (was_normalized or was_resolved) and getattr(protein, "source", None) == str(resolved_path):
     protein = dataclasses.replace(protein, source=str(file_path))
   return protein

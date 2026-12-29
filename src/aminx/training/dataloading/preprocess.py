@@ -62,7 +62,9 @@ class PreprocessingSpecification:
   estat_noise_mode: Literal["direct", "thermal"] = "direct"
   vdw_noise: float | Sequence[float] | None = None
   vdw_noise_mode: Literal["direct", "thermal"] = "direct"
-  altloc: Literal["first", "occupancy", "all"] = "first"
+  # "occupancy" is proxide's own rule on the untouched file. Any other mode is applied by
+  # aminx.io.altloc. Outputs record it, and a resume under a different mode is refused.
+  altloc: Literal["first", "occupancy", "all", "last"] = "occupancy"
 
   def __post_init__(self) -> None:
     """Set dependent paths."""
@@ -96,7 +98,7 @@ def _worker_process_protein(
       compute_vdw=spec.compute_lj,
       compute_electrostatics=spec.compute_estat,
       force_field=spec.force_field,
-      altloc=spec.altloc,
+      altloc=None if spec.altloc == "occupancy" else spec.altloc,
     )
 
     # Physics features are computed by proxide separately
@@ -202,10 +204,38 @@ def _load_checkpoint_metadata(metadata_file: Path) -> dict[str, Any]:
   return {"processed_files": processed, "failed_files": failed, "total_records": count}
 
 
-def _append_metadata(metadata_file: Path, protein_id: str, status: str) -> None:
+def _append_metadata(metadata_file: Path, protein_id: str, status: str, altloc: str) -> None:
   """Append a single result entry to the metadata file."""
   with metadata_file.open("a") as f:
-    f.write(json.dumps({"id": protein_id, "status": status}) + "\n")
+    f.write(json.dumps({"id": protein_id, "status": status, "altloc": altloc}) + "\n")
+
+
+def _check_resumed_altloc(metadata_file: Path, altloc: str) -> None:
+  """Refuse to resume over entries made under another ``altloc``.
+
+  An entry with no ``altloc`` was written by a version that had no setting here and read the
+  highest occupancy, so it counts as ``"occupancy"``. ``"all"`` and ``"last"`` give the same
+  records. Only the latest entry of each id counts.
+  """
+  if not metadata_file.exists():
+    return
+  latest: dict[str, str] = {}
+  with metadata_file.open("r") as f:
+    for line in f:
+      try:
+        entry = json.loads(line)
+        latest[entry["id"]] = entry.get("altloc", "occupancy")
+      except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        continue
+  same = {"last": "all"}
+  other = sorted({m for m in latest.values() if same.get(m, m) != same.get(altloc, altloc)})
+  if other:
+    msg = (
+      f"{metadata_file} records outputs made with altloc={other}, but altloc={altloc!r} was "
+      "asked for. Use a new output_file (its metadata file is named after it), or resume with "
+      "the recorded altloc."
+    )
+    raise ValueError(msg)
 
 
 def _filter_files(
@@ -258,7 +288,7 @@ def _run_scatter_phase(
       if shard_path:
         shard_paths.append(shard_path)
       else:
-        _append_metadata(spec.metadata_file, protein_id, "failed")
+        _append_metadata(spec.metadata_file, protein_id, "failed", spec.altloc)
   else:
     with mp.Pool(processes=spec.num_workers) as pool:
       for protein_id, shard_path in tqdm.tqdm(
@@ -269,7 +299,7 @@ def _run_scatter_phase(
         if shard_path:
           shard_paths.append(shard_path)
         else:
-          _append_metadata(spec.metadata_file, protein_id, "failed")
+          _append_metadata(spec.metadata_file, protein_id, "failed", spec.altloc)
 
   logger.info("Scatter phase complete: %d shards created", len(shard_paths))
   return shard_paths
@@ -340,6 +370,8 @@ def run_preprocessing_pipeline(spec: PreprocessingSpecification) -> dict[str, An
     raise FileNotFoundError(msg)
 
   # 2. Filter based on checkpoint
+  if spec.resume_from_checkpoint:
+    _check_resumed_altloc(spec.metadata_file, spec.altloc)
   files_to_process, initial_processed, initial_failed = _filter_files(
     pqr_files,
     spec.metadata_file,
@@ -368,7 +400,7 @@ def run_preprocessing_pipeline(spec: PreprocessingSpecification) -> dict[str, An
       writer.write(record)
       # Log success to metadata
       record_data = msgpack.unpackb(record)
-      _append_metadata(spec.metadata_file, record_data["protein_id"], "success")
+      _append_metadata(spec.metadata_file, record_data["protein_id"], "success", spec.altloc)
 
   writer.close()
 

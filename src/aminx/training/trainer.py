@@ -301,7 +301,7 @@ def _init_checkpoint_and_model(
 
 def _create_dataset(altloc: str, inputs: Any, **kwargs: Any) -> Any:  # noqa: ANN401
   """``create_protein_dataset`` with the spec's ``altloc`` applied to structure files."""
-  mode = "all" if kwargs.get("use_preprocessed") else altloc
+  mode = "last" if kwargs.get("use_preprocessed") else altloc
   with altloc_resolved_inputs(inputs, None, mode) as (resolved, _):
     return create_protein_dataset(resolved, **kwargs)
 
