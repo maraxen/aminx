@@ -442,7 +442,7 @@ def test_mutual_context_under_sample_vmap_matches_full_recompute(model) -> None:
 def test_non_identity_frame_under_sample_vmap_falls_back(model) -> None:
   """A non-identity state_position_map breaks the cache's premise: `auto` == `off`.
 
-  Negative control: `force` on the same input differs, so the fallback is load-bearing.
+  The cached path is not exact for such a map, so `force` refuses it.
   """
   bundle, config = _bundle(n_states=2, temperature=1.0)
   spm = bundle.conditioning.state_position_map
@@ -453,8 +453,8 @@ def test_non_identity_frame_under_sample_vmap_falls_back(model) -> None:
   run = lambda inc: eqx.filter_jit(_sample_vmapped_fn(model, inc))(keys, enc, bundle, config)  # noqa: E731
   full = run("off")
   _assert_same(full, run("auto"))
-  forced = run("force")
-  assert not np.allclose(np.asarray(forced.logits), np.asarray(full.logits), atol=LOGIT_ATOL)
+  with pytest.raises(Exception, match="identity state_position_map"):
+    jax.block_until_ready(run("force"))
 
 
 # --------------------------------------------------------------------------------------

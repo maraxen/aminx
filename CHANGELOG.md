@@ -8,6 +8,10 @@
   hashes): `weighted_mean` combines tied positions as `sum(w_i * l_i) / n`, weights may be
   negative, and the bias of the highest-index member is added. The default stays
   `product_of_experts`, and an unset mode leaves every identity unchanged.
+- **`failed_check`** (`AutoregressiveDecode`, `AutoregressiveConfig`, the sampling kernel), for
+  `jax.export`. The default, `"raise"`, raises through a host callback, which cannot be serialised.
+  `"mark_output_caller_must_check"` raises nothing: a failed check sets every token to -128 and
+  every logit to NaN, and the caller must check for them.
 - `with_neighbor_coloring` recolours a wave schedule from the neighbours the encoder chose.
 
 ### Fixed
@@ -22,10 +26,21 @@
 - **A non-identity `state_position_map` now reaches the decoder of each state.** The sequence and
   visibility mask are in reference order, but each state's neighbour indices are in its own, so a
   state stored in another order was decoded against the wrong tokens (autoregressive and
-  conditional). Results change for non-identity maps only; recompute earlier ones. Identity maps
-  give the same bytes as before. `mbr_rerank` ignored the map and now uses it, so rankings from
-  gapped or reordered states change; a position a state does not have adds the same amount to
-  every standard-residue candidate.
+  conditional). `mbr_rerank` ignored the map altogether. Affected releases: every release that
+  takes a map, 0.1.0a12 to 0.6.2 (`mbr_rerank` from 0.1.0a11); no release has handled this route
+  correctly. Sampling, scoring and reranking results for non-identity maps all change; recompute
+  earlier ones. Identity maps give the same bytes as before.
+  - This includes maps that are the identity apart from -1 at interior positions. A residue that
+    no reference position refers to now contributes its backbone and no sequence; before, it was
+    given the reference token at its own index.
+  - A map that differs from the identity only by -1 over padding gives the same results, while a
+    state has more real residues than the model has neighbours.
+  - In `mbr_rerank`, a position a state does not have adds the same amount to every
+    standard-residue candidate.
+- **`incremental="force"` refuses a non-identity `state_position_map`** instead of returning wrong
+  logits.
+- **Fused multi-state sampling uses `decoding_order_fn`.** It was ignored. Giving it together with
+  a `wave` is refused.
 
 ## 0.6.2 (2026-12-10)
 

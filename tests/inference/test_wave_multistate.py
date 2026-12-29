@@ -13,10 +13,16 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax import export as jax_export
 from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
 
 from aminx.inference.bundle_builder import build_inference_bundle, with_neighbor_coloring
-from aminx.inference.decode.autoregressive import AutoregressiveDecode, _wave_holds_neighbors
+from aminx.inference.decode.autoregressive import (
+  INVALID_TOKEN,
+  AutoregressiveDecode,
+  _wave_holds_neighbors,
+)
+from aminx.inference.decode.mode import AutoregressiveConfig
 from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import make_stage_set
 from aminx.inference.schedule_selector import (
@@ -313,3 +319,81 @@ def test_the_check_masks_by_the_row_that_reads() -> None:
   assert not _guard([CONFLICT_IN_ROW_0, CLEAN], [[0, 1, 1, 1], [1] * 4])
   # A present row reads a masked neighbor, which the model's kNN can select.
   assert _guard([CONFLICT_IN_ROW_0, CLEAN], [[1, 0, 1, 1], [1] * 4])
+
+
+def _export_case(model: Aminx, *, schedule_neighbors: int, failed_check: str | None = None):  # noqa: ANN202
+  """A decode of (encoding, bundle) with every array an input, as ``jax.export`` sees it."""
+  coords = _structure(np.arange(LENGTH), 1)[None]
+  bundle, config = _bundle(coords, schedule="chromatic", schedule_k_neighbors=schedule_neighbors)
+  assert bundle.wave.group_ids.shape[1] > 1, "the case needs several groups in a wave"
+  encoded = make_encode_fn(model, use_rolling_state=False)(bundle, jax.random.PRNGKey(3), config)
+  decode = AutoregressiveDecode(
+    model=model,
+    state_iterator=VmapIterator(),
+    wave_iterator=JaxScanIterator(),
+    wave_carry=CarryShape(name="sequence", shape=(LENGTH,), dtype=jnp.int32),
+    **({} if failed_check is None else {"failed_check": failed_check}),
+  )
+  stage_set = make_stage_set("arithmetic_mean", state_weights=bundle.conditioning.state_weights)
+  arrays, static = eqx.partition((encoded, bundle), eqx.is_array)
+  leaves, tree = jax.tree.flatten(arrays)
+
+  def run(*values):  # noqa: ANN002, ANN202
+    enc, traced_bundle = eqx.combine(jax.tree.unflatten(tree, values), static)
+    out = decode(
+      key=jax.random.PRNGKey(7), enc=enc, bundle=traced_bundle, config=config, stage_set=stage_set,
+    )
+    return out.sequence, out.logits
+
+  return run, leaves
+
+
+def _reloaded(run, leaves):  # noqa: ANN001, ANN202
+  pytest.importorskip("flatbuffers", reason="jax.export serialisation needs flatbuffers")
+  blob = jax_export.export(jax.jit(run))(*leaves).serialize()
+  return [np.asarray(x) for x in jax_export.deserialize(blob).call(*leaves)]
+
+
+def test_a_marking_decoder_has_no_host_callback(model: Aminx) -> None:
+  run, leaves = _export_case(
+    model, schedule_neighbors=MODEL_K, failed_check="mark_output_caller_must_check",
+  )
+  # Writing out the program is where a host callback is refused.
+  assert jax_export.export(jax.jit(run))(*leaves).mlir_module()
+
+
+def test_a_multi_group_wave_survives_export(model: Aminx) -> None:
+  run, leaves = _export_case(
+    model, schedule_neighbors=MODEL_K, failed_check="mark_output_caller_must_check",
+  )
+  want_run, _ = _export_case(model, schedule_neighbors=MODEL_K, failed_check="raise")
+  want_sequence, want_logits = (np.asarray(x) for x in want_run(*leaves))
+  sequence, logits = _reloaded(run, leaves)
+  np.testing.assert_array_equal(sequence, want_sequence)
+  np.testing.assert_allclose(logits, want_logits, rtol=0, atol=1e-5)
+  assert (sequence >= 0).all()
+
+
+def test_a_bad_wave_is_marked_after_reload(model: Aminx) -> None:
+  run, leaves = _export_case(
+    model, schedule_neighbors=1, failed_check="mark_output_caller_must_check",
+  )
+  sequence, logits = _reloaded(run, leaves)
+  assert (sequence == INVALID_TOKEN).all()
+  assert np.isnan(logits).all()
+
+
+def test_the_default_still_raises_and_cannot_be_serialised(model: Aminx) -> None:
+  bad, leaves = _export_case(model, schedule_neighbors=1)
+  with pytest.raises(Exception, match="model neighbours"):
+    jax.block_until_ready(jax.jit(bad)(*leaves))
+  good, leaves = _export_case(model, schedule_neighbors=MODEL_K)
+  with pytest.raises(NotImplementedError, match="host_callbacks"):
+    jax_export.export(jax.jit(good))(*leaves).mlir_module()
+  assert AutoregressiveConfig().failed_check == "raise"
+
+
+def test_an_unknown_failed_check_value_is_refused(model: Aminx) -> None:
+  with pytest.raises(ValueError, match="failed_check"):
+    _export_case(model, schedule_neighbors=MODEL_K, failed_check="off")
+

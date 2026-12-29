@@ -83,6 +83,10 @@ class AutoregressiveConfig:
       unless JAX differentiates it and then runs ``lax.scan``; ``inference_only`` is
       ignored. Experimental: needs xtrax with ``xtrax.intent`` (raises ImportError
       otherwise).
+  failed_check : {"raise", "mark_output_caller_must_check"}, default "raise"
+      What a failed data-dependent check does. The second value is for ``jax.export``: nothing
+      is raised, tokens become -128 and logits NaN, and **the caller must check** for them.
+      See ``AutoregressiveDecode``.
 
   """
 
@@ -90,6 +94,7 @@ class AutoregressiveConfig:
   incremental: Literal["auto", "off", "force"] = "auto"
   max_positions_per_wave: int | None = None
   intent_loop: bool = False
+  failed_check: Literal["raise", "mark_output_caller_must_check"] = "raise"
 
 
 @dataclass(frozen=True)

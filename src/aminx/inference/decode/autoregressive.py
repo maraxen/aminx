@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import equinox as eqx
 import jax
@@ -67,6 +67,19 @@ except ImportError:
 #:
 #: Any position still holding this value after a completed decode was never scheduled.
 UNDRAWN_TOKEN = -1
+#: Token written over the whole result when a check fails under
+#: ``failed_check="mark_output_caller_must_check"``. Fits in int8, and is neither a residue nor
+#: ``UNDRAWN_TOKEN``.
+INVALID_TOKEN = -128
+_FailedCheck = Literal["raise", "mark_output_caller_must_check"]
+_WAVE_REFUSAL = (
+  "A wave of this schedule holds model neighbours, or the states are not in one numbering "
+  "(state_position_map). Build the schedule with at least the model's k_neighbors, or "
+  "decode one tie group per wave."
+)
+_FORCE_REFUSAL = (
+  'incremental="force" needs an identity state_position_map; use incremental="auto" or "off".'
+)
 
 _N_TOKENS = 21
 
@@ -537,7 +550,8 @@ class AutoregressiveDecode(eqx.Module):
       ``incremental="force"`` skips the runtime ``can_increment`` check and therefore
       **requires** an identity ``state_position_map`` (as well as consistent ``ar_mask``
       and sufficient ``max_positions_per_wave``); passing a gapped/non-identity
-      ``state_position_map`` with ``incremental="force"`` produces incorrect logits.
+      ``state_position_map`` with ``incremental="force"`` is refused: ``ValueError`` when the
+      map is concrete, otherwise as ``failed_check`` says.
   max_positions_per_wave : int | None = eqx.field(static=True, default=None)
       Static capacity floor for the incremental path's per-wave position slab.
       Schedules produced by ``WaveScheduleBundle.from_decoding_order`` (via
@@ -546,6 +560,13 @@ class AutoregressiveDecode(eqx.Module):
       >= 2, callers must set ``max_positions_per_wave >= max_tie_group_size`` (wired
       on host by ``make_inference_plan`` and ``sample_multistate_poe_bead``);
       otherwise ``incremental="auto"`` falls back to ``run_full()``.
+  failed_check : str = eqx.field(static=True, default="raise")
+      What happens when a check that depends on traced data fails (a multi-group wave holding
+      model neighbours; ``incremental="force"`` with a non-identity map). ``"raise"`` raises at
+      run time through a host callback, which ``jax.export`` cannot serialise.
+      ``"mark_output_caller_must_check"`` adds no callback, for export: **nothing is raised**;
+      every token becomes ``INVALID_TOKEN`` (-128) and every logit NaN, and the caller must
+      check for them before using the result.
   intent_loop : bool = eqx.field(static=True)
       When True, the wave axis is ``xtrax.intent.loop``: a single ``while_loop``
       undifferentiated and ``lax.scan`` under differentiation, so it is safe on
@@ -578,6 +599,7 @@ class AutoregressiveDecode(eqx.Module):
   incremental: str = eqx.field(static=True, default="auto")
   max_positions_per_wave: int | None = eqx.field(static=True, default=None)
   intent_loop: bool = eqx.field(static=True, default=False)
+  failed_check: _FailedCheck = eqx.field(static=True, default="raise")
 
   def __check_init__(self) -> None:
     """Refuse ``intent_loop=True`` when the installed xtrax has no ``xtrax.intent``.
@@ -586,8 +608,16 @@ class AutoregressiveDecode(eqx.Module):
     ------
     ImportError
         ``intent_loop`` is True and ``xtrax.intent`` could not be imported.
+    ValueError
+        ``failed_check`` is not one of its two values.
 
     """
+    if self.failed_check not in ("raise", "mark_output_caller_must_check"):
+      msg = (
+        'failed_check must be "raise" or "mark_output_caller_must_check", '
+        f"got {self.failed_check!r}"
+      )
+      raise ValueError(msg)
     if self.intent_loop and _intent_loop is None:
       msg = (
         "intent_loop=True needs xtrax.intent (xtrax after 0.4.1b3); the installed xtrax "
@@ -930,6 +960,16 @@ class AutoregressiveDecode(eqx.Module):
       and cond.bias.shape[-2] == L
       and cond.state_position_map.shape == (S, L)
     )
+    # (flag, message) for every check that can only be evaluated with the data.
+    refusals: list[tuple[jnp.ndarray, str]] = []
+    if bad_wave is not None:
+      refusals.append((bad_wave, _WAVE_REFUSAL))
+    if static_ok and self.incremental == "force":
+      position_map = cond.state_position_map
+      if isinstance(position_map, jax.core.Tracer):
+        refusals.append((jnp.any(position_map != jnp.arange(L)), _FORCE_REFUSAL))
+      elif np.any(np.asarray(position_map) != np.arange(L)):
+        raise ValueError(_FORCE_REFUSAL)
     if not static_ok:
       if self.incremental != "off" and logger.isEnabledFor(logging.DEBUG):
         logger.debug(
@@ -1132,14 +1172,9 @@ class AutoregressiveDecode(eqx.Module):
         )
         final_seq, logits_stack = jax.lax.cond(can_increment, run_incremental, run_full)
 
-    if bad_wave is not None:
-      final_seq, logits_stack = eqx.error_if(
-        (final_seq, logits_stack),
-        bad_wave,
-        "A wave of this schedule holds model neighbours, or the states are not in one numbering "
-        "(state_position_map). Build the schedule with at least the model's k_neighbors, or "
-        "decode one tie group per wave.",
-      )
+    if self.failed_check == "raise":
+      for flag, message in refusals:
+        final_seq, logits_stack = eqx.error_if((final_seq, logits_stack), flag, message)
 
     # 4. Per-position logits: each position takes its group's slot at the group's first
     # occurrence (O(L) gather; replaces a per-wave (L, G) scatter scan that was O(L^2)).
@@ -1151,6 +1186,11 @@ class AutoregressiveDecode(eqx.Module):
       logits_stack[safe_rank // max_groups_per_wave, safe_rank % max_groups_per_wave],
       0.0,
     )
+
+    if self.failed_check == "mark_output_caller_must_check" and refusals:
+      failed = jnp.any(jnp.stack([flag for flag, _ in refusals]))
+      final_seq = jnp.where(failed, INVALID_TOKEN, final_seq)
+      logits_final = jnp.where(failed, jnp.nan, logits_final)
 
     # 5. Return SampleResult
     return SampleResult(
