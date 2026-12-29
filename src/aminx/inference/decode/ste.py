@@ -368,6 +368,7 @@ class STEDecode(eqx.Module):
         present = _present_states(
           bundle.conditioning.state_position_map,
           stage_set if stage_set is not None else StageSet(),
+          bundle.conditioning.state_lengths,
         )
         next_logits_averaged = _tied_group_einsum_average(
           next_logits_expanded,

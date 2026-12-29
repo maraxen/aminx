@@ -112,6 +112,7 @@ def build_inference_bundle(
   tie_weights: jax.Array | None = None,
   state_position_map: jax.Array | None = None,
   state_weights: jax.Array | None = None,
+  state_lengths: jax.Array | None = None,
   ligand_coords: jax.Array | None = None,
   ligand_atom_types: jax.Array | None = None,
   ligand_mask: jax.Array | None = None,
@@ -402,7 +403,14 @@ def build_inference_bundle(
       msg = f"tie_weights has shape {tie_weights.shape}; expected ({seq_len},)"
       raise ValueError(msg)
 
+  if state_lengths is not None:
+    state_lengths = jnp.asarray(state_lengths, dtype=jnp.int32)
+    if state_lengths.shape != (num_states,):
+      msg = f"state_lengths has shape {state_lengths.shape}; expected ({num_states},)"
+      raise ValueError(msg)
+
   cond = ConditioningBundle(
+    state_lengths=state_lengths,
     tie_weights=tie_weights,
     fixed_mask=fixed_mask if fixed_mask is not None else jnp.zeros(seq_len),
     fixed_tokens=fixed_tokens if fixed_tokens is not None else jnp.zeros(seq_len, dtype=jnp.int32),

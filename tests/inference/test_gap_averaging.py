@@ -13,6 +13,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
 from typer.testing import CliRunner
 from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
@@ -24,6 +25,7 @@ from aminx.inference.decode._base import _ConditionalDecodeBase
 from aminx.inference.decode._kernel import _tied_group_einsum_average
 from aminx.inference.decode.autoregressive import AutoregressiveDecode, _fuse_one_group
 from aminx.inference.decode.conditional import ConditionalDecode
+from aminx.inference.decode.ste import STEDecode
 from aminx.inference.decode.unconditional import UnconditionalDecode
 from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import TieGroupLogsumexpMean, make_stage_set
@@ -317,3 +319,27 @@ def test_the_score_helper_passes_the_setting_on() -> None:
     for value in ("present_states", "all_states")
   }
   assert not np.allclose(nll["present_states"], nll["all_states"])
+
+
+def test_the_straight_through_tie_average_leaves_out_a_position_no_state_has(model: Aminx) -> None:
+  """Product fusion is the same under both settings, so only the optimiser's average can differ."""
+  spm = np.tile(np.arange(LENGTH, dtype=np.int32), (2, 1))
+  spm[:, LENGTH - 1] = -1
+  ties = np.arange(LENGTH, dtype=np.int32)
+  ties[LENGTH - 1] = ties[LENGTH - 2]
+  bundle, config = _bundle(
+    np.zeros(LENGTH, np.int64), "score_conditional", spm, tie_group_map=jnp.asarray(ties),
+  )
+  ste = STEDecode(
+    inner=ConditionalDecode(model=model, state_iterator=VmapIterator()),
+    iterations=3,
+    optimizer=optax.adam(1.0),
+  )
+  logits = {}
+  for setting in ("present_states", "all_states"):
+    stage_set = make_stage_set(
+      "product", state_weights=bundle.conditioning.state_weights, gap_averaging=setting,
+    )
+    logits[setting] = np.asarray(ste(jax.random.PRNGKey(0), bundle, config, 1.0, stage_set)[2])
+  # The tied pair takes the held position's own value, not the average with the unheld one.
+  assert not np.allclose(logits["present_states"][LENGTH - 2], logits["all_states"][LENGTH - 2])

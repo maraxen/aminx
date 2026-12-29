@@ -158,6 +158,9 @@ class ConditioningBundle(eqx.Module):
   # Present only for tie_combination="weighted_mean": tied positions then combine by
   # aminx.inference.logits.tie_weighted_mean instead of the stage set's product of experts.
   tie_weights: Float[Array, " L"] | None = None
+  # Each state's length before padding, where the caller knows it: the means over states and ties
+  # then count a padded position as absent from that state. None: only -1 in the map does.
+  state_lengths: Int[Array, "S"] | None = None
 
 
 class LigandBundle(eqx.Module):

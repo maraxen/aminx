@@ -96,6 +96,7 @@ from aminx.run.spec import mpnn_temperatures
 from aminx.tiling.axes import N_SAMPLES, N_STATES
 from aminx.tiling.dispatch import make_axis_dispatch
 from aminx.tiling.planner import plan_axis_strategy
+from aminx.utils.reference_frame import unpadded_lengths
 
 if TYPE_CHECKING:
   from jaxtyping import Array, Float, Int, PRNGKeyArray
@@ -520,6 +521,7 @@ def sample_multistate_poe_bead(
     tie_weights=spec_tie_weights(spec, seq_len),
     state_weights=state_weights,
     state_position_map=state_position_map,
+    state_lengths=unpadded_lengths(batched_ensemble.atom_mask),
     ligand_coords=ligand_context["Y"],
     ligand_atom_types=ligand_context["Y_t"],
     ligand_mask=ligand_context["Y_m"],

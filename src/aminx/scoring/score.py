@@ -238,6 +238,7 @@ def make_score_fn(
     ligand_mask: jax.Array | None = None,
     noise_key: jax.Array | None = None,
     gap_averaging: str | None = None,
+    state_lengths: jax.Array | None = None,
     **kwargs,  # Accept but ignore extra kwargs (e.g., _k_neighbors for backward compat)
   ) -> tuple[jax.Array, jax.Array, jax.Array]:
 
@@ -294,6 +295,7 @@ def make_score_fn(
       tie_group_map=tie_group_map,
       state_position_map=state_position_map,
       state_weights=state_weights,
+      state_lengths=state_lengths,
       bias=bias,
       ligand_coords=ligand_coords,
       ligand_atom_types=ligand_atom_types,
@@ -711,6 +713,7 @@ def score(
   ligand_atom_types: jax.Array | None = None,
   ligand_mask: jax.Array | None = None,
   gap_averaging: str | None = None,
+  state_lengths: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
   """Score a sequence on a structure using the default scoring function.
 
@@ -747,6 +750,8 @@ def score(
       ligand_mask: Ligand atom mask.
       gap_averaging: What a mean does where a state lacks a position: ``"present_states"``
           (default) or ``"all_states"``.
+      state_lengths: ``(S,)`` length of each state before padding. Without it a padded
+          position counts as present, since the mask cannot tell it from an unresolved residue.
 
   Returns:
       Tuple of (masked average score, logits, decoding order).
@@ -776,5 +781,6 @@ def score(
       ligand_atom_types=ligand_atom_types,
       ligand_mask=ligand_mask,
       gap_averaging=gap_averaging,
+      state_lengths=state_lengths,
     ),
   )

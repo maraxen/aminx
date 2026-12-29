@@ -163,8 +163,9 @@ class ConditionalDecode(_ConditionalDecodeBase):
       # weighted_mean adds the bias after the mean over tied positions.
       bias=cond.bias if cond.tie_weights is None else jnp.zeros_like(cond.bias),
       state_position_map=cond.state_position_map,
+      state_lengths=cond.state_lengths,
     )
-    present = _present_states(cond.state_position_map, stage_set)
+    present = _present_states(cond.state_position_map, stage_set, cond.state_lengths)
     return self._apply_tie_group_fuse(
       fused_states,
       stage_set,

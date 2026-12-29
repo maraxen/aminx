@@ -56,8 +56,11 @@
   scoring alike; `gap_averaging="all_states"` gives the earlier means, byte for byte on the
   conditional and autoregressive routes (the unconditional route also changes by the next entry).
   `product` and product-of-experts ties are unchanged, and a map without -1 gives the same means. A custom `logit_transform` is not told which states are present.
-  - A state is absent only where the map says -1. With an identity map over structures of unequal
-    length, a shorter state's padded positions still enter the average.
+  - A shorter state's padded positions count as absent too, with or without a map; an unresolved
+    residue inside a structure's length counts as before. `score` and fused sampling read each
+    structure's length from its atoms. A caller building from raw arrays passes `state_lengths`
+    (`build_inference_bundle`, `score`, `score_sequence`), since the mask alone cannot tell
+    padding from an unresolved residue. A position that is padding in every state is unchanged.
 - **Unconditional logits follow `state_position_map`.** This route fused states by raw index
   whatever the map said.
 - **The score and integer `tied_positions` use the reference order when the first state is stored

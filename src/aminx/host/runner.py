@@ -71,7 +71,7 @@ from aminx.run.specs import (
   ScoringSpecification,
   SidechainPackSpecification,
 )
-from aminx.utils.reference_frame import reference_residue_mask
+from aminx.utils.reference_frame import reference_residue_mask, unpadded_lengths
 
 # Families whose dispatch REQUIRES a registered FamilyDriver. The stock MPNN path
 # cannot serve these, so a missing driver is an error, never a silent fallback.
@@ -2590,6 +2590,7 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
   # before entering JAX, the same exemption generate_multistate_conditional_logits.py's
   # own docstring gives its result-writing loop.
   all_coords, all_mask, all_residue_index, all_chain_index = [], [], [], []
+  all_lengths: list[int] = []
   structure_ids: list[str] = []
   canonical_structure_ids = _canonical_structure_ids_for_spec(spec)
   structure_offset = 0
@@ -2606,6 +2607,8 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
       all_mask.append(batched_ensemble.mask[struct_idx])
       all_residue_index.append(batched_ensemble.residue_index[struct_idx])
       all_chain_index.append(batched_ensemble.chain_index[struct_idx])
+    lengths = unpadded_lengths(batched_ensemble.atom_mask)
+    all_lengths.extend([] if lengths is None else lengths.tolist())
     structure_ids.extend(batch_structure_ids)
     structure_offset += batch_size
 
@@ -2626,6 +2629,9 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
   stacked_residue_index = jnp.stack(all_residue_index, axis=0)
   stacked_chain_index = jnp.stack(all_chain_index, axis=0)
   struct_len = stacked_coords.shape[1]
+  state_lengths = (
+    jnp.asarray(all_lengths, dtype=jnp.int32) if len(all_lengths) == n_states else None
+  )
 
   # Pad every sequence to struct_len (host-side, static shapes, no JAX computation
   # yet) so the candidate axis below is genuinely homogeneous -- a precondition for
@@ -2696,6 +2702,7 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
         stacked_residue_index,
         stacked_chain_index,
         state_position_map=state_position_map,
+        state_lengths=state_lengths,
         multi_state_strategy=spec.multi_state_strategy,
         multi_state_temperature=spec.multi_state_temperature,
         gap_averaging=spec.gap_averaging,

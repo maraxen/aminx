@@ -115,11 +115,20 @@ def _project_logits(
 def _present_states(
   state_position_map: jnp.ndarray | None,
   stage_set: Any,  # noqa: ANN401
+  state_lengths: jnp.ndarray | None = None,
 ) -> jnp.ndarray | None:
-  """``(S, L)`` which states have each reference position, or ``None`` if that is not used."""
+  """``(S, L)`` which states have each reference position, or ``None`` if that is not used.
+
+  A state lacks a position where its map says -1 or, given ``state_lengths``, where the map
+  points into its padding. A position that is padding in every state is left as it is.
+  """
   if state_position_map is None or stage_set.gap_averaging == "all_states":
     return None
-  return state_position_map >= 0
+  mapped = state_position_map >= 0
+  if state_lengths is None:
+    return mapped
+  inside = mapped & (state_position_map < state_lengths[:, None])
+  return inside | jnp.all(mapped & ~inside, axis=0, keepdims=True)
 
 
 def _fuse_states(

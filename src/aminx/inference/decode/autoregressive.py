@@ -919,7 +919,11 @@ class AutoregressiveDecode(eqx.Module):
             if cond.tie_weights is not None
             else None
           ),
-          present=_present_states(cond.state_position_map, stage_set) if mapped else None,
+          present=(
+            _present_states(cond.state_position_map, stage_set, cond.state_lengths)
+            if mapped
+            else None
+          ),
         )
 
         # Groups within a wave are disjoint (by construction of a valid
@@ -1170,7 +1174,9 @@ class AutoregressiveDecode(eqx.Module):
             pssm_bias_flag=cond.pssm_bias_flag,
             pssm_log_odds_flag=cond.pssm_log_odds_flag,
             tie_weights=cond.tie_weights[positions] if cond.tie_weights is not None else None,
-            present=_present_states(cond.state_position_map[:, positions], stage_set),
+            present=_present_states(
+              cond.state_position_map[:, positions], stage_set, cond.state_lengths,
+            ),
           )
           token_grid = jnp.where(mask_group, final_token[:, None], 0)  # (G, B)
           covered = jnp.any(mask_group, axis=0)

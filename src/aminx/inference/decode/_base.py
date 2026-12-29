@@ -92,6 +92,7 @@ class _ConditionalDecodeBase(eqx.Module, abc.ABC):
     stage_set: StageSet,
     bias: jnp.ndarray | None = None,
     state_position_map: jnp.ndarray | None = None,
+    state_lengths: jnp.ndarray | None = None,
   ) -> jnp.ndarray:
     """Apply logit fusion via stage_set.logit_transform.
 
@@ -114,6 +115,9 @@ class _ConditionalDecodeBase(eqx.Module, abc.ABC):
         residue across states, not the same raw array index. None (or a
         single-state (L, V) input) skips realignment -- pre-fix behavior.
 
+    state_lengths : ndarray | None, default None
+        Each state's length before padding, shape (S,).
+
     Returns
     -------
     ndarray
@@ -129,7 +133,7 @@ class _ConditionalDecodeBase(eqx.Module, abc.ABC):
 
     # logit_transform signature: (S, L, V) + (L, V) -> (L, V)
     present = (
-      _present_states(state_position_map, stage_set)
+      _present_states(state_position_map, stage_set, state_lengths)
       if logits.ndim == _MULTI_STATE_NDIM
       else None
     )

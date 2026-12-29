@@ -127,7 +127,11 @@ class UnconditionalDecode(eqx.Module):
 
     # Fuse across states: (S, L, V) -> (L, V), aligned by the position map as the other routes are.
     return self._apply_logit_transform(
-      logits_stack, stage_set, bias=cond.bias, state_position_map=cond.state_position_map,
+      logits_stack,
+      stage_set,
+      bias=cond.bias,
+      state_position_map=cond.state_position_map,
+      state_lengths=cond.state_lengths,
     )
 
   @staticmethod
@@ -136,6 +140,7 @@ class UnconditionalDecode(eqx.Module):
     stage_set: StageSet,
     bias: jnp.ndarray | None = None,
     state_position_map: jnp.ndarray | None = None,
+    state_lengths: jnp.ndarray | None = None,
   ) -> jnp.ndarray:
     """Align states to the reference frame and fuse them.
 
@@ -149,6 +154,8 @@ class UnconditionalDecode(eqx.Module):
         Optional position-specific bias. Shape (L, V).
     state_position_map : ndarray | None, default None
         Per-state gather index into the reference frame, shape (S, L).
+    state_lengths : ndarray | None, default None
+        Each state's length before padding, shape (S,).
 
     Returns
     -------
@@ -163,7 +170,7 @@ class UnconditionalDecode(eqx.Module):
     present = None
     if state_position_map is not None and logits.ndim == 3:
       logits = _realign_states_to_reference(logits, state_position_map)
-      present = _present_states(state_position_map, stage_set)
+      present = _present_states(state_position_map, stage_set, state_lengths)
 
     # logit_transform signature: (S, L, V) + (L, V) -> (L, V)
     return _fuse_states(stage_set.logit_transform, logits, bias, present)

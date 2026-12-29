@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
+import numpy as np
 
 if TYPE_CHECKING:
   from jaxtyping import Array, Float, Int
@@ -32,3 +33,24 @@ def reference_residue_mask(
     0,
   )
   return jnp.where(state_position_map[0] >= 0, here[0], jnp.max(here, axis=0)).astype(mask.dtype)
+
+
+def unpadded_lengths(atom_mask: object) -> np.ndarray | None:
+  """``(S,)`` length of each structure in a padded batch, from its atom mask.
+
+  Padding and an unresolved residue both have ``mask == 0``. A parsed residue has at least one
+  atom, and a padded row has none, so a structure ends at its last residue with an atom.
+  ``None`` if there is no atom mask to read.
+
+  Parameters
+  ----------
+  atom_mask : array, shape (S, L, A) or (S, L), or None
+      Per-atom presence, padded to a common length.
+  """
+  if atom_mask is None:
+    return None
+  atoms = np.asarray(atom_mask)
+  held = atoms.reshape(atoms.shape[0], atoms.shape[1], -1).any(axis=2)
+  return np.where(held.any(axis=1), held.shape[1] - np.argmax(held[:, ::-1], axis=1), 0).astype(
+    np.int32,
+  )
