@@ -1008,3 +1008,24 @@ def test_base_spec_interactions_poe_batch_size_driver_num_samples_and_cross_fami
   assert matched_spec.fixed_group == "triad_a"
   assert matched_spec.fixed_mask is not None
 
+
+
+# ---------------------------------------------------------------------------
+# altloc: xtrax decides reuse from its own hash of the row parameters
+# ---------------------------------------------------------------------------
+
+
+def test_explicit_altloc_in_parameters_gives_new_row_identities() -> None:
+  """An ``altloc`` written into ``parameters`` sets a row apart from one that never said it."""
+  base = {"temperature": 0.2, "backbone_noise": 0.0, "max_length": 32}
+  silent = plan_campaign(_single_state_campaign_spec(parameters=base))
+  said = plan_campaign(_single_state_campaign_spec(parameters={**base, "altloc": "first"}))
+  for old, new in zip(silent.rows, said.rows, strict=True):
+    assert old.input_hash != new.input_hash
+    assert old.manifest_row_hash != new.manifest_row_hash
+    assert spec_from_xtrax_row(new).altloc == "first"
+
+  # ``base_spec`` reaches the computation but not xtrax's hashes, so it cannot set rows apart.
+  other = SamplingSpecification(inputs=["x.pdb"], altloc="occupancy")
+  assert spec_from_xtrax_row(silent.rows[0], base_spec=other).altloc == "occupancy"
+  assert spec_from_xtrax_row(silent.rows[0]).altloc == "first"

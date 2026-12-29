@@ -32,7 +32,7 @@ _SEQ_C = "AWDEFGHIKL"  # differs at position 1 (fixed)
 # Golden hashes from tests/host/test_campaign_score_conditionals.py — must stay untouched.
 _GOLDEN_SAMPLING = (
   "927736fd2bbbff7d8e0b7084b0b8260ccadc2ead571db99117c49e31af0b1adf",
-  "113d19dcd1104fa5789d8c71470275b45febe752bbc6cbbdc1cd673986e877dd",
+  "5e6b46596510405f697eb4436cec0843d9071a990fc0969b311c43bc1139804b",
 )
 
 

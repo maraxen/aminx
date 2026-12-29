@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections.abc import Sequence
@@ -21,11 +22,13 @@ from proxide.ops.dataset import create_protein_dataset
 from xtrax import jax_cache
 
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, FAMILY_DRIVERS, validate_model_family
+from aminx.io.altloc import altloc_resolved_inputs
 from aminx.io.charmm import normalized_charmm_inputs
 from aminx.io.parsing.dispatch import (
   MODIFIED_RESIDUE_TYPING,
   require_modified_residue_typing_support,
 )
+from aminx.io.residue_reading import finish_dataset, reading_resolved_inputs
 from aminx.io.weights import family_checkpoints, load_model, resolve_family_checkpoint
 from aminx.run.resources import proxide_dataset_resource_kwargs
 
@@ -62,7 +65,7 @@ def _proxide_parse_kwargs(spec: Specs) -> dict[str, object]:
   return {
     "chain_id": spec.chain_id,
     "model": spec.model,
-    "altloc": spec.altloc,
+    "altloc": "all" if spec.altloc == "last" else spec.altloc,
     "topology": spec.topology,
     "modified_residue_typing": MODIFIED_RESIDUE_TYPING,
   }
@@ -168,10 +171,29 @@ def prep_protein_stream_and_model(
   """
   parse_kwargs = _proxide_parse_kwargs(spec)
   ram_mb, workers, buf = proxide_dataset_resource_kwargs(spec, context="inference")
-  with normalized_charmm_inputs(
-    _loader_inputs(spec.inputs),
-    chain_id=parse_kwargs.get("chain_id"),
-  ) as (loader_inputs, norm_chain_id):
+  # proxide's loader ignores ``altloc``, so alternates are resolved in the text it reads.
+  # A preprocessed input is an array record, not a structure file.
+  altloc = "last" if spec.use_preprocessed else spec.altloc
+  reading = spec.residue_reading
+  sources: dict[str, str] = {}
+  with (
+    reading_resolved_inputs(
+      _loader_inputs(spec.inputs),
+      parse_kwargs.get("chain_id"),
+      reading,
+      sources,
+    ) as (read_inputs, read_chain_id),
+    # The original does not normalise CHARMM names, so that reading does not either.
+    (
+      normalized_charmm_inputs(read_inputs, chain_id=read_chain_id, sources=sources)
+      if reading == "unknown"
+      else contextlib.nullcontext((read_inputs, read_chain_id))
+    ) as (normalized_inputs, normalized_chain_id),
+    altloc_resolved_inputs(normalized_inputs, normalized_chain_id, altloc, sources) as (
+      loader_inputs,
+      norm_chain_id,
+    ),
+  ):
     if norm_chain_id is not parse_kwargs.get("chain_id"):
       parse_kwargs = {**parse_kwargs, "chain_id": norm_chain_id}
     protein_iterator = create_protein_dataset(
@@ -195,6 +217,7 @@ def prep_protein_stream_and_model(
       max_workers=workers,
       max_buffer_size=buf,
     )
+    protein_iterator = finish_dataset(protein_iterator, reading, sources)
   local_ckpt = None
   if spec.model_local_path is not None:
     local_ckpt = str(spec.model_local_path)
