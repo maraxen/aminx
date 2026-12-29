@@ -40,6 +40,7 @@ from aminx.types.bundles import EncoderOutput, InferenceBundle
 from aminx.types.configs import InferenceConfig
 from aminx.types.stages import StageSet
 from aminx.utils.sampling_support import exclude_x_logits
+from aminx.utils.ties import last_member, tie_weighted_mean
 
 if TYPE_CHECKING:
   from aminx.types.bundles import ConditioningBundle, WaveScheduleBundle
@@ -170,6 +171,7 @@ def _fuse_one_group(
   logits: jnp.ndarray,
   mask_group: jnp.ndarray,
   tie_group_fuse: Callable | None,
+  tie_weights: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
   """Average per-position `logits` (L, 21) over one group's boolean mask (L,).
 
@@ -177,6 +179,9 @@ def _fuse_one_group(
   slot), so callers can safely combine results across the G axis (e.g. via
   einsum) without NaN propagation from 0 * (-inf).
   """
+  if tie_weights is not None:
+    return tie_weighted_mean(logits, mask_group, tie_weights)
+
   if tie_group_fuse is not None:
     fused = tie_group_fuse(logits, mask_group).reshape((21,))
     return jnp.where(jnp.any(mask_group), fused, 0.0)
@@ -251,6 +256,7 @@ def _fuse_and_sample(
   pssm_multi: jnp.ndarray | float = 0.0,
   pssm_bias_flag: bool = False,
   pssm_log_odds_flag: bool = False,
+  tie_weights: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
   """Fuse states, average tied positions, sample one token per group slot.
 
@@ -270,6 +276,9 @@ def _fuse_and_sample(
       Fixed-position override for the same N positions.
   group_id : (G,)
       Tie-group id per slot (seeds each slot's sampling key).
+  tie_weights : (N,), optional
+      When given, a group combines by ``tie_weighted_mean`` and the bias of its highest-index
+      member is added after the mean, so a negative weight never flips the sign of a bias.
 
   Returns
   -------
@@ -301,11 +310,14 @@ def _fuse_and_sample(
 
   # Per-group logit averaging (tied positions within each group slot).
   avg_stored = jax.vmap(
-    lambda mg: _fuse_one_group(stored_logits, mg, stage_set.tie_group_fuse),
+    lambda mg: _fuse_one_group(stored_logits, mg, stage_set.tie_group_fuse, tie_weights),
   )(mask_group)  # (G, 21)
-  avg_sampling = jax.vmap(
-    lambda mg: _fuse_one_group(sampling_logits, mg, stage_set.tie_group_fuse),
-  )(mask_group)  # (G, 21)
+  if tie_weights is None:
+    avg_sampling = jax.vmap(
+      lambda mg: _fuse_one_group(sampling_logits, mg, stage_set.tie_group_fuse),
+    )(mask_group)  # (G, 21)
+  else:
+    avg_sampling = avg_stored + cond_bias[jax.vmap(last_member)(mask_group)]
   # Support rule (debt #2660): upstream LigandMPNN samples 20 columns, so X is never drawn.
   # The stored logits above stay unmasked; only the draw below uses the masked copy.
   avg_sampling = exclude_x_logits(avg_sampling)
@@ -832,6 +844,11 @@ class AutoregressiveDecode(eqx.Module):
           pssm_multi=cond.pssm_multi,
           pssm_bias_flag=cond.pssm_bias_flag,
           pssm_log_odds_flag=cond.pssm_log_odds_flag,
+          tie_weights=(
+            _align_pos_array(cond.tie_weights, spm_row, ref_len)
+            if cond.tie_weights is not None
+            else None
+          ),
         )
 
         # Groups within a wave are disjoint (by construction of a valid
@@ -1062,6 +1079,7 @@ class AutoregressiveDecode(eqx.Module):
             pssm_multi=cond.pssm_multi,
             pssm_bias_flag=cond.pssm_bias_flag,
             pssm_log_odds_flag=cond.pssm_log_odds_flag,
+            tie_weights=cond.tie_weights[positions] if cond.tie_weights is not None else None,
           )
           token_grid = jnp.where(mask_group, final_token[:, None], 0)  # (G, B)
           covered = jnp.any(mask_group, axis=0)

@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO, cast
 
+import numpy as np
+
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, ModelFamily, validate_model_family
 from aminx.io.proxide_fetch import InputResolutionError
 from aminx.io.weights import family_checkpoints, get_topology_for_checkpoint
@@ -317,6 +319,12 @@ class RunSpecification:
   tied_positions: Sequence[tuple[int, int]] | TiedPositionMode = None
   pass_mode: Literal["inter", "intra"] = "intra"  # noqa: S105
   tie_group_map: ArrayLike | None = None
+  # How tied positions combine. None (= "product_of_experts") sums their log-probabilities.
+  # "weighted_mean" is sum(w_i * logits_i) / group size, as the original ProteinMPNN
+  # tied_sample does with tied_beta; the bias of the highest-index member is added after it.
+  tie_combination: Literal["product_of_experts", "weighted_mean"] | None = None
+  # (L,) per-position weights for "weighted_mean" (default 1; negative allowed).
+  tie_weights: ArrayLike | None = None
   # Cross-state residue alignment for multistate PoE fusion (debt #572). Per-state
   # gather index into a shared reference frame, shape (S, L); -1 marks an indel.
   # See ConditioningBundle.state_position_map and utils.align.build_state_position_map.
@@ -352,6 +360,40 @@ class RunSpecification:
   def _resolve_family_defaults(self) -> None:
     """Family-specific field defaults. Sampling overrides this; the base is a no-op."""
     return
+
+  def _validate_tie_combination(self) -> None:
+    """Normalise ``tie_combination`` / ``tie_weights`` and refuse routes that would ignore them."""
+    mode = self.tie_combination
+    if mode not in (None, "product_of_experts", "weighted_mean"):
+      msg = f"tie_combination must be 'product_of_experts' or 'weighted_mean', got {mode!r}."
+      raise ValueError(msg)
+    if mode != "weighted_mean":
+      # The explicit default is stored as None, so it keeps the identity of an unset one.
+      object.__setattr__(self, "tie_combination", None)
+      if self.tie_weights is not None:
+        msg = "tie_weights requires tie_combination='weighted_mean'."
+        raise ValueError(msg)
+      return
+    unsupported = None
+    if type(self).__name__ not in ("SamplingSpecification", "ScoringSpecification"):
+      unsupported = type(self).__name__
+    elif self.model_family in DRIVER_MODEL_FAMILIES:
+      unsupported = f"model_family={self.model_family!r}"
+    elif getattr(self, "sampling_strategy", "temperature") == "straight_through":
+      unsupported = "sampling_strategy='straight_through'"
+    elif getattr(self, "average_node_features", False):
+      unsupported = "average_node_features=True"
+    elif type(self).__name__ == "ScoringSpecification" and self.multi_order_num_orders is None:
+      unsupported = "scoring without multi_order_num_orders"
+    if unsupported is not None:
+      msg = f"tie_combination='weighted_mean' is not supported for {unsupported}."
+      raise ValueError(msg)
+    if self.tie_weights is not None:
+      weights = np.asarray(self.tie_weights, dtype=np.float32)
+      if weights.ndim != 1 or not np.isfinite(weights).all():
+        msg = "tie_weights must be a 1-D array of finite numbers, one per position."
+        raise ValueError(msg)
+      object.__setattr__(self, "tie_weights", weights)
 
   def __post_init__(self) -> None:
     """Post-initialization processing and validation for tied-position logit averaging."""
@@ -542,6 +584,7 @@ class RunSpecification:
     if self.tied_positions is not None and self.tie_group_map is not None:
       msg = "Specify either tied_positions or tie_group_map, not both."
       raise ValueError(msg)
+    self._validate_tie_combination()
     if self.tied_positions in ("auto", "direct") and self.pass_mode != "inter":  # noqa: S105
       msg = (
         f"If tied_positions is '{self.tied_positions}', pass_mode must be 'inter'. "

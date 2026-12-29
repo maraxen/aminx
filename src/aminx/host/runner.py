@@ -1471,6 +1471,7 @@ def _score_multi_order(  # noqa: PLR0915
   imports stay isolated (guarded by ``tests/test_import_isolation.py``).
   """
   from aminx.scoring.multi_order import score_multi_order_average  # noqa: PLC0415
+  from aminx.utils.autoregression import spec_tie_weights  # noqa: PLC0415
 
   num_orders = int(cast("int", spec.multi_order_num_orders))
 
@@ -1637,6 +1638,8 @@ def _score_multi_order(  # noqa: PLR0915
     batch_keys = jnp.stack(flat_keys, axis=0).reshape(batch_size, n_candidates, -1)
     batch_noise_keys = jax.vmap(lambda idx: _score_noise_key(spec, idx))(jnp.arange(batch_size))
 
+    batch_tie_weights = spec_tie_weights(spec, work_len)
+
     def _run_structure_multi_order(
       struct_coords: jax.Array,
       struct_mask: jax.Array,
@@ -1650,6 +1653,7 @@ def _score_multi_order(  # noqa: PLR0915
       _stacked_sequences: jax.Array = stacked_sequences,
       _fixed_mask: jax.Array | None = batch_fixed_mask,
       _num_groups: int | None = batch_num_groups,
+      _tie_weights: jax.Array | None = batch_tie_weights,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
       ligand_kwargs = (
         {}
@@ -1683,6 +1687,7 @@ def _score_multi_order(  # noqa: PLR0915
             backbone_noise=noise_val,
             noise_key=noise_key,
             tie_group_map=struct_tie,
+            tie_weights=_tie_weights,
             num_groups=_num_groups,
             fixed_mask=_fixed_mask,
             multi_state_strategy=spec.multi_state_strategy,

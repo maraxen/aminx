@@ -145,6 +145,10 @@ _NON_JSON_ROOT_FIELDS = frozenset(
 # serialized fields do not already carry.
 _DERIVED_FIELDS = frozenset({"noise"})
 
+# Left out of the document when unset, so documents (and the hashes taken over them) are the
+# same as before these fields existed.
+_OMITTED_WHEN_NONE = frozenset({"tie_combination", "tie_weights"})
+
 # Current spec JSON document version. Legacy documents omit the key and still load.
 SPEC_JSON_SCHEMA_VERSION: Final[int] = 1
 
@@ -293,6 +297,8 @@ def run_specification_to_json_dict(spec: RunSpecification) -> dict[str, Any]:
       payload[f.name] = _options_to_json_value(getattr(spec, f.name), field_name=f.name)
       continue
     raw = getattr(spec, f.name)
+    if f.name in _OMITTED_WHEN_NONE and raw is None:
+      continue
     if f.name == "inputs":
       payload[f.name] = _ensure_jsonable_inputs(raw, f.name)
     else:
@@ -451,6 +457,7 @@ def _coerce_field_value(_cls: type[Any], field_name: str, value: Any) -> Any:
       return [tuple(int(a) for a in pair) for pair in value]  # type: ignore[return-value]
   if isinstance(value, list) and field_name in {
     "tie_group_map",
+    "tie_weights",
     "state_position_map",
     "structure_mapping",
     "bias",

@@ -443,6 +443,7 @@ def sample_multistate_poe_bead(
     _log_incremental_fallback_hints,
     _max_tie_group_size,
   )
+  from aminx.utils.autoregression import spec_tie_weights  # noqa: PLC0415
 
   tie_group_map = jnp.asarray(spec.tie_group_map) if spec.tie_group_map is not None else None
   if tie_group_map is None and getattr(spec, "tied_positions", None) is not None:
@@ -485,6 +486,7 @@ def sample_multistate_poe_bead(
     fixed_tokens=fixed_tokens,
     bias=bias,
     tie_group_map=tie_group_map,
+    tie_weights=spec_tie_weights(spec, seq_len),
     state_weights=state_weights,
     state_position_map=state_position_map,
     ligand_coords=ligand_context["Y"],

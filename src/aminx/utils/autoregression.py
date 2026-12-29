@@ -197,6 +197,26 @@ def resolve_tie_groups(
   return jnp.asarray(inverse, dtype=jnp.int32)
 
 
+def spec_tie_weights(spec: object, length: int) -> jnp.ndarray | None:
+  """``(length,)`` weights when ``spec.tie_combination == "weighted_mean"``, else ``None``.
+
+  A shorter ``spec.tie_weights`` is padded with 1. A longer one is refused: a weight would be
+  dropped.
+  """
+  if getattr(spec, "tie_combination", None) != "weighted_mean":
+    return None
+  given = getattr(spec, "tie_weights", None)
+  if given is None:
+    return jnp.ones((length,), dtype=jnp.float32)
+  weights = np.asarray(given, dtype=np.float32)
+  if weights.shape[0] > length:
+    if np.any(weights[length:] != 1.0):
+      msg = f"tie_weights has {weights.shape[0]} positions, more than the {length} decoded."
+      raise ValueError(msg)
+    weights = weights[:length]
+  return jnp.asarray(np.pad(weights, (0, length - weights.shape[0]), constant_values=1.0))
+
+
 def resolve_tie_groups_batch(
   spec: RunSpecification,
   batched_protein: Protein | object,

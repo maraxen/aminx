@@ -119,6 +119,9 @@ DIFFERENTIAL_PAIRS: dict[str, tuple[Any, Any]] = {
   "bias": (np.zeros((4, 21), dtype=np.float32), np.ones((4, 21), dtype=np.float32)),
   "tie_group_map": (np.zeros(4, dtype=np.int32), np.array([0, 0, 1, 1], dtype=np.int32)),
   "structure_mapping": (np.zeros(4, dtype=np.int32), np.arange(4, dtype=np.int32)),
+  # tie_weights needs tie_combination set with it; tests/inference/test_tie_weighted_mean.py
+  # plans it through the CLI.
+  "tie_combination": (None, "weighted_mean"),
   "multi_state_strategy": ("arithmetic_mean", "product"),
   "ligand_mpnn_use_side_chain_context": (False, True),
   "sidechain_conditioning": (False, True),

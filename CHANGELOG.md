@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **`tie_combination` and `tie_weights`** (specification, CLI, campaign plan, row and reuse
+  hashes): `weighted_mean` combines tied positions as `sum(w_i * l_i) / n`, weights may be
+  negative, and the bias of the highest-index member is added. The default stays
+  `product_of_experts`, and an unset mode leaves every identity unchanged.
+- `with_neighbor_coloring` recolours a wave schedule from the neighbours the encoder chose.
+
+### Fixed
+
+- Wave schedules are coloured from the union of every structure's neighbour graph and every
+  member of a tie group, and decoding refuses a multi-group wave that holds model neighbours.
+
 ## 0.6.2 (2026-12-10)
 
 ### Added

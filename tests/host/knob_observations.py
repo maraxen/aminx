@@ -162,6 +162,14 @@ OBSERVATIONS: dict[str, Verdict] = {
     param="tie_group_map",
     reason="threaded to the bundle at kernel_dispatch.py:228",
   ),
+  "tie_combination": Bundle(
+    param="tie_weights",
+    reason="spec_tie_weights() gives host/kernel_dispatch.py and sampling/multistate_poe.py the weights",
+  ),
+  "tie_weights": Bundle(
+    param="tie_weights",
+    reason="spec_tie_weights() pads them for host/kernel_dispatch.py and sampling/multistate_poe.py",
+  ),
   "state_weights": Bundle(
     param="state_weights",
     reason="threaded to the bundle at kernel_dispatch.py:229",

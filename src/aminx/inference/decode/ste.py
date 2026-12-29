@@ -189,6 +189,9 @@ class STEDecode(eqx.Module):
     order_fn = resolve_decoding_order_fn(self.decoding_order_fn, fixed_mask)
     fixed_tokens = bundle.conditioning.fixed_tokens
     tie_group_map = bundle.conditioning.tie_group_map
+    if bundle.conditioning.tie_weights is not None:
+      msg = "straight_through optimisation does not implement tie_combination='weighted_mean'"
+      raise ValueError(msg)
 
     # Handle fixed positions
     CLAMP_LOGIT = 1e4

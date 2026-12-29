@@ -28,6 +28,7 @@ SAMPLE_RESIDUE_AXES: tuple[tuple[str, int], ...] = (
   ("pssm_bias", 1),
   ("pssm_log_odds_mask", 1),
   ("tie_group_map", 1),
+  ("tie_weights", 1),
   ("state_position_map", -1),  # (B, S, L): residue axis is last
   ("Y", 1),
   ("Y_t", 1),

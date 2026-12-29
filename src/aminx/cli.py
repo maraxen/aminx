@@ -608,6 +608,8 @@ class _RunBase:
   potts_options_json: str | None = None
   protonpotts_options_json: str | None = None
   laser_options_json: str | None = None
+  tie_combination: str | None = None
+  tie_weights: Path | None = None
 
 
 @run_app.callback()
@@ -685,6 +687,14 @@ def _run_base(
     _OPT("--tied-position", help="Tied position pair A:B (repeatable) or 'auto'/'direct'"),
   ] = [],  # noqa: B006
   pass_mode: Annotated[str, _OPT(help="Pass mode: inter or intra")] = "intra",
+  tie_combination: Annotated[
+    str | None,
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+  ] = None,
+  tie_weights: Annotated[
+    Path | None,
+    _OPT("--tie-weights", help="(L,) float .npy of per-position weights for weighted_mean"),
+  ] = None,
   multi_state_temperature: Annotated[float, _OPT(help="Multi-state temperature")] = 1.0,
   input_type: Annotated[
     str,
@@ -775,7 +785,15 @@ def _run_base(
     potts_options_json=potts_options_json,
     protonpotts_options_json=protonpotts_options_json,
     laser_options_json=laser_options_json,
+    tie_combination=tie_combination,
+    tie_weights=tie_weights,
   )
+
+
+def _load_tie_weights(path: Path) -> Any:
+  import numpy as np  # noqa: PLC0415
+
+  return np.load(path, allow_pickle=False)
 
 
 def _base_spec_kwargs(b: _RunBase) -> dict[str, Any]:
@@ -832,6 +850,8 @@ def _base_spec_kwargs(b: _RunBase) -> dict[str, Any]:
       _parse_options_json(b.protonpotts_options_json),
     ),
     "laser": options_from_json_value(LaserOptions, _parse_options_json(b.laser_options_json)),
+    **({} if b.tie_combination is None else {"tie_combination": b.tie_combination}),
+    **({} if b.tie_weights is None else {"tie_weights": _load_tie_weights(b.tie_weights)}),
   }
 
 
@@ -1340,6 +1360,14 @@ def _spec_base(
     _OPT("--tied-position", help="Tied position pair A:B (repeatable) or 'auto'/'direct'"),
   ] = [],  # noqa: B006
   pass_mode: Annotated[str, _OPT(help="Pass mode: inter or intra")] = "intra",
+  tie_combination: Annotated[
+    str | None,
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+  ] = None,
+  tie_weights: Annotated[
+    Path | None,
+    _OPT("--tie-weights", help="(L,) float .npy of per-position weights for weighted_mean"),
+  ] = None,
   multi_state_temperature: Annotated[float, _OPT(help="Multi-state temperature")] = 1.0,
   input_type: Annotated[
     str,
@@ -1415,6 +1443,8 @@ def _spec_base(
     potts_options_json=potts_options_json,
     protonpotts_options_json=protonpotts_options_json,
     laser_options_json=laser_options_json,
+    tie_combination=tie_combination,
+    tie_weights=tie_weights,
   )
 
 
@@ -2017,6 +2047,14 @@ def campaign_plan(
       ),
     ),
   ] = None,
+  tie_combination: Annotated[
+    str | None,
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+  ] = None,
+  tie_weights: Annotated[
+    Path | None,
+    _OPT("--tie-weights", help="(n,) float .npy of per-position weights for weighted_mean"),
+  ] = None,
   max_length: Annotated[
     int | None,
     _OPT(
@@ -2092,7 +2130,13 @@ def campaign_plan(
     **({"max_length": max_length} if max_length is not None else {}),
     **({"checkpoint_id": checkpoint_id} if checkpoint_id is not None else {}),
     **({"chain_id": parsed_chain_id} if parsed_chain_id is not None else {}),
-    **campaign_residue_overrides(bias, tie_group_map, max_length=max_length),
+    **campaign_residue_overrides(
+      bias,
+      tie_group_map,
+      max_length=max_length,
+      tie_combination=tie_combination,
+      tie_weights_path=tie_weights,
+    ),
     **({"ligand_context_path": ligand_context_path} if ligand_context_path is not None else {}),
     **omit_kwargs,
   )
@@ -2413,6 +2457,14 @@ def campaign_ramp_plan(
       ),
     ),
   ] = None,
+  tie_combination: Annotated[
+    str | None,
+    _OPT("--tie-combination", help="Tied positions: product_of_experts (default) or weighted_mean"),
+  ] = None,
+  tie_weights: Annotated[
+    Path | None,
+    _OPT("--tie-weights", help="(n,) float .npy of per-position weights for weighted_mean"),
+  ] = None,
   max_length: Annotated[
     int | None,
     _OPT(
@@ -2455,7 +2507,13 @@ def campaign_ramp_plan(
     return_logits=False,
     **({"max_length": max_length} if max_length is not None else {}),
     **({"checkpoint_id": checkpoint_id} if checkpoint_id is not None else {}),
-    **campaign_residue_overrides(bias, tie_group_map, max_length=max_length),
+    **campaign_residue_overrides(
+      bias,
+      tie_group_map,
+      max_length=max_length,
+      tie_combination=tie_combination,
+      tie_weights_path=tie_weights,
+    ),
     **_omit_aa_spec_kwargs(omit_aa, omit_aa_per_position),
   )
   try:

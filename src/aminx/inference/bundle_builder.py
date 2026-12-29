@@ -13,9 +13,9 @@ import numpy as np
 from aminx.inference.schedule_selector import (
   DecodingSchedule,
   build_wave_schedule,
-  wave_schedule_from_neighbors,
   schedule_consumes_key,
   schedule_key_policy,
+  wave_schedule_from_neighbors,
 )
 from aminx.tiling.bucketing import BucketingConfig, select_bucket
 from aminx.tiling.pad import pad_bundle
@@ -109,6 +109,7 @@ def build_inference_bundle(
   fixed_mask: jax.Array | None = None,
   fixed_tokens: jax.Array | None = None,
   tie_group_map: jax.Array | None = None,
+  tie_weights: jax.Array | None = None,
   state_position_map: jax.Array | None = None,
   state_weights: jax.Array | None = None,
   ligand_coords: jax.Array | None = None,
@@ -395,7 +396,14 @@ def build_inference_bundle(
   if pssm_log_odds_flag and pssm_log_odds_mask is None:
     pssm_log_odds_mask = jnp.ones((seq_len, 21))
 
+  if tie_weights is not None:
+    tie_weights = jnp.asarray(tie_weights, dtype=jnp.float32)
+    if tie_weights.shape != (seq_len,):
+      msg = f"tie_weights has shape {tie_weights.shape}; expected ({seq_len},)"
+      raise ValueError(msg)
+
   cond = ConditioningBundle(
+    tie_weights=tie_weights,
     fixed_mask=fixed_mask if fixed_mask is not None else jnp.zeros(seq_len),
     fixed_tokens=fixed_tokens if fixed_tokens is not None else jnp.zeros(seq_len, dtype=jnp.int32),
     bias=bias if bias is not None else jnp.zeros((seq_len, 21)),

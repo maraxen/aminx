@@ -81,6 +81,12 @@ def pad_bundle(bundle: InferenceBundle, target_length: int) -> InferenceBundle:
       ar_mask,
     ),
   )
+  if cond.tie_weights is not None:
+    new_cond = eqx.tree_at(
+      lambda c: c.tie_weights,
+      new_cond,
+      jnp.pad(cond.tie_weights, (0, pad_amt), constant_values=1.0),
+    )
   if cond.pssm_coef is not None:
     new_cond = eqx.tree_at(
       lambda c: c.pssm_coef,
