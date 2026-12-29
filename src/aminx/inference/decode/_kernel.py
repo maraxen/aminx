@@ -226,7 +226,13 @@ def _sequence_to_states(
     native = jnp.where(row < 0, length, row)
     return jnp.zeros_like(sequence_oh).at[native].set(sequence_oh, mode="drop")
 
-  return jax.vmap(one_state)(state_position_map)
+  # An identity map takes the plain broadcast. The values are the same, but the gradient of the
+  # scatter sums in another order, which moves straight-through optimisation in the last bit.
+  return jax.lax.cond(
+    jnp.all(state_position_map == jnp.arange(length)),
+    lambda: jnp.broadcast_to(sequence_oh, (state_position_map.shape[0], *sequence_oh.shape)),
+    lambda: jax.vmap(one_state)(state_position_map),
+  )
 
 
 def _ar_mask_to_states(
