@@ -82,6 +82,8 @@
     host callback, so a `force` decoder taking even an identity map as an input no longer
     serialises with `jax.export`. Close over a concrete identity map, or set
     `failed_check="mark_output_caller_must_check"`.
+- **The `chromatic` and `improper_coloring` schedules refuse any `state_position_map` other than
+  the identity**, including -1 entries on padding: they colour positions by index.
 - **Fused multi-state sampling uses `decoding_order_fn`.** It was ignored. Giving it together with
   a `wave` is refused.
 
