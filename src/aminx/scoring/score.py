@@ -710,6 +710,7 @@ def score(
   ligand_coords: jax.Array | None = None,
   ligand_atom_types: jax.Array | None = None,
   ligand_mask: jax.Array | None = None,
+  gap_averaging: str | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
   """Score a sequence on a structure using the default scoring function.
 
@@ -744,6 +745,8 @@ def score(
       ligand_coords: Ligand coordinates.
       ligand_atom_types: Ligand atom types.
       ligand_mask: Ligand atom mask.
+      gap_averaging: What a mean does where a state lacks a position: ``"present_states"``
+          (default) or ``"all_states"``.
 
   Returns:
       Tuple of (masked average score, logits, decoding order).
@@ -772,5 +775,6 @@ def score(
       ligand_coords=ligand_coords,
       ligand_atom_types=ligand_atom_types,
       ligand_mask=ligand_mask,
+      gap_averaging=gap_averaging,
     ),
   )

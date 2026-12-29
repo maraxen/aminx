@@ -137,6 +137,17 @@ def _reference_tie_mask(
       "give reference positions as integers."
     )
     raise ValueError(msg)
+  nowhere = np.all(spm < 0, axis=0)
+  unplaced = [
+    int(pos)
+    for item in tied_positions
+    if isinstance(item, (list, tuple))
+    for pos in item
+    if isinstance(pos, numbers.Integral) and 0 <= pos < nowhere.size and nowhere[pos]
+  ]
+  if unplaced:
+    msg = f"tied_positions names position {unplaced[0]}, which no state has."
+    raise ValueError(msg)
   return np.asarray(reference_residue_mask(jnp.asarray(state_mask), jnp.asarray(spm)))
 
 

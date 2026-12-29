@@ -7,13 +7,18 @@ previous behaviour, where the absent state counts as zero logits.
 
 from __future__ import annotations
 
+import json
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from typer.testing import CliRunner
 from xtrax.tiling import CarryShape, JaxScanIterator, VmapIterator
 
+from aminx.cli import app
+from aminx.host.campaign import compute_unit_input_hash
 from aminx.inference.bundle_builder import build_inference_bundle
 from aminx.inference.decode._base import _ConditionalDecodeBase
 from aminx.inference.decode._kernel import _tied_group_einsum_average
@@ -24,6 +29,7 @@ from aminx.inference.encode import make_encode_fn
 from aminx.inference.logits import TieGroupLogsumexpMean, make_stage_set
 from aminx.model import Aminx
 from aminx.run.specs import SamplingSpecification
+from aminx.scoring.score import score
 
 LENGTH = 16
 GAPS = [5, 9]
@@ -255,3 +261,59 @@ def test_the_setting_is_named_and_the_default_is_not_recorded() -> None:
   assert "all_states" in str(run_specification_to_json_dict(legacy))
   with pytest.raises(ValueError, match="gap_averaging"):
     SamplingSpecification(inputs="a.pdb", gap_averaging="zeros")
+
+
+def _plan_row(tmp_path, name: str, extra: list[str]) -> dict:  # noqa: ANN001
+  manifest = tmp_path / f"{name}.json"
+  result = CliRunner().invoke(
+    app,
+    [
+      "campaign", "plan", "--inputs", "tests/data/1ubq.pdb", "--campaign-id", "c",
+      "--manifest-path", str(manifest), "--output-root", str(tmp_path / "out"),
+      "--designs-per-library-type", "1", "--samples-chunk-size", "1", "--max-length", "16",
+      "--checkpoint-id", "proteinmpnn_v_48_020", *extra,
+    ],
+  )
+  assert result.exit_code == 0, result.output
+  return json.loads(manifest.read_text(encoding="utf-8"))["rows"][0]
+
+
+def test_only_the_non_default_setting_changes_row_and_reuse_hashes(tmp_path) -> None:  # noqa: ANN001
+  rows = {
+    name: _plan_row(tmp_path, name, extra)
+    for name, extra in (
+      ("unset", []),
+      ("present", ["--gap-averaging", "present_states"]),
+      ("all", ["--gap-averaging", "all_states"]),
+    )
+  }
+  assert rows["all"]["sampling_spec"]["gap_averaging"] == "all_states"
+  assert "gap_averaging" not in rows["unset"]["sampling_spec"]
+  assert rows["unset"]["manifest_row_hash"] == rows["present"]["manifest_row_hash"]
+  assert rows["unset"]["manifest_row_hash"] != rows["all"]["manifest_row_hash"]
+  hashes = {name: compute_unit_input_hash(row["sampling_spec"])[0] for name, row in rows.items()}
+  assert hashes["unset"] == hashes["present"] != hashes["all"]
+
+
+def test_the_score_helper_passes_the_setting_on() -> None:
+  model = eqx.tree_inference(
+    Aminx(
+      node_features=32, edge_features=32, hidden_features=32, num_encoder_layers=1,
+      num_decoder_layers=1, k_neighbors=4, dropout_rate=0.0, key=jax.random.PRNGKey(0),
+    ),
+    value=True,
+  )
+  rng = np.random.default_rng(3)
+  coords = jnp.asarray(rng.normal(scale=4.0, size=(2, 8, 4, 3)).astype(np.float32))
+  mask = jnp.ones((2, 8), jnp.float32)
+  numbers_ = jnp.broadcast_to(jnp.arange(8), (2, 8))
+  chain = jnp.zeros((2, 8), jnp.int32)
+  spm = jnp.asarray([[0, 1, 2, 3, 4, 5, 6, 7], [0, 1, 2, -1, 4, 5, 6, 7]], jnp.int32)
+  nll = {
+    value: score(
+      jax.random.PRNGKey(0), model, coords, mask, numbers_, chain,
+      sequence=jnp.zeros(8, jnp.int32), state_position_map=spm, gap_averaging=value,
+    )[0]
+    for value in ("present_states", "all_states")
+  }
+  assert not np.allclose(nll["present_states"], nll["all_states"])
