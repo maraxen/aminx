@@ -404,6 +404,18 @@ class RunSpecification:
       msg = f"gap_averaging='all_states' is not supported for model_family={self.model_family!r}."
       raise ValueError(msg)
 
+  def _reads_files_with_residue_numbering(self) -> bool:
+    """Whether this family and purpose load structures through a loader that has the setting."""
+    family = self.model_family
+    if family not in DRIVER_MODEL_FAMILIES or family in ("thermompnn", "frustrampnn"):
+      return True
+    if family not in ("pottsmpnn", "protonpottsmpnn"):
+      return False
+    # These two run their embedded ProteinMPNN through the stock loader for some purposes.
+    return isinstance(self, (JacobianSpecification, InspectionSpecification)) or getattr(
+      self, "output_kind", None,
+    ) in ("nll", "logits")
+
   def _validate_tie_combination(self) -> None:
     """Normalise ``tie_combination`` / ``tie_weights`` and refuse routes that would ignore them."""
     mode = self.tie_combination
@@ -754,9 +766,11 @@ class RunSpecification:
 
     if self.residue_numbering is not None:
       check_residue_numbering(self.residue_numbering)
-      # The other driver families read their files with their own parsers.
-      if self.model_family in DRIVER_MODEL_FAMILIES - {"thermompnn", "frustrampnn"}:
-        msg = f"residue_numbering is not a setting of model_family={self.model_family!r}."
+      if not self._reads_files_with_residue_numbering():
+        msg = (
+          f"residue_numbering is not a setting of model_family={self.model_family!r} here: "
+          "this route reads its files with the family's own parser."
+        )
         raise ValueError(msg)
       if getattr(self, "use_preprocessed", False):
         msg = "residue_numbering applies to structure files, not to preprocessed records."

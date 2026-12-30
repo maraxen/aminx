@@ -211,6 +211,10 @@ class FrustraMPNNDriver:
       else:
         allowed_chains = {str(c).strip() for c in chains if str(c).strip()}
 
+    if residue_numbering is not None and allowed_chains is not None:
+      msg = "residue_numbering is not applied when chains are selected; give one of the two."
+      raise ValueError(msg)
+
     if isinstance(pdb_path, Mapping):
       coords_arr = np.asarray(pdb_path["coords"], dtype=np.float32)
       if coords_arr.ndim == 3 and coords_arr.shape[1] == 37:

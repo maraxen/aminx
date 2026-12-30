@@ -288,3 +288,71 @@ def test_the_command_line_writes_the_setting_into_the_spec(command: str) -> None
   assert old.exit_code == 0, old.output
   assert "residue_numbering" not in plain.output
   assert '"residue_numbering": "pdb_number"' in old.output
+
+
+@pytest.mark.parametrize("numbering_family", [{}, {"model_family": "ligandmpnn",
+                                                   "checkpoint_id": "ligandmpnn_v_32_010_25"}])
+@pytest.mark.parametrize("pass_mode", ["intra", "inter"])
+def test_a_mixed_batch_has_each_files_own_positions(
+  monkeypatch: pytest.MonkeyPatch, numbering_family: dict, pass_mode: str,
+) -> None:
+  from aminx.host import prep
+  from aminx.run.specs import SamplingSpecification
+
+  monkeypatch.setattr(prep, "load_model", lambda *_a, **_k: {})
+  files = [FAB, str(DATA.parent / "1ubq.pdb")]
+
+  def positions(inputs: list[str], **kwargs: object) -> list[np.ndarray]:
+    spec = SamplingSpecification(
+      inputs=inputs, batch_size=len(inputs), **numbering_family, **kwargs,
+    )
+    stream, _ = prep.prep_protein_stream_and_model(spec)
+    (batch,) = list(stream)
+    values = np.asarray(batch.residue_index)
+    values = values.reshape(-1, values.shape[-1])
+    present = np.asarray(batch.atom_mask).reshape(*values.shape, -1).sum(-1) > 0
+    return [values[i][present[i]] for i in range(len(values))]
+
+  alone = [positions([f])[0] for f in files]
+  together = positions(files, pass_mode=pass_mode)
+  expected = [np.concatenate(alone)] if pass_mode == "inter" else alone
+  assert len(together) == len(expected)
+  assert all(np.array_equal(a, b) for a, b in zip(together, expected, strict=True))
+
+
+@pytest.mark.parametrize(
+  ("spec_name", "family", "extra", "accepted"),
+  [
+    ("JacobianSpecification", "pottsmpnn", {}, True),
+    ("InspectionSpecification", "protonpottsmpnn", {}, True),
+    ("ScoringSpecification", "pottsmpnn", {"output_kind": "nll"}, True),
+    ("ScoringSpecification", "pottsmpnn", {"output_kind": "logits"}, True),
+    ("SamplingSpecification", "pottsmpnn", {}, False),
+    ("ScoringSpecification", "lasermpnn", {"output_kind": "nll"}, False),
+  ],
+)
+def test_which_potts_routes_take_the_setting(
+  spec_name: str, family: str, extra: dict, accepted: bool,  # noqa: FBT001
+) -> None:
+  import aminx.run.specs as specs
+
+  checkpoint = {
+    "pottsmpnn": "pottsmpnn_vanilla_20",
+  }.get(family)
+  kwargs = {"inputs": FAB, "model_family": family, "residue_numbering": "pdb_number", **extra}
+  if checkpoint:
+    kwargs["checkpoint_id"] = checkpoint
+  if spec_name == "ScoringSpecification":
+    kwargs["sequences_to_score"] = ["A"]
+  if accepted:
+    assert getattr(specs, spec_name)(**kwargs).residue_numbering == "pdb_number"
+  else:
+    with pytest.raises(ValueError, match="residue_numbering"):
+      getattr(specs, spec_name)(**kwargs)
+
+
+def test_selected_chains_refuse_the_setting() -> None:
+  from aminx.families.frustra_mpnn.driver import FrustraMPNNDriver
+
+  with pytest.raises(ValueError, match="chains"):
+    FrustraMPNNDriver().prepare_structure(FAB, chains="A", residue_numbering="pdb_number")

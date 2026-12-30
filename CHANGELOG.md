@@ -46,6 +46,13 @@
   - A preprocessed output written before has the printed numbers: resume it with
     `residue_numbering="pdb_number"` or write a new one.
 
+  Families with readers of their own (LASErMPNN, Caliby, FAMPNN, and the design and
+  packing routes of PottsMPNN and ProtonPottsMPNN) are unchanged and refuse the setting.
+  The Jacobian and inspection routes of both Potts families, and PottsMPNN's `nll`/`logits` scores, use the
+  stock loader, so the new default and the setting apply there. ProtonPottsMPNN's original
+  also closes numbering gaps, which these routes do not. FrustraMPNN with selected chains
+  still reads with its old line reader, which merges `82` and `82A`; `residue_numbering`
+  together with `chains` is refused.
 - **`altloc="first"` now reads the first position in the file.** The loader behind `sample`, `score`, `inspect`, `jacobian` and training ignored the setting and kept the *last* line of an atom listed at several alternate locations. Results change for structure files with alternate locations; files without them parse as before. `first` is per atom, as in the reference ProteinMPNN parser. When the alternates are different amino acids, the residue keeps the first line's name, N/CA/C/O are taken per atom from the first line, and the other residue's side chain is dropped.
 - `Protein.source` from the loader behind `sample`, `score` and training named a temporary, already deleted file when the input had to be rewritten (CHARMM names, alternate locations). It names the given file again, also in `skipped_inputs`.
 - Wave schedules are coloured from the union of every structure's neighbour graph and every
