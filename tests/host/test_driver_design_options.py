@@ -345,7 +345,7 @@ def test_campaign_row_values_are_not_refused(no_load: None, family: str) -> None
     **_spec_kwargs(family),
     campaign_mode=True,
     return_logits=False,
-    ligand_conditioning=False,
+    ligand_conditioning=family == "lasermpnn",  # LASErMPNN rows say the ligand is read
     sidechain_conditioning=False,
     grid_mode=True,
     job_id="job",

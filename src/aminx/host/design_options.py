@@ -151,16 +151,19 @@ def _ligand_required(spec: Any) -> bool:  # noqa: ANN401
 
 
 def _ligand_ablation(spec: Any) -> bool:  # noqa: ANN401
-  """An explicit ``False`` on a sampling specification.
+  """An explicit ``False`` on a sampling specification that the run would not act on.
 
-  Campaign planners write ``False`` themselves for driver-backed arms, so it is not the caller's
-  request there.
+  LASErMPNN reads the structure's ligand unless ``laser.ignore_ligand`` is set, so ``False`` needs
+  that switch there, in a campaign row too. The other driver families read no ligand: campaign
+  planners write ``False`` on their rows themselves, so it is not the caller's request there.
   """
-  return (
-    getattr(spec, "ligand_conditioning", _MISSING) is False
-    and not hasattr(spec, "output_kind")  # saved scoring specifications carry False by default
-    and not getattr(spec, "campaign_mode", False)
-  )
+  if getattr(spec, "ligand_conditioning", _MISSING) is not False:
+    return False
+  if hasattr(spec, "output_kind"):  # saved scoring specifications carry False by default
+    return False
+  if getattr(spec, "model_family", None) == "lasermpnn":
+    return not getattr(getattr(spec, "laser", None), "ignore_ligand", False)
+  return not getattr(spec, "campaign_mode", False)
 
 
 def _noise_bundles(spec: Any, feature: str | None = None) -> list[Any]:  # noqa: ANN401

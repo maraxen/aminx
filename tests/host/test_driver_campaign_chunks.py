@@ -169,3 +169,35 @@ def test_a_negative_sample_start_is_refused(tmp_path: Path, monkeypatch: pytest.
   spec = SamplingSpecification(inputs=PDB, model_family="pottsmpnn", sample_start=-2, **extra)
   with pytest.raises(ValueError, match="non-negative"):
     sample(spec)
+
+
+def test_laser_rows_state_that_the_ligand_is_read(tmp_path: Path) -> None:
+  rows = _plan(tmp_path, "lasermpnn", 1, 1)
+  assert [row["ligand_conditioning"] for row in rows] == [True]
+  assert [row["sampling_spec"]["ligand_conditioning"] for row in rows] == [True]
+  other = _plan(tmp_path, "pottsmpnn", 1, 1)
+  assert [row["ligand_conditioning"] for row in other] == [False]
+
+
+def test_a_laser_arm_refuses_ligand_conditioning_false_at_planning(tmp_path: Path) -> None:
+  with pytest.raises(ValueError, match="ignore_ligand"):
+    _plan(tmp_path, "lasermpnn", 1, 1, ligand_conditioning=False)
+  assert _plan(tmp_path, "pottsmpnn", 1, 1, ligand_conditioning=False)
+
+
+def test_a_laser_row_with_false_is_refused_when_run(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """A row planned by an earlier version says False and would have read the ligand."""
+  extra = _weights("lasermpnn", tmp_path, monkeypatch)
+  (row,) = _plan(tmp_path, "lasermpnn", 1, 1, **extra)
+  old = {**row, "sampling_spec": {**row["sampling_spec"], "ligand_conditioning": False}}
+  with pytest.raises(ValueError, match="ligand_ablation"):
+    _run(old)
+
+
+def test_a_planned_laser_row_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  extra = _weights("lasermpnn", tmp_path, monkeypatch)
+  (row,) = _plan(tmp_path, "lasermpnn", 1, 1, **extra)
+  assert _run(row)["sequence"].shape[0] == 1

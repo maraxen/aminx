@@ -2109,6 +2109,14 @@ def plan_campaign_manifest(  # noqa: PLR0915
   for backend_arm in resolved_backends:
     arm_family = backend_arm.model_family if backend_arm is not None else base_spec.model_family
     is_driver_arm = arm_family in _DRIVER_ARM_FAMILIES
+    reads_ligand = arm_family == "lasermpnn" and not getattr(base_spec.laser, "ignore_ligand", False)
+    if reads_ligand and base_spec.ligand_conditioning is False:
+      msg = (
+        "ligand_conditioning=False is not applied to a lasermpnn campaign arm, which reads the "
+        "structure's ligand. Leave ligand_conditioning unset, or sample without the ligand "
+        "through the Python API with laser.ignore_ligand=True."
+      )
+      raise ValueError(msg)
     conditioning_pairs = (
       ((False, False),)
       if is_driver_arm
@@ -2161,7 +2169,8 @@ def plan_campaign_manifest(  # noqa: PLR0915
             return_logits=resolved_return_logits,
             allow_logits_in_campaign=resolved_allow_logits,
             logits_memory_budget_mb=resolved_logits_budget,
-            ligand_conditioning=ligand_on,
+            # A LASErMPNN row states what its run does with the ligand.
+            ligand_conditioning=True if reads_ligand else ligand_on,
             sidechain_conditioning=sidechain_on,
             ligand_mpnn_use_side_chain_context=side_chain_context,
             fixed_mask=arm_mask if arm_mask is not None else base_spec.fixed_mask,
