@@ -45,7 +45,6 @@ import numpy as np
 from jaxtyping import Array, Float, Int
 from xtrax.tiling import AxisSpec
 
-from aminx.io.residue_numbering import resolve_residue_numbering
 from aminx.families.thermo_mpnn.convert import (
   load_thermo_mpnn_checkpoint,
   load_thermo_mpnn_double_checkpoint,
@@ -65,6 +64,7 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
+from aminx.io.residue_numbering import resolve_residue_numbering
 from aminx.run.options import _FLOAT16_REFUSAL, ThermoMPNNOptions
 
 V2_SINGLE_ENSEMBLE_IDS: tuple[str, str, str] = (

@@ -61,7 +61,7 @@ import numpy as np
 from aminx.host.bucketing import ligand_atom_rung, rung_for, sequence_count_rung
 from aminx.host.campaign import SCORE_CONDITIONALS_TASK
 from aminx.io.altloc import check_altloc
-from aminx.io.residue_numbering import check_residue_numbering
+from aminx.io.residue_numbering import check_residue_numbering, resolve_residue_numbering
 from aminx.io.residue_reading import check_residue_reading
 
 logger = logging.getLogger(__name__)
@@ -250,7 +250,7 @@ def logits_bytes(k: int, n: int, length: int) -> int:
   return int(k) * int(n) * int(length) * 21 * 4
 
 
-def build_score_conditionals_row(
+def build_score_conditionals_row(  # noqa: PLR0915
   unit: ScoreConditionalsUnit,
   *,
   campaign_id: str,
@@ -1231,7 +1231,9 @@ def execute_score_conditionals_unit(
     "chain_id": payload.get("chain_id"),
     "altloc": payload.get("altloc") or "first",
     "residue_reading": payload.get("residue_reading") or "unknown",
-    "residue_numbering": payload.get("residue_numbering"),
+    "residue_numbering": resolve_residue_numbering(
+      payload.get("residue_numbering"), payload["model_family"],
+    ),
     "checkpoint_id": payload["checkpoint_id"],
     "model_family": payload["model_family"],
     "sequences": list(payload["sequences"]),

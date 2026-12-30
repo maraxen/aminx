@@ -171,7 +171,7 @@ def renumber_protein(protein: Any, numbering: str) -> Any:  # noqa: ANN401
     msg = "this protein has been renumbered already"
     raise ValueError(msg)
   numbers = np.asarray(protein.residue_index)
-  batched = numbers.ndim == 2  # noqa: PLR2004
+  batched = numbers.ndim == 2
   rows = numbers if batched else numbers[None]
   chains = np.asarray(protein.chain_index).reshape(rows.shape)
   atoms = None if protein.atom_mask is None else np.asarray(protein.atom_mask)

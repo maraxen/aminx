@@ -20,7 +20,6 @@ import jax.numpy as jnp
 import numpy as np
 from xtrax.tiling import AxisSpec
 
-from aminx.io.residue_numbering import resolve_residue_numbering
 from aminx.families.frustra_mpnn.convert import (
   load_frustra_mpnn_checkpoint,
 )
@@ -42,6 +41,7 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
+from aminx.io.residue_numbering import resolve_residue_numbering
 from aminx.io.weights import WeightProvenance, family_checkpoints, resolve_family_checkpoint
 
 log = logging.getLogger(__name__)

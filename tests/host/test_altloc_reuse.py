@@ -289,9 +289,10 @@ def test_preprocessing_does_not_resume_over_an_entry_with_no_altloc(tmp_path: Pa
 
 def test_preprocessing_resumes_its_own_mode(tmp_path: Path) -> None:
   old = _preprocessing(tmp_path, "occupancy")
-  old.metadata_file.write_text(json.dumps({"id": "s", "status": "success"}) + "\n")
+  entry = {"id": "s", "status": "success", "residue_numbering": "proteinmpnn"}
+  old.metadata_file.write_text(json.dumps(entry) + "\n")
   assert preprocess.run_preprocessing_pipeline(old)["success_count"] == 1
-  old.metadata_file.write_text(json.dumps({"id": "s", "status": "success", "altloc": "all"}) + "\n")
+  old.metadata_file.write_text(json.dumps({**entry, "altloc": "all"}) + "\n")
   assert preprocess.run_preprocessing_pipeline(_preprocessing(tmp_path, "last"))["success_count"] == 1
 
 

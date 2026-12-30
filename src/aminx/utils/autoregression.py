@@ -164,7 +164,7 @@ def _reference_tie_mask(
   )
 
 
-def resolve_tie_groups(
+def resolve_tie_groups(  # noqa: PLR0915
   spec: RunSpecification,
   combined_protein: Protein | object,
   structure_mappings: Sequence[dict] | None = None,

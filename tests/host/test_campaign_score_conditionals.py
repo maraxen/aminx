@@ -60,15 +60,15 @@ _MOVED = 1e-3
 # _golden_rows(). A change here re-keys every live campaign's resume. The row hashes are unchanged
 # since 86a41a03; the input hashes were re-pinned for sha256-only checkpoint identity (#3737),
 # SAMPLING_NUMERICS_EPOCH 4 (#3501), SAMPLING_NUMERICS_EPOCH 5 (Caliby Wave 2: #3288/#3121/#3240/#3242/#3243)
-# and SAMPLING_NUMERICS_EPOCH 7 (altloc honoured).
+# SAMPLING_NUMERICS_EPOCH 7 (altloc honoured) and SAMPLING_NUMERICS_EPOCH 8 (insertion codes).
 _GOLDEN = {
   "sampling": (
     "927736fd2bbbff7d8e0b7084b0b8260ccadc2ead571db99117c49e31af0b1adf",
-    "dcd46db04dc963dc3a782226111c449cefdb18cc035ad677c6cd935eec0d670d",
+    "3df9be7cbb8566599f7bfe110bd2ed50d2985659f86f5f631cea53fa88655755",
   ),
   "thermompnn": (
     "56de24863539070943ac73a492b394bc267774af99938b1f98cc3aad30ca3c57",
-    "52960838c3c7d57fb4873a69161e09e8112b3c287a8ac9470babd7f56edd3a0b",
+    "77fed87b6b40187deeb4bce43eda19c1ea9de23b033ed25464d9f094b7a73016",
   ),
 }
 
@@ -754,3 +754,16 @@ def test_fixed_mask_sidechain_conditioning_differential(tmp_path: Path) -> None:
   assert state.completed_rows == 4
   assert not state.metadata_issues
   assert not state.runtime_issues
+
+
+def test_residue_numbering_reaches_the_row_and_the_scoring_spec(tmp_path: Path) -> None:
+  from aminx.host.campaign_score import scoring_spec_for_unit
+
+  (plain,) = _plan(tmp_path, _unit(tmp_path))
+  (old,) = _plan(tmp_path, _unit(tmp_path, residue_numbering="pdb_number"))
+  assert "residue_numbering" not in plain["unit_spec"]
+  assert plain["manifest_row_hash"] != old["manifest_row_hash"]
+  assert scoring_spec_for_unit(plain["unit_spec"], _masks(3)).residue_numbering is None
+  assert scoring_spec_for_unit(old["unit_spec"], _masks(3)).residue_numbering == "pdb_number"
+  with pytest.raises(ValueError, match="residue_numbering"):
+    _plan(tmp_path, _unit(tmp_path, residue_numbering="kabat"))

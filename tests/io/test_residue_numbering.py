@@ -218,3 +218,73 @@ def test_the_campaign_hash_follows_the_setting() -> None:
     {**payload, "residue_numbering": "pdb_number"},
   )[0]
   assert old.residue_numbering == "pdb_number"
+
+
+def test_a_preprocessed_output_without_the_setting_has_the_printed_numbers(tmp_path: Path) -> None:
+  from aminx.training.dataloading import preprocess
+
+  metadata = tmp_path / "out.jsonl"
+  metadata.write_text(json.dumps({"id": "s", "status": "success"}) + "\n")
+  check = preprocess._check_resumed_setting  # noqa: SLF001
+  check(metadata, "residue_numbering", "pdb_number")
+  with pytest.raises(ValueError, match="pdb_number"):
+    check(metadata, "residue_numbering", "proteinmpnn")
+
+
+@pytest.mark.parametrize(("numbering", "expect_new"), [(None, True), ("pdb_number", False)])
+def test_preprocessing_parses_with_the_setting(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch, numbering: str | None, expect_new: bool,  # noqa: FBT001
+) -> None:
+  from aminx.training.dataloading import preprocess
+
+  seen = []
+
+  def parse(path: Path, **kwargs: object) -> None:
+    kept = {k: kwargs[k] for k in ("altloc", "residue_reading", "residue_numbering")}
+    seen.append(parse_structure(path, **kept))
+    raise RuntimeError
+
+  monkeypatch.setattr(preprocess, "parse_structure", parse)
+  source = tmp_path / "f.pqr"
+  source.write_text(Path(FAB).read_text())
+  spec = preprocess.PreprocessingSpecification(
+    input_dir=tmp_path, output_file=tmp_path / "o.array_record", residue_numbering=numbering,
+  )
+  preprocess._worker_process_protein((source, spec, tmp_path))  # noqa: SLF001
+  assert [getattr(p, "pdb_residue_index", None) is not None for p in seen] == [expect_new]
+
+
+@pytest.mark.parametrize("numbering", [None, "pdb_number"])
+def test_the_campaign_plan_command_passes_the_setting(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch, numbering: str | None,
+) -> None:
+  from aminx.host import campaign
+
+  seen = []
+  monkeypatch.setattr(
+    campaign, "write_campaign_manifest", lambda **kwargs: seen.append(kwargs["base_spec"]),
+  )
+  given = [] if numbering is None else ["--residue-numbering", numbering]
+  campaign.main(
+    ["plan", "--inputs", FAB, "--campaign-id", "c", "--output-root", str(tmp_path),
+     "--manifest-path", str(tmp_path / "m.json"),
+     "--designs-per-library-type", "1", "--samples-chunk-size", "1", *given],
+  )
+  assert [spec.residue_numbering for spec in seen] == [numbering]
+
+
+
+@pytest.mark.parametrize("command", ["sample", "score", "jacobian", "inspect"])
+def test_the_command_line_writes_the_setting_into_the_spec(command: str) -> None:
+  from typer.testing import CliRunner
+
+  from aminx.cli import app
+
+  extra = ["--sequences-to-score", "A"] if command == "score" else []
+  runner = CliRunner()
+  tail = [f"emit-{command}", "--inputs", FAB, *extra]
+  plain = runner.invoke(app, ["spec", *tail])
+  old = runner.invoke(app, ["spec", "--residue-numbering", "pdb_number", *tail])
+  assert old.exit_code == 0, old.output
+  assert "residue_numbering" not in plain.output
+  assert '"residue_numbering": "pdb_number"' in old.output
