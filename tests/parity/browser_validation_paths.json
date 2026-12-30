@@ -333,6 +333,7 @@
   "src/aminx/inference/bundle_builder.py::decoding_order_key": {
     "internal": "InferenceBundle assembly shared by P04-P14 kernels; covered through their P-IDs"
   },
+  "src/aminx/inference/bundle_builder.py::with_neighbor_coloring": "P20",
   "src/aminx/inference/bundle_builder.py::with_decoding_order": {
     "internal": "InferenceBundle assembly shared by P04-P14 kernels; covered through their P-IDs"
   },
@@ -401,6 +402,7 @@
     "internal": "PRNG-key policy query for P07 host wave-schedule dispatch, covered through P07"
   },
   "src/aminx/inference/schedule_selector.py::select_decoding_order": "P19",
+  "src/aminx/inference/schedule_selector.py::wave_schedule_from_neighbors": "P20",
   "src/aminx/inference/score_conditional.py::encode": "P05",
   "src/aminx/inference/score_conditional.py::kernel": "P05",
   "src/aminx/inference/score_conditional.py::score_averaged": "P05",
