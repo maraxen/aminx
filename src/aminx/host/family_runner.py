@@ -18,6 +18,7 @@ from xtrax.run import ZarrStagingSink, derive_sink_spec
 from xtrax.tiling import AxisSpec, ChunkedMap
 
 from aminx.host._sampling_helper import _canonical_structure_ids_for_spec
+from aminx.host.design_options import refuse_unhonoured_options
 from aminx.host.family_driver import ALPHABET, FamilyBatch, FamilyDriver, SinkArraySpec
 from aminx.host.plan import resolve_chunk_size, resolve_target_samples  # noqa: TID251
 from aminx.tiling.dispatch import make_axis_dispatch
@@ -166,6 +167,7 @@ def run_family_driver(
   Otherwise chunks are concatenated within each structure and returned.
   """
   _refuse_driver_modes(spec)
+  refuse_unhonoured_options(driver, spec, purpose)
   model = driver.load(spec)
   stages = driver.stages(spec, purpose, model)
   full_schema = dict(driver.result_schema(spec, purpose))

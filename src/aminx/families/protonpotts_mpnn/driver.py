@@ -72,6 +72,12 @@ from aminx.families.protonpotts_mpnn.vocab import (
   token_index,
 )
 from aminx.host.bucketing import bucket_ladder
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  Partial,
+  other_family_blocks,
+)
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.run.options import ProtonPottsOptions
@@ -285,6 +291,35 @@ class ProtonPottsDriver:
   name = "protonpottsmpnn"
   options_type = ProtonPottsOptions
   mpnn_fallback_purposes = frozenset({"jacobian", "inspect", "score:nll", "score:logits"})
+  design_support = DesignSupport(
+    honoured={
+      "omit_aa": ("sample",),
+      "omit_aa_per_position": ("sample",),
+      "sequences_to_score": ("score:*",),
+      "protonpotts": ("sample", "score:*"),
+    },
+    partial={
+      "num_samples": Partial(("sample",), "one design per call; other values are refused"),
+      "backbone_noise": Partial(("sample", "score:*"), "a single level only on sample"),
+    },
+    not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "num_samples_per_pdb",
+      "temperature",
+      "bias",
+      "fixed_positions",
+      "fixed_mask",
+      "fixed_tokens",
+      "tied_positions",
+      "ligand_conditioning",
+      *other_family_blocks("protonpotts"),
+    ),
+    advice={
+      "temperature": "Set protonpotts.temperature instead.",
+      "fixed_positions": "Pin residues with the variants in protonpotts.variants_json.",
+    },
+  )
   root_alphabet = _VOCABULARY
 
   def __init__(self) -> None:

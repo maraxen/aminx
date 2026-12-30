@@ -48,6 +48,12 @@ from aminx.families.fampnn.sampler import (
 )
 from aminx.families.fampnn.scoring import read_mutations_csv, score_all_muts, score_multi
 from aminx.host.bucketing import bucket_ladder
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  Partial,
+  other_family_blocks,
+)
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
@@ -1164,6 +1170,42 @@ class FAMPNNDriver:
   name = "fampnn"
   options_type = FAMPNNOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
+  design_support = DesignSupport(
+    honoured={
+      "num_samples": ("sample", "sidechain_pack"),
+      "num_samples_per_pdb": ("sidechain_pack",),
+      "temperature": ("sample",),
+      "bias": ("sample",),
+      "fixed_positions": ("sample",),
+      "fixed_mask": ("sample", "sidechain_pack", "score:nll", "score:logits"),
+      "fixed_tokens": ("sample", "sidechain_pack", "score:nll", "score:logits"),
+      "omit_aa": ("sample",),
+      "omit_aa_per_position": ("sample",),
+      "fampnn": ("sample", "sidechain_pack", "score:*"),
+    },
+    partial={
+      "sequences_to_score": Partial(
+        ("score:*",),
+        "no score purpose reads them; the driver refuses them itself",
+      ),
+    },
+    not_relevant={"ligand_ablation": "no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "tied_positions",
+      "backbone_noise",
+      "ligand_conditioning",
+      *other_family_blocks("fampnn"),
+    ),
+  )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """``num_samples_per_pdb`` takes precedence over ``num_samples`` when packing."""
+    per_pdb = getattr(spec, "num_samples_per_pdb", None)
+    count = getattr(spec, "num_samples", 1)
+    if purpose == "sidechain_pack" and per_pdb not in (None, 1) and count not in (1, per_pdb):
+      return {"num_samples": "num_samples_per_pdb takes precedence; set only one of the two."}
+    return {}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return ``True`` for ``sample``, ``sidechain_pack``, and ``score:*`` FAMPNN purposes.

@@ -75,6 +75,12 @@ from aminx.families.caliby.sidechain_diffusion import (
   sample_sidechains_atom37,
 )
 from aminx.host.bucketing import bucket_ladder
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  Partial,
+  other_family_blocks,
+)
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
 from aminx.host.omit_aa_bias import omit_aa_is_active, omit_letter_indices
 from aminx.host.prep import _resolve_driver_checkpoint
@@ -1658,6 +1664,46 @@ class CalibyDriver:
   name = "caliby"
   options_type = CalibyOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
+  design_support = DesignSupport(
+    honoured={
+      "num_samples": ("sample",),
+      "omit_aa": ("sample",),
+      "omit_aa_per_position": ("sample",),
+      "caliby": ("sample", "score:*"),
+    },
+    partial={
+      "temperature": Partial(
+        ("sample",),
+        "a lone 0.1 counts as unset and caliby.potts_temperature is used",
+      ),
+      "sequences_to_score": Partial(
+        ("score:*",),
+        "candidates for score:energy; the driver refuses them itself for score:nll and logits",
+      ),
+    },
+    not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "num_samples_per_pdb",
+      "bias",
+      "fixed_positions",
+      "fixed_mask",
+      "fixed_tokens",
+      "tied_positions",
+      "backbone_noise",
+      "ligand_conditioning",
+      *other_family_blocks("caliby"),
+    ),
+    advice=dict.fromkeys(("fixed_positions", "fixed_mask", "fixed_tokens", "tied_positions"), "Express position constraints through caliby.pos_constraint_csv."),
+  )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """A packer checkpoint packs the input sequence once per structure."""
+    del purpose
+    if not _is_packer_checkpoint(spec):
+      return {}
+    advice = "A packer checkpoint keeps the input sequence and returns one packing; unset it."
+    return {"num_samples": advice, "temperature": advice}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return whether ``purpose`` is handled for this checkpoint.

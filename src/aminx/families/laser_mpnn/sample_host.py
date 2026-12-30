@@ -34,6 +34,7 @@ from aminx.families.laser_mpnn.featurize import (
   featurize,
 )
 from aminx.host._sampling_helper import _canonical_structure_id
+from aminx.host.design_options import check_positions
 from aminx.host.family_driver import FamilyBatch, SinkArraySpec
 from aminx.host.omit_aa_bias import compile_omit_aa_bias, omit_aa_is_active
 from aminx.model.laser.encoders import encode_structure
@@ -187,10 +188,8 @@ def _chain_mask(features: LaserFeatures, spec: Any, options: LaserOptions) -> np
   mask = np.array(features.chain_mask, dtype=bool, copy=True)
   fixed = getattr(spec, "fixed_positions", None)
   if fixed is not None:
-    for index in np.asarray(fixed, dtype=np.int32).reshape(-1):
-      slot = int(index)
-      if 0 <= slot < mask.shape[0]:
-        mask[slot] = True
+    for slot in check_positions(fixed, mask.shape[0], "fixed_positions", "lasermpnn"):
+      mask[slot] = True
   if options.repack_only:
     mask[:] = True
   return mask

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **Family drivers refuse design options they do not apply.** On Caliby, FAMPNN, LASErMPNN, ProtonPottsMPNN, PottsMPNN, ThermoMPNN and FrustraMPNN, a `sample`, `score` or `sidechain_pack` call that sets an option the driver never reads now raises `ValueError`. Such a call used to run and return results as if the option were unset, so **calls that used to run may now be refused**: the message names the option, the model and what to do instead. Examples: `chain_id` (every chain was designed or scored), `altloc` other than `first`, `backbone_noise` on Caliby and FAMPNN, `fixed_positions` and `bias` on ProtonPottsMPNN, `fixed_mask` on PottsMPNN and LASErMPNN, `tied_positions` when scoring with PottsMPNN, state weights and tie maps, a `frustrampnn` options block, `potts_mpnn.emit_dense_hJ`, and another family's options block. An option left at its default is never refused. Each driver declares its decisions (`design_support`), and a test fails when a specification gains a field without one (`aminx.host.design_options`).
+- **Positions outside the structure are refused.** PottsMPNN and LASErMPNN skipped `fixed_positions` indices that were negative or past the last residue.
+- **A later campaign chunk is refused on family drivers** (`sample_start` other than 0, or `sample_count` different from `num_samples`): the drivers number samples from 0, so a later chunk repeated the first chunk's designs.
+- A non-default family options block on a purpose that runs the shared MPNN path (`score:nll`, `score:logits` on PottsMPNN) is refused.
+
 ### Added
 
 - `altloc="occupancy"` (highest occupancy; ties: lower B-factor, then earlier line) and `altloc="all"` on the specifications, spec JSON, `--altloc` (including `campaign plan` and `ramp-plan`), `ScoreConditionalsUnit` and `PreprocessingSpecification`. `all` leaves the file alone: **protein atoms keep the last position** (one slot per atom), ligand atoms are all kept, and a warning is logged once when a file has alternates for protein atoms. `altloc="last"` is the same result without the warning. An unknown value raises `ValueError`. `parse_structure` accepts `altloc`; without it the file is read as before. See `aminx.io.altloc`.

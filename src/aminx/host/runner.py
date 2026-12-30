@@ -28,6 +28,7 @@ from aminx.host._sampling_helper import (
   _structure_ids_for_batch,
 )
 from aminx.host.bucketing import batch_span, repad_residue_axis, score_rung, trim_residue_axis
+from aminx.host.design_options import refuse_block_on_shared_path
 from aminx.host.family_driver import (
   DRIVER_BACKED_FAMILY_MODULES,
   FAMILY_DRIVERS,
@@ -383,6 +384,7 @@ def sample(
     if purpose not in d.mpnn_fallback_purposes:
       msg = f"{d.name} does not support {purpose} in v1"
       raise ValueError(msg)
+    refuse_block_on_shared_path(d, spec, purpose)
 
   # F002/F003 guard [260826_aminx-invariant-audit]: runner.sample cannot honour
   # multistate spec fields.  score() routes through _score_fused_multistate which
@@ -1921,6 +1923,7 @@ def score(  # noqa: PLR0915
     if purpose not in d.mpnn_fallback_purposes:
       msg = f"{d.name} does not support {purpose} in v1"
       raise ValueError(msg)
+    refuse_block_on_shared_path(d, spec, purpose)
 
   if spec.output_h5_path:
     msg = "score runner: HDF5 streaming output not yet implemented; omit --output-h5-path for in-memory results"

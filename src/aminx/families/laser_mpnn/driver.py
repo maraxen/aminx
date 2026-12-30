@@ -28,6 +28,12 @@ from aminx.families.laser_mpnn.featurize import (
   LaserInputError,
   featurize,
 )
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  Partial,
+  other_family_blocks,
+)
 from aminx.host.family_driver import (
   ALPHABET,
   FAMILY_DRIVERS,
@@ -881,6 +887,48 @@ class LaserDriver:
   name = "lasermpnn"
   options_type = LaserOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
+  design_support = DesignSupport(
+    honoured={
+      "num_samples": ("sample",),
+      "temperature": ("sample",),
+      "bias": ("sample",),
+      "fixed_positions": ("sample",),
+      "omit_aa": ("sample",),
+      "omit_aa_per_position": ("sample",),
+      "backbone_noise": ("sample", "score:*"),
+      "laser": ("sample", "score:*"),
+    },
+    partial={
+      "sequences_to_score": Partial(
+        ("score:*",),
+        "required for every score purpose; proofreading purposes do not use its letters",
+      ),
+    },
+    not_relevant={
+      "ligand_conditioning": "ligand atoms in the input file are used unless laser.ignore_ligand",
+    },
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "num_samples_per_pdb",
+      "fixed_mask",
+      "fixed_tokens",
+      "tied_positions",
+      "ligand_ablation",
+      *other_family_blocks("laser"),
+    ),
+    advice={
+      "fixed_mask": "Pass the same positions as 0-based indices in fixed_positions.",
+      "tied_positions": "For a two-structure joint decode use laser.tied_second_input.",
+      "ligand_ablation": "Set laser.ignore_ligand=True to sample without the ligand.",
+    },
+  )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """``ligand_conditioning=True`` contradicts ``laser.ignore_ligand``."""
+    del purpose
+    if getattr(getattr(spec, "laser", None), "ignore_ligand", False):
+      return {"ligand_conditioning": "Unset laser.ignore_ligand to condition on the ligand."}
+    return {}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """True for ``sample``, scoring, and both proofread purposes."""

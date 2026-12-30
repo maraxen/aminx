@@ -1,0 +1,387 @@
+# ruff: noqa: S101
+"""A family driver never drops a design option without a message.
+
+The drivers are the real registered ones; only ``load`` is replaced, so no weights are read. A
+call that reaches ``load`` passed the option check.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from aminx.cli import app
+from aminx.host import design_options as design
+from aminx.host.campaign import plan_campaign_manifest, run_manifest_row
+from aminx.host.family_driver import DRIVER_BACKED_FAMILY_MODULES
+from aminx.host.runner import _family_driver_for, sample, score
+from aminx.run import options as run_options
+from aminx.run.options import CalibyOptions, PottsMPNNOptions
+from aminx.run.specs import SamplingSpecification, ScoringSpecification, Specs
+
+PDB = str(Path(__file__).parents[1] / "data" / "1ubq.pdb")
+SAMPLERS = ("pottsmpnn", "protonpottsmpnn", "lasermpnn", "caliby", "fampnn")
+ALL_FAMILIES = (*SAMPLERS, "thermompnn", "frustrampnn")
+
+
+class _Loaded(Exception):  # noqa: N818
+  """Raised in place of loading weights."""
+
+
+def _spec_kwargs(family: str) -> dict[str, Any]:
+  kwargs: dict[str, Any] = {"inputs": PDB, "model_family": family}
+  if family == "caliby":
+    kwargs["checkpoint_id"] = "caliby"
+  if family == "fampnn":
+    kwargs["checkpoint_id"] = "fampnn_0_3"
+  return kwargs
+
+
+def _driver(family: str) -> Any:  # noqa: ANN401
+  driver = _family_driver_for(SamplingSpecification(**_spec_kwargs(family)))
+  assert driver is not None
+  return driver
+
+
+@pytest.fixture
+def no_load(monkeypatch: pytest.MonkeyPatch) -> None:
+  """Replace every driver's ``load`` with a sentinel."""
+
+  def load(_self: Any, _spec: Any) -> Any:  # noqa: ANN401
+    raise _Loaded
+
+  for family in ALL_FAMILIES:
+    monkeypatch.setattr(type(_driver(family)), "load", load)
+
+
+def _sample_cases() -> list[Any]:
+  bias = np.zeros((21,), np.float32)
+  bias[0] = 1.0
+  values: dict[str, Any] = {
+    "bias": bias,
+    "fixed_positions": [1, 2],
+    "fixed_mask": np.ones((76,), np.int32),
+    "tied_positions": [(1, 2)],
+    "state_weights": [0.5, 0.5],
+    "multi_state_strategy": "geometric_mean",
+    "tie_group_map": [0, 0, 1],
+    "chain_id": "A",
+    "altloc": "occupancy",
+    "pssm_multi": 0.5,
+    "backbone_noise": 0.2,
+    "temperature": 0.7,
+    "num_samples": 3,
+    "ligand_conditioning": True,
+    "sample_start": 4,
+  }
+  honoured = {
+    "pottsmpnn": {
+      "bias",
+      "fixed_positions",
+      "tied_positions",
+      "backbone_noise",
+      "temperature",
+      "num_samples",
+    },
+    "protonpottsmpnn": {"backbone_noise", "num_samples"},
+    "lasermpnn": {
+      "bias",
+      "fixed_positions",
+      "backbone_noise",
+      "temperature",
+      "num_samples",
+      "ligand_conditioning",
+    },
+    "caliby": {"temperature", "num_samples"},
+    "fampnn": {"bias", "fixed_positions", "fixed_mask", "temperature", "num_samples"},
+  }
+  cases = []
+  for family in SAMPLERS:
+    for name, value in values.items():
+      cases.append(
+        pytest.param(family, name, value, name in honoured[family], id=f"{family}-{name}"),
+      )
+  return cases
+
+
+@pytest.mark.parametrize(("family", "name", "value", "allowed"), _sample_cases())
+def test_sample_refuses_what_it_would_drop(
+  no_load: None,  # noqa: ARG001
+  family: str,
+  name: str,
+  value: Any,  # noqa: ANN401
+  allowed: bool,  # noqa: FBT001
+) -> None:
+  spec = SamplingSpecification(**_spec_kwargs(family), **{name: value})
+  if allowed:
+    with pytest.raises(_Loaded):
+      sample(spec)
+    return
+  with pytest.raises(ValueError, match=name) as raised:
+    sample(spec)
+  assert _driver(family).name in str(raised.value)
+
+
+@pytest.mark.parametrize("family", SAMPLERS)
+def test_sample_defaults_are_never_refused(no_load: None, family: str) -> None:  # noqa: ARG001
+  with pytest.raises(_Loaded):
+    sample(SamplingSpecification(**_spec_kwargs(family)))
+
+
+@pytest.mark.parametrize("family", SAMPLERS)
+def test_explicit_defaults_are_not_refused(no_load: None, family: str) -> None:  # noqa: ARG001
+  """What the CLI and a spec file fill in."""
+  spec = SamplingSpecification(
+    **_spec_kwargs(family),
+    model_weights="original",
+    model_version="v_48_020",
+    backbone_noise=(0.0,),
+    pass_mode="intra",
+    multi_state_temperature=1.0,
+    altloc="first",
+    omit_aa=(),
+    bias=np.zeros((21,), np.float32),
+    fixed_positions=[],
+  )
+  with pytest.raises(_Loaded):
+    sample(spec)
+
+
+@pytest.mark.parametrize(
+  ("family", "kwargs", "name"),
+  [
+    ("pottsmpnn", {"output_kind": "energy", "tied_positions": [(1, 2)]}, "tied_positions"),
+    ("pottsmpnn", {"output_kind": "energy", "temperature": 2.0}, "temperature"),
+    ("pottsmpnn", {"output_kind": "ddg", "sequences_to_score": ["AAA"]}, "sequences_to_score"),
+    ("pottsmpnn", {"output_kind": "energy", "chain_id": "A"}, "chain_id"),
+    ("protonpottsmpnn", {"output_kind": "energy", "chain_id": "A"}, "chain_id"),
+    ("lasermpnn", {"output_kind": "nll", "fixed_mask": np.ones((3,)), "sequences_to_score": ["AAA"]}, "fixed_mask"),
+    ("caliby", {"output_kind": "energy", "backbone_noise": 0.1}, "backbone_noise"),
+    ("fampnn", {"output_kind": "nll", "backbone_noise": 0.1, "sequences_to_score": ["AAA"]}, "backbone_noise"),
+    ("thermompnn", {"output_kind": "ddg", "chain_id": "A"}, "chain_id"),
+    ("frustrampnn", {"output_kind": "frustration", "chain_id": "A"}, "chain_id"),
+  ],
+)
+def test_score_refuses_what_it_would_drop(
+  no_load: None,  # noqa: ARG001
+  family: str,
+  kwargs: dict[str, Any],
+  name: str,
+) -> None:
+  with pytest.raises(ValueError, match=name):
+    score(ScoringSpecification(**_spec_kwargs(family), **kwargs))
+
+
+def test_unread_family_field_is_refused(no_load: None) -> None:  # noqa: ARG001
+  spec = SamplingSpecification(
+    **_spec_kwargs("pottsmpnn"),
+    potts_mpnn=PottsMPNNOptions(emit_dense_hJ=True),
+  )
+  with pytest.raises(ValueError, match="emit_dense_hJ"):
+    sample(spec)
+
+
+def test_an_own_default_block_is_accepted(no_load: None) -> None:  # noqa: ARG001
+  with pytest.raises(_Loaded):
+    sample(SamplingSpecification(**_spec_kwargs("caliby"), caliby=CalibyOptions()))
+
+
+def test_packer_checkpoint_refuses_sample_count(no_load: None) -> None:  # noqa: ARG001
+  spec = SamplingSpecification(
+    inputs=PDB,
+    model_family="caliby",
+    checkpoint_id="caliby_packer_000",
+    num_samples=4,
+  )
+  with pytest.raises(ValueError, match="num_samples"):
+    sample(spec)
+
+
+@pytest.mark.parametrize(
+  ("family", "block", "options"),
+  [
+    ("pottsmpnn", "potts_mpnn", PottsMPNNOptions(skip_gaps=True)),
+  ],
+)
+def test_shared_scoring_path_refuses_the_family_block(
+  family: str,
+  block: str,
+  options: Any,  # noqa: ANN401
+) -> None:
+  spec = ScoringSpecification(
+    **_spec_kwargs(family),
+    output_kind="nll",
+    sequences_to_score=["AAA"],
+    **{block: options},
+  )
+  with pytest.raises(ValueError, match=block):
+    score(spec)
+
+
+@pytest.mark.parametrize("family", ["pottsmpnn", "lasermpnn"])
+@pytest.mark.parametrize("positions", [[500], [-1]])
+def test_drivers_refuse_positions_they_used_to_skip(family: str, positions: list[int]) -> None:
+  if family == "lasermpnn":
+    pytest.importorskip("prody")
+  spec = SamplingSpecification(**_spec_kwargs(family), fixed_positions=positions)
+  with pytest.raises(ValueError, match="fixed_positions"):
+    list(_driver(family).batches(spec))
+
+
+@pytest.mark.parametrize("chunk_size", [1, 2])
+def test_planned_campaign_row(no_load: None, tmp_path: Path, chunk_size: int) -> None:  # noqa: ARG001
+  """Plan then run a row: a one-design row runs; a larger one with num_samples=1 is refused."""
+  rows = plan_campaign_manifest(
+    base_spec=SamplingSpecification(inputs=[PDB]),
+    campaign_id="c",
+    designs_per_library_type=chunk_size,
+    samples_chunk_size=chunk_size,
+    output_root=str(tmp_path),
+    git_sha="0" * 40,
+    git_provenance_source="explicit",
+    backends=["pottsmpnn", "lasermpnn"],
+  )
+  assert len(rows) == 2
+  for index in range(len(rows)):
+    expected = _Loaded if chunk_size == 1 else ValueError
+    with pytest.raises(expected, match=None if chunk_size == 1 else "sample_count"):
+      run_manifest_row(rows, row_index=index)
+
+
+def test_positions_outside_the_structure_are_refused() -> None:
+  assert design.check_positions([0, 4], 5, "fixed_positions", "x") == [0, 4]
+  for bad in ([5], [-1], [1.5], np.array([True, False])):
+    with pytest.raises(ValueError, match="fixed_positions"):
+      design.check_positions(bad, 5, "fixed_positions", "x")
+
+
+def test_a_driver_without_declarations_is_refused() -> None:
+  """Fail closed: a new driver must declare before it may accept a set option."""
+
+  class Undeclared:
+    name = "undeclared"
+
+  spec = SamplingSpecification(inputs=PDB, chain_id="A")
+  with pytest.raises(ValueError, match="chain_id"):
+    design.refuse_unhonoured_options(Undeclared(), spec, "sample")
+
+
+def test_stand_in_driver_runs_at_defaults() -> None:
+  class Undeclared:
+    name = "undeclared"
+
+  design.refuse_unhonoured_options(Undeclared(), SamplingSpecification(inputs=PDB), "sample")
+
+
+# The three tests below fail when something new has no decision.
+
+
+def test_every_specification_field_has_a_place() -> None:
+  fields = {
+    item.name for cls in (*Specs.__args__,) for item in dataclasses.fields(cls)
+  }
+  catalogued = design.catalogued_fields()
+  assert fields - catalogued == set(), "add to OPTIONS or NOT_DESIGN_FIELDS"
+  assert catalogued - fields == set(), "stale entry"
+  option_fields = {name for option in design.OPTIONS.values() for name in option.fields}
+  assert option_fields & set(design.NOT_DESIGN_FIELDS) == set()
+
+
+def test_every_driver_decides_every_option() -> None:
+  assert set(ALL_FAMILIES) == set(DRIVER_BACKED_FAMILY_MODULES)
+  for family in ALL_FAMILIES:
+    names = _driver(family).design_support.names()
+    assert sorted(set(design.OPTIONS) - set(names)) == [], family
+    assert sorted(set(names) - set(design.OPTIONS)) == [], family
+    assert sorted({name for name in names if names.count(name) > 1}) == [], family
+
+
+def test_every_family_option_field_is_read() -> None:
+  """A field in a family options block that nothing reads must be refused by name."""
+  root = Path(run_options.__file__).parents[1]
+  classes = {
+    node.name: [item.target.id for item in node.body if isinstance(item, ast.AnnAssign)]
+    for node in ast.parse(Path(run_options.__file__).read_text(encoding="utf-8")).body
+    if isinstance(node, ast.ClassDef)
+  }
+  blocks = {
+    "PottsMPNNOptions": "potts_mpnn",
+    "ProtonPottsOptions": "protonpotts",
+    "LaserOptions": "laser",
+    "CalibyOptions": "caliby",
+    "FAMPNNOptions": "fampnn",
+    "ThermoMPNNOptions": "thermo",
+  }
+  sources = [
+    (str(path), path.read_text(encoding="utf-8"))
+    for path in root.rglob("*.py")
+    if path.name not in ("options.py", "design_options.py")
+  ]
+  unread = [
+    name
+    for cls, key in blocks.items()
+    for name in classes[cls]
+    if not any(f".{name}" in text or f'"{name}"' in text for path, text in sources if key in path)
+  ]
+  assert [name for name in unread if name not in design.OPTIONS] == []
+
+
+@pytest.mark.parametrize("family", SAMPLERS)
+def test_campaign_row_values_are_not_refused(no_load: None, family: str) -> None:  # noqa: ARG001
+  """What the campaign planners write on a single-chunk row of a driver-backed arm."""
+  spec = SamplingSpecification(
+    **_spec_kwargs(family),
+    campaign_mode=True,
+    return_logits=False,
+    ligand_conditioning=False,
+    sidechain_conditioning=False,
+    grid_mode=True,
+    job_id="job",
+    chunk_id=0,
+    num_samples=1,
+    sample_start=0,
+    sample_count=1,
+  )
+  with pytest.raises(_Loaded):
+    sample(spec)
+
+
+def test_a_later_chunk_is_refused(no_load: None) -> None:  # noqa: ARG001
+  spec = SamplingSpecification(
+    **_spec_kwargs("lasermpnn"),
+    grid_mode=True,
+    job_id="job",
+    chunk_id=1,
+    num_samples=4,
+    sample_start=4,
+    sample_count=4,
+  )
+  with pytest.raises(ValueError, match="sample_start"):
+    sample(spec)
+
+
+@pytest.mark.parametrize("family", SAMPLERS)
+@pytest.mark.parametrize("command", ["sample", "score"])
+def test_cli_defaults_reach_the_driver(no_load: None, family: str, command: str) -> None:  # noqa: ARG001
+  args = ["run", "--model-family", family, command, "--inputs", PDB]
+  if command == "score":
+    kind = "nll" if family in ("lasermpnn", "fampnn") else "energy"
+    args += ["--output-kind", kind, "--sequences-to-score", "A" * 76]
+  result = CliRunner().invoke(app, args)
+  assert isinstance(result.exception, _Loaded), (result.exit_code, result.output, result.exception)
+
+
+@pytest.mark.parametrize("family", SAMPLERS)
+def test_cli_refuses_a_chain_choice(no_load: None, family: str) -> None:  # noqa: ARG001
+  result = CliRunner().invoke(
+    app,
+    ["run", "--model-family", family, "--chain-id", "A", "sample", "--inputs", PDB],
+  )
+  assert isinstance(result.exception, ValueError), (result.output, result.exception)
+  assert "chain_id" in str(result.exception)

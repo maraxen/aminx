@@ -58,6 +58,11 @@ from aminx.families.thermo_mpnn.model import (
   cast_floating,
 )
 from aminx.host.bucketing import bucket_ladder
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  other_family_blocks,
+)
 from aminx.host.family_driver import (
   FAMILY_DRIVERS,
   FamilyBatch,
@@ -623,6 +628,28 @@ class ThermoMPNNDriver:
   capabilities: tuple[str, ...] = ("score:ddg",)
   options_type = ThermoMPNNOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
+  design_support = DesignSupport(
+    honoured={"thermompnn": ("score:ddg",)},
+    partial={},
+    not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "num_samples",
+      "num_samples_per_pdb",
+      "temperature",
+      "bias",
+      "fixed_positions",
+      "fixed_mask",
+      "fixed_tokens",
+      "omit_aa",
+      "omit_aa_per_position",
+      "tied_positions",
+      "backbone_noise",
+      "ligand_conditioning",
+      "sequences_to_score",
+      *other_family_blocks("thermompnn"),
+    ),
+  )
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return True if purpose is supported by ThermoMPNNDriver."""

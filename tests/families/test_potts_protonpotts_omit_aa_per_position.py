@@ -770,6 +770,7 @@ def test_campaign_manifest_roundtrip_applies_omit_aa_per_position_for_both_famil
     output_h5_path=None,
     output_zarr_path=None,
     num_samples=2,
+    sample_count=2,
     samples_chunk_size=2,
     potts_mpnn=PottsMPNNOptions(optimization_mode="potts", optimization_temperature=0.0),
   )

@@ -35,6 +35,11 @@ from aminx.families.frustra_mpnn.options import (
 )
 from aminx.families.frustra_mpnn.weights import load_frustra_mpnn_eqx
 from aminx.host.bucketing import bucket_ladder
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  other_family_blocks,
+)
 from aminx.host.family_driver import (
   FAMILY_DRIVERS,
   FamilyBatch,
@@ -186,6 +191,32 @@ class FrustraMPNNDriver:
   )
   options_type = FrustraMPNNOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset({"sample"})
+  design_support = DesignSupport(
+    honoured={},
+    partial={},
+    not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "num_samples",
+      "num_samples_per_pdb",
+      "temperature",
+      "bias",
+      "fixed_positions",
+      "fixed_mask",
+      "fixed_tokens",
+      "omit_aa",
+      "omit_aa_per_position",
+      "tied_positions",
+      "backbone_noise",
+      "ligand_conditioning",
+      "sequences_to_score",
+      "frustrampnn",
+      *other_family_blocks("frustrampnn"),
+    ),
+    advice={
+      "frustrampnn": "The driver does not read this block and runs with default options; remove it.",
+    },
+  )
   #: Provenance of the last weights :meth:`load_model` resolved. Registry loads record the
   #: pinned sha256; an explicit ``local_path`` is ``source="unpinned"``.
   weight_provenance: WeightProvenance | None = None

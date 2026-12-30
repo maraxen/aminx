@@ -120,6 +120,9 @@ class FamilyDriver(Protocol):
 
   ``load`` must not apply ``eqx.nn.inference_mode``. Fallback purposes call
   ``mpnn_core`` on that result and the MPNN prep path applies inference mode.
+
+  A driver also declares ``design_support`` (:class:`aminx.host.design_options.DesignSupport`),
+  its decision for every design option. A driver without one accepts only default options.
   """
 
   name: str
