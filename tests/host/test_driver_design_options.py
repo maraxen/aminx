@@ -254,6 +254,27 @@ def test_planned_campaign_row(no_load: None, tmp_path: Path, chunk_size: int) ->
       run_manifest_row(rows, row_index=index)
 
 
+def test_planned_rows_run_when_num_samples_matches_the_chunk(
+  no_load: None,  # noqa: ARG001
+  tmp_path: Path,
+) -> None:
+  """The way round stated in the CHANGELOG. ProtonPottsMPNN still draws one design per call."""
+  rows = plan_campaign_manifest(
+    base_spec=SamplingSpecification(inputs=[PDB], num_samples=2),
+    campaign_id="c",
+    designs_per_library_type=2,
+    samples_chunk_size=2,
+    output_root=str(tmp_path),
+    git_sha="0" * 40,
+    git_provenance_source="explicit",
+    backends=["pottsmpnn", "lasermpnn"],
+  )
+  assert len(rows) == 2
+  for index in range(len(rows)):
+    with pytest.raises(_Loaded):
+      run_manifest_row(rows, row_index=index)
+
+
 def test_positions_outside_the_structure_are_refused() -> None:
   assert design.check_positions([0, 4], 5, "fixed_positions", "x") == [0, 4]
   for bad in ([5], [-1], [1.5], np.array([True, False])):
