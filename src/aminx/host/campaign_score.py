@@ -61,6 +61,7 @@ import numpy as np
 from aminx.host.bucketing import ligand_atom_rung, rung_for, sequence_count_rung
 from aminx.host.campaign import SCORE_CONDITIONALS_TASK
 from aminx.io.altloc import check_altloc
+from aminx.io.residue_numbering import check_residue_numbering
 from aminx.io.residue_reading import check_residue_reading
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,8 @@ class ScoreConditionalsUnit:
     Loader padding length (the runner trims to its length rung).
   residue_reading : str
     Which records become residues (``ScoringSpecification.residue_reading``).
+  residue_numbering : str | None
+    The position each residue gets (``ScoringSpecification.residue_numbering``).
   altloc : str
     Which position to read for an atom at several alternate locations
     (``ScoringSpecification.altloc``).
@@ -131,6 +134,7 @@ class ScoreConditionalsUnit:
   max_length: int = 512
   altloc: str = "first"
   residue_reading: str = "unknown"
+  residue_numbering: str | None = None
   extra: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -266,6 +270,11 @@ def build_score_conditionals_row(
 
   check_altloc(unit.altloc)
   check_residue_reading(unit.residue_reading)
+  numbering = (
+    {}
+    if unit.residue_numbering is None
+    else {"residue_numbering": check_residue_numbering(unit.residue_numbering)}
+  )
   length = validate_mpnn_sequences(unit.sequences)
   masks = load_and_validate_masks(unit.ar_masks_path, unit.designable_mask, length)
   k, n = int(masks.shape[0]), len(unit.sequences)
@@ -334,6 +343,7 @@ def build_score_conditionals_row(
     hash_payload["altloc"] = unit.altloc
   if unit.residue_reading != "unknown":
     hash_payload["residue_reading"] = unit.residue_reading
+  hash_payload.update(numbering)
   row_hash = hashlib.sha256(canonical_json_bytes(hash_payload)).hexdigest()
   output_path = _row_output_path(Path(output_root), campaign_id=campaign_id, row_hash=row_hash)
   unit_spec: dict[str, Any] = {
@@ -342,6 +352,7 @@ def build_score_conditionals_row(
     "chain_id": chain,
     "altloc": unit.altloc,
     "residue_reading": unit.residue_reading,
+    **numbering,
     "checkpoint_id": unit.checkpoint_id,
     "model_family": family,
     "sequences": list(unit.sequences),
@@ -707,6 +718,7 @@ def scoring_spec_for_unit(
     chain_id=payload.get("chain_id"),
     altloc=payload.get("altloc") or "first",
     residue_reading=payload.get("residue_reading") or "unknown",
+    residue_numbering=payload.get("residue_numbering"),
     checkpoint_id=str(payload["checkpoint_id"]),
     model_family=str(payload["model_family"]),
     sequences_to_score=list(payload["sequences"] if sequences is None else sequences),
@@ -1219,6 +1231,7 @@ def execute_score_conditionals_unit(
     "chain_id": payload.get("chain_id"),
     "altloc": payload.get("altloc") or "first",
     "residue_reading": payload.get("residue_reading") or "unknown",
+    "residue_numbering": payload.get("residue_numbering"),
     "checkpoint_id": payload["checkpoint_id"],
     "model_family": payload["model_family"],
     "sequences": list(payload["sequences"]),

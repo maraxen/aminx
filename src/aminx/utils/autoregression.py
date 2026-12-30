@@ -188,8 +188,10 @@ def resolve_tie_groups(
       tie_group_map: jnp.ndarray of shape (n,) with group ids.
 
   """
+  from aminx.io.residue_numbering import pdb_numbers  # noqa: PLC0415
+
   chain_ids = np.asarray(combined_protein.chain_index[0])
-  residue_indices = np.asarray(combined_protein.residue_index[0])
+  residue_indices = pdb_numbers(combined_protein)[0]  # labels name the file's numbers
   raw_mask = getattr(combined_protein, "mask", None)
   mask_arr = np.asarray(raw_mask[0]) if raw_mask is not None else None
   n = int(chain_ids.shape[0])

@@ -276,7 +276,8 @@ def load_conformational_states(
   per_state_residue_index: list[np.ndarray] = []
   per_state_aatype: list[np.ndarray] = []
   for path in structure_paths:
-    protein = parse_structure(path)
+    # States are aligned by the numbers the files print.
+    protein = parse_structure(path, residue_numbering="pdb_number")
     per_state_coords.append(np.asarray(protein.coordinates)[:, 1, :])  # CA = atom37 index 1
     per_state_residue_index.append(np.asarray(protein.residue_index))
     per_state_aatype.append(np.asarray(protein.aatype))

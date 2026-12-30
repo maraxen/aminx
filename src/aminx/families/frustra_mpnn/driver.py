@@ -20,6 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 from xtrax.tiling import AxisSpec
 
+from aminx.io.residue_numbering import resolve_residue_numbering
 from aminx.families.frustra_mpnn.convert import (
   load_frustra_mpnn_checkpoint,
 )
@@ -199,8 +200,10 @@ class FrustraMPNNDriver:
     self,
     pdb_path: str | Path | Mapping[str, Any],
     chains: str | Sequence[str] | None = None,
+    residue_numbering: str | None = None,
   ) -> dict[str, Any]:
     """Parse structure path or feature dictionary into standard arrays."""
+    numbering = resolve_residue_numbering(residue_numbering, "frustrampnn")
     allowed_chains: set[str] | None = None
     if chains is not None:
       if isinstance(chains, str):
@@ -241,7 +244,7 @@ class FrustraMPNNDriver:
       try:
         from aminx.io.parsing import parse_structure  # noqa: PLC0415
 
-        prot = parse_structure(path)
+        prot = parse_structure(path, residue_numbering=numbering)
         coords37 = np.asarray(prot.coordinates, dtype=np.float32)
         if coords37.ndim == 4:
           coords37 = coords37[0]
@@ -461,7 +464,11 @@ class FrustraMPNNDriver:
     pending: list[tuple[int, str]] = []
     for index, item in enumerate(inputs_list):
       try:
-        prepared = self.prepare_structure(item, chains=chains)
+        prepared = self.prepare_structure(
+          item,
+          chains=chains,
+          residue_numbering=getattr(spec, "residue_numbering", None),
+        )
       except Exception as exc:  # noqa: BLE001
         pending.append((index, str(exc)))
         continue

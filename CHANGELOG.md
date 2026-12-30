@@ -6,7 +6,12 @@
 
 - `altloc="occupancy"` (highest occupancy; ties: lower B-factor, then earlier line) and `altloc="all"` on the specifications, spec JSON, `--altloc` (including `campaign plan` and `ramp-plan`), `ScoreConditionalsUnit` and `PreprocessingSpecification`. `all` leaves the file alone: **protein atoms keep the last position** (one slot per atom), ligand atoms are all kept, and a warning is logged once when a file has alternates for protein atoms. `altloc="last"` is the same result without the warning. An unknown value raises `ValueError`. `parse_structure` accepts `altloc`; without it the file is read as before. See `aminx.io.altloc`.
 - `PreprocessingSpecification` keeps `occupancy` as its default, so training data prepared with the default does not change.
-- `residue_reading="unknown"` (default) or `"proteinmpnn"`, on the specifications, spec JSON, `--residue-reading` (including `campaign plan` and `ramp-plan`), `parse_structure`, `ScoreConditionalsUnit` and `PreprocessingSpecification`. The default reads files as before. `proteinmpnn` reads a PDB file as the original ProteinMPNN does: `HETATM` `MSE` is `M` (the default reads it `X`), every other record that is not `ATOM` is skipped (`HETATM` residues such as `SEP`, and `MODEL` records), a non-standard residue name is `X` with no CHARMM renaming, and a residue missing any of `N`, `CA`, `C` or `O` is masked. Matching the original also needs `altloc="first"`. It still differs in that the original adds a masked `X` row for every numbering gap, counts insertion-code residues separately in the positional index and puts designed chains first. Refused for other model families, CA-only checkpoints, preprocessed records and mmCIF. See `aminx.io.residue_reading`.
+- `residue_reading="unknown"` (default) or `"proteinmpnn"`, on the specifications, spec JSON, `--residue-reading` (including `campaign plan` and `ramp-plan`), `parse_structure`, `ScoreConditionalsUnit` and `PreprocessingSpecification`. The default reads files as before. `proteinmpnn` reads a PDB file as the original ProteinMPNN does: `HETATM` `MSE` is `M` (the default reads it `X`), every other record that is not `ATOM` is skipped (`HETATM` residues such as `SEP`, and `MODEL` records), a non-standard residue name is `X` with no CHARMM renaming, and a residue missing any of `N`, `CA`, `C` or `O` is masked. Matching the original also needs `altloc="first"`. It still differs in that the original adds a masked `X` row for every numbering gap and puts designed chains first. Refused for other model families, CA-only checkpoints, preprocessed records and mmCIF. See `aminx.io.residue_reading`.
+- **`residue_numbering`** (specification, spec JSON, `--residue-numbering`, campaign plan and
+  rows, `ScoreConditionalsUnit`, `PreprocessingSpecification`, `parse_structure`): the position
+  each residue gets in the model's relative-position features. `"proteinmpnn"`, `"ligandmpnn"` or
+  `"pdb_number"`; unset is the rule of the model family's original. See
+  `aminx.io.residue_numbering`.
 - **`tie_combination` and `tie_weights`** (specification, CLI, campaign plan, row and reuse
   hashes): `weighted_mean` combines tied positions as `sum(w_i * l_i) / n`, weights may be
   negative, and the bias of the highest-index member is added. The default stays
@@ -22,6 +27,24 @@
   not written into saved specifications or hashes.
 
 ### Fixed
+
+- **Residues with insertion codes (`82`, `82A`, `82B`) get positions of their own**, as in the
+  original models; they shared one. **Who notices:** anyone who reads structure files with
+  insertion codes, which antibody numbering schemes (Kabat, Chothia, IMGT) use: logits, scores
+  and samples change for every residue whose neighbourhood includes such a position, with
+  ProteinMPNN-family, LigandMPNN, membrane, ThermoMPNN and FrustraMPNN weights. Files without
+  insertion codes give the same bytes as before. `residue_numbering="pdb_number"` gives the old
+  behaviour.
+  - `Protein.residue_index` now holds the model's position when the two differ; the printed
+    numbers are in `pdb_residue_index` (`aminx.io.residue_numbering.pdb_numbers`). Residue
+    labels such as `tied_positions` pairs still use the printed numbers.
+  - The two originals differ when the codes of one number are not in sorted order in the file
+    (`112B, 112A, 112`, as IMGT numbering writes some loops): ProteinMPNN sorts them,
+    LigandMPNN follows the file. **aminx matches ProteinMPNN only**: its parser returns those
+    residues sorted, so the `ligandmpnn` rule gives ProteinMPNN's positions there, with a
+    warning.
+  - A preprocessed output written before has the printed numbers: resume it with
+    `residue_numbering="pdb_number"` or write a new one.
 
 - **`altloc="first"` now reads the first position in the file.** The loader behind `sample`, `score`, `inspect`, `jacobian` and training ignored the setting and kept the *last* line of an atom listed at several alternate locations. Results change for structure files with alternate locations; files without them parse as before. `first` is per atom, as in the reference ProteinMPNN parser. When the alternates are different amino acids, the residue keeps the first line's name, N/CA/C/O are taken per atom from the first line, and the other residue's side chain is dropped.
 - `Protein.source` from the loader behind `sample`, `score` and training named a temporary, already deleted file when the input had to be rewritten (CHARMM names, alternate locations). It names the given file again, also in `skipped_inputs`.
@@ -89,7 +112,7 @@
 
 ### Changed: what has to be recomputed
 
-- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 7 (6 was used by an intermediate state with other multi-state numerics, so no stamp under it is reused). Outputs stamped before are set aside and computed again on resume.
+- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 8 (6 and 7 were used by intermediate states with other numerics, so no stamp under them is reused). Outputs stamped before are set aside and computed again on resume.
 - Multi-state results change where the Fixed entries say so; the same epoch covers them.
 - `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
 - Campaign rows with an `altloc` other than `first` have their own row hash and output path.

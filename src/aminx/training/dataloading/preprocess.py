@@ -34,6 +34,7 @@ from array_record.python.array_record_module import (  # type: ignore[unresolved
 
 from aminx.io.altloc import check_altloc
 from aminx.io.parsing import parse_structure
+from aminx.io.residue_numbering import ResidueNumbering, resolve_residue_numbering
 from aminx.io.residue_reading import ResidueReading, check_residue_reading
 
 # Patch msgpack to handle numpy arrays
@@ -68,11 +69,15 @@ class PreprocessingSpecification:
   altloc: Literal["first", "occupancy", "all", "last"] = "occupancy"
   # See aminx.io.residue_reading. Recorded and checked on resume like ``altloc``.
   residue_reading: ResidueReading = "unknown"
+  # See aminx.io.residue_numbering. None is the original ProteinMPNN's rule. The records keep
+  # the positions; recorded and checked on resume.
+  residue_numbering: ResidueNumbering | None = None
 
   def __post_init__(self) -> None:
     """Set dependent paths."""
     check_altloc(self.altloc)
     check_residue_reading(self.residue_reading)
+    resolve_residue_numbering(self.residue_numbering, None)
     object.__setattr__(self, "metadata_file", self.output_file.with_suffix(".jsonl"))
     object.__setattr__(self, "index_file", self.output_file.with_suffix(".index"))
     object.__setattr__(self, "temp_dir", self.output_file.parent / f"tmp_{self.output_file.stem}")
@@ -104,6 +109,7 @@ def _worker_process_protein(
       force_field=spec.force_field,
       altloc=None if spec.altloc == "occupancy" else spec.altloc,
       residue_reading=None if spec.residue_reading == "unknown" else spec.residue_reading,
+      residue_numbering=resolve_residue_numbering(spec.residue_numbering, None),
     )
 
     # Physics features are computed by proxide separately
@@ -218,13 +224,18 @@ def _append_metadata(
   """Append a single result entry, with the settings that decide how the file was read."""
   entry = {"id": protein_id, "status": status, "altloc": spec.altloc}
   entry["residue_reading"] = spec.residue_reading
+  entry["residue_numbering"] = resolve_residue_numbering(spec.residue_numbering, None)
   with metadata_file.open("a") as f:
     f.write(json.dumps(entry) + "\n")
 
 
 # What an entry without the key was made with: versions that had no setting read the highest
 # occupancy and kept every residue.
-_UNRECORDED: dict[str, str] = {"altloc": "occupancy", "residue_reading": "unknown"}
+_UNRECORDED: dict[str, str] = {
+  "altloc": "occupancy",
+  "residue_reading": "unknown",
+  "residue_numbering": "pdb_number",
+}
 
 
 def _check_resumed_setting(metadata_file: Path, key: str, value: str) -> None:
@@ -388,6 +399,11 @@ def run_preprocessing_pipeline(spec: PreprocessingSpecification) -> dict[str, An
   if spec.resume_from_checkpoint:
     _check_resumed_setting(spec.metadata_file, "altloc", spec.altloc)
     _check_resumed_setting(spec.metadata_file, "residue_reading", spec.residue_reading)
+    _check_resumed_setting(
+      spec.metadata_file,
+      "residue_numbering",
+      resolve_residue_numbering(spec.residue_numbering, None),
+    )
   files_to_process, initial_processed, initial_failed = _filter_files(
     pqr_files,
     spec.metadata_file,

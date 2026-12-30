@@ -45,6 +45,7 @@ import numpy as np
 from jaxtyping import Array, Float, Int
 from xtrax.tiling import AxisSpec
 
+from aminx.io.residue_numbering import resolve_residue_numbering
 from aminx.families.thermo_mpnn.convert import (
   load_thermo_mpnn_checkpoint,
   load_thermo_mpnn_double_checkpoint,
@@ -634,6 +635,7 @@ class ThermoMPNNDriver:
     pdb_path: str | Path | Mapping[str, Any],
     *,
     chains: Sequence[str] | None = None,
+    residue_numbering: str | None = None,
   ) -> dict[str, Any]:
     """Parse a structure path or feature mapping into ThermoMPNN backbone arrays.
 
@@ -654,6 +656,7 @@ class ThermoMPNNDriver:
       ``structure_id``, and ``length``.
     """
     selected_chains = _normalize_chains(chains)
+    numbering = resolve_residue_numbering(residue_numbering, "thermompnn")
 
     if isinstance(pdb_path, Mapping):
       raw_coords = np.asarray(pdb_path["coords"], dtype=np.float32)
@@ -736,7 +739,7 @@ class ThermoMPNNDriver:
     try:
       from aminx.io.parsing import parse_structure  # noqa: PLC0415
 
-      prot = parse_structure(path)
+      prot = parse_structure(path, residue_numbering=numbering)
       coords37 = np.asarray(prot.coordinates, dtype=np.float32)
       if coords37.ndim == 4:
         coords37 = coords37[0]
@@ -988,7 +991,11 @@ class ThermoMPNNDriver:
     pending: list[tuple[int, str]] = []
     for index, item in enumerate(inputs_list):
       try:
-        prepared = self.prepare_structure(item, chains=opts.chains)
+        prepared = self.prepare_structure(
+          item,
+          chains=opts.chains,
+          residue_numbering=getattr(spec, "residue_numbering", None),
+        )
       except Exception as exc:  # noqa: BLE001
         pending.append((index, str(exc)))
         continue
