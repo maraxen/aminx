@@ -247,7 +247,8 @@ OPTIONS: dict[str, Option] = {
   "sample_count": Option(
     ("sample_count",),
     _sample_count,
-    "Family drivers draw num_samples designs; set num_samples equal to sample_count.",
+    "Family drivers draw num_samples designs; set num_samples equal to sample_count, or plan "
+    "a campaign manifest again.",
   ),
   "temperature": Option(("temperature",), _temperature, _UNSET_IT),
   "sampling_strategy": _field("sampling_strategy", "Use sampling_strategy='temperature'."),
