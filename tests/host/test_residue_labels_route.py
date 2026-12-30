@@ -141,3 +141,44 @@ def test_labels_on_preprocessed_records(
   records.with_suffix(".jsonl").unlink()
   with pytest.raises(ValueError, match="no readable"):
     run()
+
+
+@pytest.mark.parametrize("coded_first", [True, False])
+def test_sample_ties_each_files_own_rows_in_a_mixed_batch(
+  seen: list[list[int]], coded_first: bool,
+) -> None:
+  """A file with insertion codes batched with one without, in either order."""
+  from aminx.host.runner import sample
+
+  plain = str(Path(FAB).parents[1] / "1ubq.pdb")
+  # 1ubq prints 1..76, so its rows are one less than the numbers.
+  expected = {FAB: [60, 70], plain: [59, 69]}
+  files = [FAB, plain] if coded_first else [plain, FAB]
+  sample(
+    inputs=files, batch_size=2, tied_positions=[((0, 60), (0, 70))], num_samples=1,
+    temperature=1.0,
+  )
+  assert seen == [expected[f] for f in files]
+
+
+@pytest.mark.parametrize("coded_first", [True, False])
+def test_concatenated_inputs_keep_the_printed_numbers(
+  monkeypatch: pytest.MonkeyPatch, coded_first: bool,
+) -> None:
+  from aminx.host import prep
+  from aminx.io.residue_numbering import pdb_numbers
+  from aminx.run.specs import SamplingSpecification
+
+  monkeypatch.setattr(prep, "load_model", lambda *_a, **_k: {})
+  plain = str(Path(FAB).parents[1] / "1ubq.pdb")
+
+  def printed(inputs: list[str], **kwargs: object) -> np.ndarray:
+    spec = SamplingSpecification(inputs=inputs, batch_size=len(inputs), **kwargs)
+    stream, _ = prep.prep_protein_stream_and_model(spec)
+    (batch,) = list(stream)
+    present = np.asarray(batch.atom_mask).reshape(*np.asarray(batch.residue_index).shape, -1)
+    return pdb_numbers(batch)[present.sum(-1) > 0]
+
+  files = [FAB, plain] if coded_first else [plain, FAB]
+  alone = np.concatenate([printed([f]) for f in files])
+  assert np.array_equal(printed(files, pass_mode="inter"), alone)
