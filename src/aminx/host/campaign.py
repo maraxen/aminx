@@ -2264,7 +2264,8 @@ def _refuse_unchunkable_designs(spec: Any, family: str, designs: int) -> None:  
   advice = " ".join(f"{name}: {text}" for name, text in found)
   msg = (
     f"model_family={family!r} cannot make designs_per_library_type={designs} designs in campaign "
-    f"rows. Plan it with designs_per_library_type=1. {advice}"
+    f"rows. Plan it with designs_per_library_type=1, or make the designs in a direct Python "
+    f"call. {advice}"
   )
   raise ValueError(msg)
 

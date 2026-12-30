@@ -201,3 +201,48 @@ def test_a_planned_laser_row_samples(tmp_path: Path, monkeypatch: pytest.MonkeyP
   extra = _weights("lasermpnn", tmp_path, monkeypatch)
   (row,) = _plan(tmp_path, "lasermpnn", 1, 1, **extra)
   assert _run(row)["sequence"].shape[0] == 1
+
+
+def _stored(row: dict) -> dict[str, np.ndarray]:
+  """The arrays a row wrote, by their path in its store without the structure and chunk keys."""
+  import zarr  # noqa: PLC0415
+
+  root = zarr.open_group(row["sampling_spec"]["output_zarr_path"], mode="r")
+  found: dict[str, np.ndarray] = {}
+  for path, node in root.members(max_depth=None):
+    if isinstance(node, zarr.Array):
+      name = path.rsplit("/", 1)[-1]
+      assert name not in found, sorted(path for path, _ in root.members(max_depth=None))
+      found[name] = np.asarray(node[:])
+  return found
+
+
+def test_two_rows_run_and_their_stores_join(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  extra = _weights("pottsmpnn", tmp_path, monkeypatch)
+  rows = _plan(tmp_path / "parts", "pottsmpnn", 4, 2, **extra)
+  whole = _plan(tmp_path / "whole", "pottsmpnn", 4, 4, **extra)
+  for index in range(len(rows)):
+    campaign.run_manifest_row(rows, row_index=index)
+  campaign.run_manifest_row(whole, row_index=0)
+
+  first, second = (_stored(row) for row in rows)
+  one = _stored(whole[0])
+  assert not np.array_equal(first["sequence"], second["sequence"])
+  for name in ("sequence", "refined_sequence"):
+    np.testing.assert_array_equal(np.concatenate([first[name], second[name]]), one[name])
+
+
+def test_a_remainder_of_one_design_keeps_its_sequence(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """``refined_sequence`` of a one-design row is not compared: upstream refines it in another order."""
+  extra = _weights("pottsmpnn", tmp_path, monkeypatch)
+  parts = [_run(row) for row in _plan(tmp_path, "pottsmpnn", 3, 2, **extra)]
+  (whole,) = _plan(tmp_path, "pottsmpnn", 3, 3, **extra)
+  one = _run(whole)
+  np.testing.assert_array_equal(np.concatenate([p["sequence"] for p in parts]), one["sequence"])
+  np.testing.assert_array_equal(parts[0]["refined_sequence"], one["refined_sequence"][:2])
