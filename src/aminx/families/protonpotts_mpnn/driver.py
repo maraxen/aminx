@@ -305,6 +305,7 @@ class ProtonPottsDriver:
     not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
     refused=(
       *REFUSED_BY_EVERY_DRIVER,
+      "sample_start",
       "num_samples_per_pdb",
       "temperature",
       "bias",

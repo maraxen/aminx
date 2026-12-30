@@ -191,7 +191,7 @@ def test_knob_semantics_pos_constraint_csv(tmp_path: Path, proposal: str) -> Non
   out = stages(
     batch,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=spec.num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(7),
   )
@@ -407,7 +407,11 @@ def test_knob_semantics_potts_only_cond(tmp_path: Path) -> None:
       sequences_to_score=None,
     )
     out = drv.stages(spec, purpose, model)(
-      batch, chunk_start=0, chunk_count=1, scalar_dropout=False, dropout_key=jax.random.PRNGKey(3)
+      batch,
+      chunk_start=0,
+      chunk_count=spec.num_samples,
+      scalar_dropout=False,
+      dropout_key=jax.random.PRNGKey(3),
     )
     return {k: np.asarray(v) for k, v in out.items()}
 

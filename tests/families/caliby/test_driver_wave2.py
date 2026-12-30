@@ -420,7 +420,7 @@ def test_conformer_file_ensemble_wiring_alignment_and_aggregation(tmp_path: Path
   sample_out = drv.stages(spec_primary, "sample", model)(
     batch_primary,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=spec_primary.num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(0),
   )

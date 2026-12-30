@@ -36,9 +36,10 @@ from xtrax.run import (
 
 # campaign manifest functions are implemented in this module (see build_manifest_row et al.)
 from aminx.host._sampling_grid_lineage import _SEED_HASH_SCHEMA_PIN, _SEED_SCOPE_SCHEMA_PIN
+from aminx.host.design_options import unhonoured_options
 from aminx.host.family_driver import FAMILY_DRIVERS, refuse_driver_family
 from aminx.host.plan import HoistedTopologyExecutor  # noqa: TID251
-from aminx.host.runner import sample, score
+from aminx.host.runner import _family_driver_for, sample, score
 from aminx.host.schema_versions import GRID_SCHEMA_VERSION, SAMPLING_SCHEMA_VERSION
 from aminx.host.spec_partition import campaign_sampling_spec_payload
 from aminx.io.altloc import ALTLOC_MODES, altloc_leaves_unchanged
@@ -1916,6 +1917,17 @@ def _resolve_git_provenance(
   return resolved_sha, resolved_source
 
 
+# Families whose campaign rows run a family driver rather than the stock MPNN path.
+_DRIVER_ARM_FAMILIES = (
+  "thermompnn",
+  "pottsmpnn",
+  "protonpottsmpnn",
+  "lasermpnn",
+  "caliby",
+  "fampnn",
+)
+
+
 def plan_campaign_manifest(  # noqa: PLR0915
   *,
   base_spec: SamplingSpecification,
@@ -2095,14 +2107,8 @@ def plan_campaign_manifest(  # noqa: PLR0915
   job_index = 0
 
   for backend_arm in resolved_backends:
-    is_driver_arm = backend_arm is not None and backend_arm.model_family in (
-      "thermompnn",
-      "pottsmpnn",
-      "protonpottsmpnn",
-      "lasermpnn",
-      "caliby",
-      "fampnn",
-    )
+    arm_family = backend_arm.model_family if backend_arm is not None else base_spec.model_family
+    is_driver_arm = arm_family in _DRIVER_ARM_FAMILIES
     conditioning_pairs = (
       ((False, False),)
       if is_driver_arm
@@ -2167,12 +2173,18 @@ def plan_campaign_manifest(  # noqa: PLR0915
             omit_aa_per_position=resolved_omit_aa_per_position,
             **backend_overrides,
           )
+          if is_driver_arm and designs_per_library_type > 1:
+            _refuse_unchunkable_designs(spec_variant, str(arm_family), designs_per_library_type)
           for chunk_index, sample_start in enumerate(
             range(0, designs_per_library_type, samples_chunk_size),
           ):
             sample_count = min(samples_chunk_size, designs_per_library_type - sample_start)
+            # A family driver draws num_samples designs, so the row states its own share.
+            row_variant = (
+              replace(spec_variant, num_samples=sample_count) if is_driver_arm else spec_variant
+            )
             row = build_manifest_row(
-              spec_variant,
+              row_variant,
               campaign_id=campaign_id,
               job_index=job_index,
               chunk_id=chunk_index,
@@ -2201,7 +2213,7 @@ def plan_campaign_manifest(  # noqa: PLR0915
             # fixed_mask, i.e. no residue was ever actually held fixed in any produced design.
             # spec_partition raises at import if any field is classified nowhere.
             row["sampling_spec"] = campaign_sampling_spec_payload(
-              spec_variant,
+              row_variant,
               campaign_owned={
                 "grid_mode": True,
                 # The planner owns chunking; the caller's samples_chunk_size is replaced, not
@@ -2221,6 +2233,31 @@ def plan_campaign_manifest(  # noqa: PLR0915
 
   validate_manifest_rows(rows)
   return rows
+
+
+def _refuse_unchunkable_designs(spec: Any, family: str, designs: int) -> None:  # noqa: ANN401
+  """Refuse, at planning, a design count that ``family``'s driver cannot number.
+
+  Asks the driver what the run-time check will ask: whether it honours ``num_samples`` and a
+  later chunk's ``sample_start``. A driver that does not sample (score only) is left alone.
+  """
+  driver = _family_driver_for(spec)
+  probe = replace(spec, num_samples=designs, sample_start=1)
+  if driver is None or not driver.handles(probe, "sample"):
+    return
+  found = [
+    (name, advice)
+    for name, advice in unhonoured_options(driver, probe, "sample")
+    if name in ("num_samples", "sample_start")
+  ]
+  if not found:
+    return
+  advice = " ".join(f"{name}: {text}" for name, text in found)
+  msg = (
+    f"model_family={family!r} cannot make designs_per_library_type={designs} designs in campaign "
+    f"rows. Plan it with designs_per_library_type=1. {advice}"
+  )
+  raise ValueError(msg)
 
 
 def write_campaign_manifest(

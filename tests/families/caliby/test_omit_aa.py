@@ -110,7 +110,7 @@ def _run_stage(
   out = stages(
     batch,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(0),
   )

@@ -231,9 +231,8 @@ OPTIONS: dict[str, Option] = {
   "sample_start": Option(
     ("sample_start",),
     _sample_start,
-    "Family drivers number samples from 0, so a later chunk would repeat the first one. Run all "
-    "designs of a structure in one call (one chunk), or give each chunk its own random_seed and "
-    "no sample_start.",
+    "This driver makes one design call per structure and numbers no designs after it, so a later "
+    "chunk would repeat the first one. Make all designs in one call, or use another random_seed.",
   ),
   "sample_count": Option(
     ("sample_count",),
@@ -478,7 +477,6 @@ REFUSED_BY_EVERY_DRIVER = (
   *STATES,
   *HOOKS,
   *INPUT_SELECTION,
-  "sample_start",
   "sample_count",
   "ligand_context_path",
   "sidechain_conditioning",

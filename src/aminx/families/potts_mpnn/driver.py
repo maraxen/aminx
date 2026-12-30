@@ -251,6 +251,7 @@ class PottsMPNNDriver:
   mpnn_fallback_purposes = frozenset({"jacobian", "inspect", "score:nll", "score:logits"})
   design_support = DesignSupport(
     honoured={
+      "sample_start": ("sample",),
       "temperature": ("sample",),
       "bias": ("sample",),
       "fixed_positions": ("sample",),
@@ -279,6 +280,14 @@ class PottsMPNNDriver:
       "sequences_to_score": "score:ddg takes its mutants from the potts_mpnn options; unset it.",
     },
   )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """An optimize path refines the sequences in its input file, so there are no later designs."""
+    del purpose
+    options = getattr(spec, "potts_mpnn", None)
+    if not (getattr(options, "optimize_pdb", None) or getattr(options, "optimize_fasta", None)):
+      return {}
+    return {"sample_start": "optimize_pdb and optimize_fasta give one result per input sequence."}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """True for ``score:energy``, ``score:ddg``, and ``sample``."""

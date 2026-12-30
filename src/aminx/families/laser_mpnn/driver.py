@@ -889,6 +889,7 @@ class LaserDriver:
   mpnn_fallback_purposes: frozenset[str] = frozenset()
   design_support = DesignSupport(
     honoured={
+      "sample_start": ("sample",),
       "num_samples": ("sample",),
       "temperature": ("sample",),
       "bias": ("sample",),

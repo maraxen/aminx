@@ -589,7 +589,7 @@ class _FAMPNNStages:
     Mapping[str, jax.Array]
       Output arrays keyed by sink schema name.
     """
-    del chunk_start, chunk_count, scalar_dropout
+    del scalar_dropout
     prepared = cast("tuple[FAMPNNPrepared, ...]", batch.arrays["prepared"])
     seed = int(getattr(self._spec, "random_seed", 0) or 0)
     if self._purpose in ("score:logits", "score:nll"):
@@ -601,7 +601,6 @@ class _FAMPNNStages:
     if self._purpose == "sidechain_pack":
       return self._run_sidechain_pack(prepared, dropout_key, seed)
 
-    num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
     temps = _temperatures(getattr(self._spec, "temperature", None))
     opt = self._options
 
@@ -617,10 +616,11 @@ class _FAMPNNStages:
       t_xyz: list[jax.Array] = []
       t_psce: list[jax.Array] = []
       for t_idx, temp in enumerate(temps):
+        # ``split`` is prefix-stable, so design i has one key however the designs are chunked.
         s_keys = jax.random.split(
           jax.random.fold_in(dropout_key, seed + idx * 100 + t_idx),
-          num_samples,
-        )
+          chunk_start + chunk_count,
+        )[chunk_start:]
         outs = [_sample_one(self._model, inputs, opt, temp, s_key) for s_key in s_keys]
         t_seqs.append(jnp.stack([o[0] for o in outs], axis=0))
         t_logits.append(jnp.stack([o[1] for o in outs], axis=0))
@@ -1172,6 +1172,7 @@ class FAMPNNDriver:
   mpnn_fallback_purposes: frozenset[str] = frozenset()
   design_support = DesignSupport(
     honoured={
+      "sample_start": ("sample",),
       "num_samples": ("sample", "sidechain_pack"),
       "num_samples_per_pdb": ("sidechain_pack",),
       "temperature": ("sample",),

@@ -101,6 +101,8 @@ def _sample_cases() -> list[Any]:
     "caliby": {"temperature", "num_samples"},
     "fampnn": {"bias", "fixed_positions", "fixed_mask", "temperature", "num_samples"},
   }
+  for numbered in ("pottsmpnn", "lasermpnn", "caliby", "fampnn"):
+    honoured[numbered].add("sample_start")
   cases = []
   for family in SAMPLERS:
     for name, value in values.items():
@@ -234,42 +236,25 @@ def test_drivers_refuse_positions_they_used_to_skip(family: str, positions: list
     list(_driver(family).batches(spec))
 
 
-@pytest.mark.parametrize("chunk_size", [1, 2])
-def test_planned_campaign_row(no_load: None, tmp_path: Path, chunk_size: int) -> None:  # noqa: ARG001
-  """Plan then run a row: a one-design row runs; a larger one with num_samples=1 is refused."""
+@pytest.mark.parametrize(("designs", "chunk_size"), [(1, 1), (2, 2), (4, 2)])
+def test_planned_campaign_row(
+  no_load: None,  # noqa: ARG001
+  tmp_path: Path,
+  designs: int,
+  chunk_size: int,
+) -> None:
+  """Every planned row of a multi-design driver arm passes the option check."""
   rows = plan_campaign_manifest(
     base_spec=SamplingSpecification(inputs=[PDB]),
     campaign_id="c",
-    designs_per_library_type=chunk_size,
+    designs_per_library_type=designs,
     samples_chunk_size=chunk_size,
     output_root=str(tmp_path),
     git_sha="0" * 40,
     git_provenance_source="explicit",
     backends=["pottsmpnn", "lasermpnn"],
   )
-  assert len(rows) == 2
-  for index in range(len(rows)):
-    expected = _Loaded if chunk_size == 1 else ValueError
-    with pytest.raises(expected, match=None if chunk_size == 1 else "sample_count"):
-      run_manifest_row(rows, row_index=index)
-
-
-def test_planned_rows_run_when_num_samples_matches_the_chunk(
-  no_load: None,  # noqa: ARG001
-  tmp_path: Path,
-) -> None:
-  """The way round stated in the CHANGELOG. ProtonPottsMPNN still draws one design per call."""
-  rows = plan_campaign_manifest(
-    base_spec=SamplingSpecification(inputs=[PDB], num_samples=2),
-    campaign_id="c",
-    designs_per_library_type=2,
-    samples_chunk_size=2,
-    output_root=str(tmp_path),
-    git_sha="0" * 40,
-    git_provenance_source="explicit",
-    backends=["pottsmpnn", "lasermpnn"],
-  )
-  assert len(rows) == 2
+  assert len(rows) == 2 * (designs // chunk_size)
   for index in range(len(rows)):
     with pytest.raises(_Loaded):
       run_manifest_row(rows, row_index=index)
@@ -373,18 +358,27 @@ def test_campaign_row_values_are_not_refused(no_load: None, family: str) -> None
     sample(spec)
 
 
-def test_a_later_chunk_is_refused(no_load: None) -> None:  # noqa: ARG001
-  spec = SamplingSpecification(
-    **_spec_kwargs("lasermpnn"),
+def _later_chunk(family: str) -> SamplingSpecification:
+  return SamplingSpecification(
+    **_spec_kwargs(family),
     grid_mode=True,
     job_id="job",
     chunk_id=1,
-    num_samples=4,
+    num_samples=4 if family != "protonpottsmpnn" else 1,
     sample_start=4,
-    sample_count=4,
+    sample_count=4 if family != "protonpottsmpnn" else 1,
   )
+
+
+@pytest.mark.parametrize("family", ["pottsmpnn", "lasermpnn", "caliby", "fampnn"])
+def test_a_later_chunk_runs(no_load: None, family: str) -> None:  # noqa: ARG001
+  with pytest.raises(_Loaded):
+    sample(_later_chunk(family))
+
+
+def test_a_later_chunk_is_refused_with_one_design_per_call(no_load: None) -> None:  # noqa: ARG001
   with pytest.raises(ValueError, match="sample_start"):
-    sample(spec)
+    sample(_later_chunk("protonpottsmpnn"))
 
 
 @pytest.mark.parametrize("family", SAMPLERS)

@@ -1377,8 +1377,14 @@ class _CalibyStages:
     prepared: tuple[CalibyPrepared, ...],
     dropout_key: jax.Array,
     seed: int,
+    *,
+    first_sample: int,
+    num_samples: int,
   ) -> Mapping[str, jax.Array]:
     """Sample sequences from the Caliby Potts model via ``sample_potts`` (DLMC / Chromatic Gibbs).
+
+    Draws designs ``first_sample .. first_sample + num_samples - 1`` of each structure, so
+    consecutive chunks equal one call for all of them.
 
     Vectorizes ``num_samples`` natively over the explicit ``(B, L)`` batch axis inside
     :func:`aminx.families.caliby.potts_sampler.sample_potts` with exact ``-inf`` masking
@@ -1387,7 +1393,6 @@ class _CalibyStages:
     ``symmetry_pos``), honoring ``potts_only_cond`` and deriving collision-free
     per-``(seed, struct_idx, temp_idx)`` PRNG keys via chained ``jax.random.fold_in``.
     """
-    num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
     temps = _resolve_sampling_temperatures(self._spec, self._options)
     seq_batches: list[jax.Array] = []
     energy_batches: list[jax.Array] = []
@@ -1455,7 +1460,9 @@ class _CalibyStages:
           omit_mask=omit_mask,
           alphabet=AMINX21_ALPHABET,
           ban_unknown=True,
-          key=sample_key,
+          # One key per design; ``split`` is prefix-stable, so design i has one key however the
+          # designs are chunked.
+          key=jax.random.split(sample_key, first_sample + num_samples)[first_sample:],
         )
         if resolved is not None and resolved.has_symmetry:
           sampled_seqs = unfold_symmetry_pos(sampled_seqs, resolved.symmetry_groups)
@@ -1498,7 +1505,7 @@ class _CalibyStages:
     Mapping[str, jax.Array]
       Output arrays keyed by sink schema name.
     """
-    del chunk_start, chunk_count, scalar_dropout
+    del scalar_dropout
     prepared = cast("tuple[CalibyPrepared, ...]", batch.arrays["prepared"])
     seed = int(getattr(self._spec, "random_seed", 0) or 0)
 
@@ -1570,7 +1577,14 @@ class _CalibyStages:
         return {"logits": jnp.stack(logit_rows, axis=0)}
       return {"nll": jnp.stack(nll_rows, axis=0)}
 
-    return self._run_potts_sample(potts_model, prepared, dropout_key, seed)
+    return self._run_potts_sample(
+      potts_model,
+      prepared,
+      dropout_key,
+      seed,
+      first_sample=chunk_start,
+      num_samples=chunk_count,
+    )
 
 
 def _apply_multichain_encoding(
@@ -1666,6 +1680,7 @@ class CalibyDriver:
   mpnn_fallback_purposes: frozenset[str] = frozenset()
   design_support = DesignSupport(
     honoured={
+      "sample_start": ("sample",),
       "num_samples": ("sample",),
       "omit_aa": ("sample",),
       "omit_aa_per_position": ("sample",),
@@ -1703,7 +1718,7 @@ class CalibyDriver:
     if not _is_packer_checkpoint(spec):
       return {}
     advice = "A packer checkpoint keeps the input sequence and returns one packing; unset it."
-    return {"num_samples": advice, "temperature": advice}
+    return {"num_samples": advice, "temperature": advice, "sample_start": advice}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return whether ``purpose`` is handled for this checkpoint.
