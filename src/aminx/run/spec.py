@@ -196,6 +196,7 @@ class SamplingConfig(eqx.Module):
   # purpose: weights are mixing proportions, sharpness is concentration. None
   # means "match a plain product of S experts". See ProductOfProbabilities.
   multi_state_sharpness: float | None = eqx.field(static=True, default=1.0)
+  gap_averaging: str = eqx.field(static=True, default="present_states")
   use_rolling_state: bool = eqx.field(static=True, default=False)
   decoding_order_fn: Any = eqx.field(static=True, default=None)
   decoding_order_seed: int | None = eqx.field(static=True, default=None)
@@ -529,7 +530,7 @@ def _compute_deterministic_run_id(spec: object) -> str:
     if k.startswith("_") or k in seen or k in _RUN_ID_EXCLUDED_FIELDS:
       continue
     v = getattr(spec, k, None)
-    if v is None:
+    if v is None or (k == "residue_reading" and v == "unknown"):
       continue
     serialized = _serialize_for_run_id(v)
     if serialized is not None:
@@ -715,6 +716,7 @@ def build_run_spec(spec: object) -> RunSpec:
     # not a missing one, and 0.0 would be a caller error worth surfacing rather than
     # silently rewriting to 1.0. Use the sentinel-free getattr default instead.
     multi_state_sharpness=_coerce_sharpness(getattr(spec, "multi_state_sharpness", 1.0)),
+    gap_averaging=getattr(spec, "gap_averaging", None) or "present_states",
     use_rolling_state=bool(getattr(spec, "use_rolling_state", False)),
     decoding_order_fn=getattr(spec, "decoding_order_fn", None),
     decoding_order_seed=getattr(spec, "decoding_order_seed", None),

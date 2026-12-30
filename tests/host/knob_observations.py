@@ -162,6 +162,14 @@ OBSERVATIONS: dict[str, Verdict] = {
     param="tie_group_map",
     reason="threaded to the bundle at kernel_dispatch.py:228",
   ),
+  "tie_combination": Bundle(
+    param="tie_weights",
+    reason="spec_tie_weights() gives host/kernel_dispatch.py and sampling/multistate_poe.py the weights",
+  ),
+  "tie_weights": Bundle(
+    param="tie_weights",
+    reason="spec_tie_weights() pads them for host/kernel_dispatch.py and sampling/multistate_poe.py",
+  ),
   "state_weights": Bundle(
     param="state_weights",
     reason="threaded to the bundle at kernel_dispatch.py:229",
@@ -394,6 +402,9 @@ OBSERVATIONS: dict[str, Verdict] = {
   "multi_state_temperature": UnsupportedSamplingMode(
     reason="reaches stage_set.logit_transform, only affects geometric_mean in logits.py:130,175",
   ),
+  "gap_averaging": UnsupportedSamplingMode(
+    reason="reaches the stage_set and tie fusion in tests/inference/test_gap_averaging.py",
+  ),
   "multi_state_sharpness": UnsupportedSamplingMode(
     reason="reaches stage_set.logit_transform in tests/inference/test_product_sharpness.py and logits.py:150",
   ),
@@ -436,7 +447,10 @@ OBSERVATIONS: dict[str, Verdict] = {
     reason="NMR model index chosen at parse time in host/prep.py:85; not carried in host/campaign.py",
   ),
   "altloc": HostPolicyOnly(
-    reason="altloc chosen at parse time in host/prep.py:90; not carried in host/campaign.py",
+    reason="altloc chosen at parse time in host/prep.py; carried in each campaign row, and in the row hash when not first",
+  ),
+  "residue_reading": HostPolicyOnly(
+    reason="applied to the structure text in host/prep.py; carried in each campaign row, and in the row hash when not unknown",
   ),
   "cache_path": HostPolicyOnly(
     reason="host-side cache location in host/prep.py:100; no model surface, not in host/campaign.py",

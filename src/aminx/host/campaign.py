@@ -41,7 +41,9 @@ from aminx.host.plan import HoistedTopologyExecutor  # noqa: TID251
 from aminx.host.runner import sample, score
 from aminx.host.schema_versions import GRID_SCHEMA_VERSION, SAMPLING_SCHEMA_VERSION
 from aminx.host.spec_partition import campaign_sampling_spec_payload
+from aminx.io.altloc import ALTLOC_MODES, altloc_leaves_unchanged
 from aminx.io.campaign_sink import UnifiedCampaignSink
+from aminx.io.residue_reading import RESIDUE_READINGS
 from aminx.io.sink_provenance import resolve_aminx_version
 from aminx.io.weights import REVISION_ENV, WEIGHTS_DIR_ENV, family_checkpoints, weight_provenance
 from aminx.run.spec import mpnn_temperatures
@@ -71,7 +73,14 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # Epoch 5 (#3288, #3121, #3240, #3242, #3243): Caliby Potts sampling switches from the 1-sweep
 # placeholder to 500-sweep DLMC/Chromatic sampling with exact -inf X masking, chained PRNG fold_in
 # keys, all-conformer Gaussian noising, and 50-step Euler Atom37 sidechain packing.
-SAMPLING_NUMERICS_EPOCH = 5
+# Epoch 7: ``altloc`` is honoured. (6 also stamped an intermediate state with other multi-state
+# numerics, so it is not used.) Before, the run path kept the last position of every atom with
+# alternate locations while the spec said "first", so no earlier stamp may stand for "first".
+# The same epoch covers the multi-state fixes: a ``state_position_map`` that renumbers or drops a
+# residue reaches each state's decoder, means skip states that lack a position, the score and integer ties use the
+# reference order, bucket padding no longer joins padded positions to a tie group, and fused
+# sampling honours ``wave`` and ``decoding_order_fn``.
+SAMPLING_NUMERICS_EPOCH = 7
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
@@ -310,6 +319,12 @@ def build_manifest_row(
     "temperature": [str(float(t)) for t in temperature_list],
     "backbone_noise": [str(float(n)) for n in backbone_noise_list],
   }
+  if getattr(spec, "gap_averaging", None) is not None:
+    hash_payload["gap_averaging"] = spec.gap_averaging
+  if getattr(spec, "tie_combination", None) is not None:
+    hash_payload["tie_combination"] = spec.tie_combination
+    if spec.tie_weights is not None:
+      hash_payload["tie_weights"] = [str(float(w)) for w in spec.tie_weights]
   if declared_state_weights is not None:
     hash_payload["state_weights"] = [str(float(w)) for w in declared_state_weights]
   if backend_arm is not None:
@@ -320,6 +335,14 @@ def build_manifest_row(
   seed_scope_key = getattr(spec, "seed_scope_key", None)
   if seed_scope_key is not None:
     hash_payload["seed_scope_key"] = seed_scope_key
+  # Added only when not the default, so rows that leave it alone keep their identity. Two plans
+  # that differ only in altloc must not share a row hash, and so an output path.
+  altloc = getattr(spec, "altloc", "first")
+  if altloc != "first":
+    hash_payload["altloc"] = altloc
+  reading = getattr(spec, "residue_reading", "unknown")
+  if reading != "unknown":
+    hash_payload["residue_reading"] = reading
   row_hash = hashlib.sha256(canonical_json_bytes(hash_payload)).hexdigest()
   return {
     "manifest_row_hash": row_hash,
@@ -681,6 +704,7 @@ def _validate_sampling_spec_lengths(
     ("fixed_mask", 1),
     ("fixed_tokens", 1),
     ("tie_group_map", 1),
+    ("tie_weights", 1),
     ("bias", 2),
   ):
     value = spec_payload.get(field_name)
@@ -1402,7 +1426,10 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
     for k, v in sampling_spec_payload.items()
     if k not in ("output_h5_path", "output_path", "output_zarr_path")
     and not _is_inactive_pssm_default(k, v)
-    and not (k == "seed_scope_key" and v is None)
+    and not (k == "residue_reading" and v == "unknown")
+    and not (
+      k in ("seed_scope_key", "gap_averaging", "tie_combination", "tie_weights") and v is None
+    )
   }
   seed_scope_key = sampling_spec_payload.get("seed_scope_key")
   seed_hash_schema_pin = (
@@ -2596,6 +2623,7 @@ def run_manifest_row(  # noqa: PLR0915
           "fixed_tokens": sampling_spec.fixed_tokens,
           "bias": sampling_spec.bias,
           "tie_group_map": sampling_spec.tie_group_map,
+          "tie_weights": sampling_spec.tie_weights,
         },
         row_hash=manifest_hash,
       )
@@ -3051,6 +3079,15 @@ def adopt_legacy_done_markers(
       entry["skipped"] = "output_missing"
     elif zarr_content_digest(output_h5_path) != marker.get("content_digest_sha256"):
       entry["skipped"] = "artifact_digest_mismatch"
+    elif not altloc_leaves_unchanged(
+      _normalize_inputs(spec_payload.get("inputs") or []),
+      spec_payload.get("altloc") or "first",
+    ):
+      # A v2 marker predates the altloc repair: its output read the last position.
+      entry["skipped"] = "altloc_last_position_output"
+    elif (spec_payload.get("residue_reading") or "unknown") != "unknown":
+      # A v2 marker predates the setting: its output kept every residue.
+      entry["skipped"] = "residue_reading_output"
     else:
       try:
         input_hash, components = compute_unit_input_hash(spec_payload)
@@ -3644,8 +3681,12 @@ def campaign_residue_overrides(
   bias_path: str | Path | None,
   tie_group_map_path: str | Path | None,
   max_length: int | None = None,
-) -> dict[str, np.ndarray]:
-  """``SamplingSpecification`` kwargs for ``--bias`` / ``--tie-group-map`` (empty if neither).
+  *,
+  gap_averaging: str | None = None,
+  tie_combination: str | None = None,
+  tie_weights_path: str | Path | None = None,
+) -> dict[str, Any]:
+  """``SamplingSpecification`` kwargs for the per-residue and tie options (empty if none given).
 
   Parameters
   ----------
@@ -3655,10 +3696,16 @@ def campaign_residue_overrides(
     Parameter ``tie_group_map_path``.
   max_length : int | None
     Campaign padded length; falls back to ``SamplingSpecification.max_length`` (512) when ``None``.
+  gap_averaging : str | None
+    ``--gap-averaging``: means where a state lacks a position.
+  tie_combination : str | None
+    ``--tie-combination``: how tied positions combine.
+  tie_weights_path : str | Path | None
+    ``--tie-weights``: ``(n,)`` float ``.npy``, ``n`` at most the padded length, padded with 1.
 
   Returns
   -------
-  dict[str, np.ndarray]
+  dict[str, Any]
     Result of ``campaign_residue_overrides``.
   """
   _validate_max_length(max_length)
@@ -3668,6 +3715,21 @@ def campaign_residue_overrides(
     overrides["bias"] = load_campaign_bias(bias_path, length=length)
   if tie_group_map_path is not None:
     overrides["tie_group_map"] = load_campaign_tie_group_map(tie_group_map_path, length=length)
+  if gap_averaging is not None:
+    overrides["gap_averaging"] = gap_averaging
+  if tie_combination is not None:
+    overrides["tie_combination"] = tie_combination
+  if tie_weights_path is not None:
+    weights = _load_campaign_npy("--tie-weights", tie_weights_path)
+    if weights.ndim != 1 or weights.shape[0] > length:
+      msg = (
+        f"--tie-weights {str(tie_weights_path)!r} has shape {weights.shape}; expected (n,) with "
+        f"n <= the padded campaign length {length}."
+      )
+      raise ValueError(msg)
+    overrides["tie_weights"] = np.pad(
+      weights.astype(np.float32), (0, length - weights.shape[0]), constant_values=1.0,
+    )
   return overrides
 
 
@@ -3776,6 +3838,24 @@ def _add_residue_override_arguments(parser: argparse.ArgumentParser) -> None:
     help="(L,) integer .npy of per-position tie-group ids (equal ids are decoded tied), "
     "applied to every row.",
   )
+  parser.add_argument(
+    "--gap-averaging",
+    choices=("present_states", "all_states"),
+    default=None,
+    help="Means where a state lacks a position (default: present_states).",
+  )
+  parser.add_argument(
+    "--tie-combination",
+    choices=("product_of_experts", "weighted_mean"),
+    default=None,
+    help="How tied positions combine (default: product_of_experts).",
+  )
+  parser.add_argument(
+    "--tie-weights",
+    default=None,
+    metavar="PATH.npy",
+    help="(n,) float .npy of per-position weights for weighted_mean (negative allowed).",
+  )
 
 
 def _add_campaign_output_arguments(parser: argparse.ArgumentParser) -> None:
@@ -3866,6 +3946,8 @@ def _add_plan_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
   _add_residue_override_arguments(parser)
   _add_campaign_output_arguments(parser)
   _add_omit_aa_arguments(parser)
+  _add_altloc_argument(parser)
+  _add_residue_reading_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -3975,6 +4057,8 @@ def _add_ramp_plan_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   _add_residue_override_arguments(parser)
   _add_campaign_output_arguments(parser)
   _add_omit_aa_arguments(parser)
+  _add_altloc_argument(parser)
+  _add_residue_reading_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -3998,6 +4082,30 @@ def _add_ramp_eval_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   parser.add_argument("--summary-path", default=None)
 
 
+def _add_altloc_argument(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    "--altloc",
+    choices=ALTLOC_MODES,
+    default="first",
+    help=(
+      "Which position to read for an atom at several alternate locations. all: protein atoms "
+      "keep the last position, with a warning; last: the same, no warning."
+    ),
+  )
+
+
+def _add_residue_reading_argument(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    "--residue-reading",
+    choices=RESIDUE_READINGS,
+    default="unknown",
+    help=(
+      "Which records become residues. proteinmpnn: as the original ProteinMPNN reads a PDB file "
+      "(HETATM MSE is M, other HETATM records are skipped, incomplete backbones are masked)."
+    ),
+  )
+
+
 def _handle_plan_command(args: argparse.Namespace) -> int:
   _validate_max_length(args.max_length)
   parsed_omit_aa = _parse_omit_aa(args.omit_aa)
@@ -4005,8 +4113,17 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
+    altloc=args.altloc,
+    residue_reading=args.residue_reading,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
-    **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
+    **campaign_residue_overrides(
+      args.bias,
+      args.tie_group_map,
+      max_length=args.max_length,
+      gap_averaging=args.gap_averaging,
+      tie_combination=args.tie_combination,
+      tie_weights_path=args.tie_weights,
+    ),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
     **(
       {"omit_aa_per_position": parsed_omit_aa_per_position}
@@ -4086,8 +4203,17 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
   base_spec = SamplingSpecification(
     inputs=_parse_csv(args.inputs),
     return_logits=False,
+    altloc=args.altloc,
+    residue_reading=args.residue_reading,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
-    **campaign_residue_overrides(args.bias, args.tie_group_map, max_length=args.max_length),
+    **campaign_residue_overrides(
+      args.bias,
+      args.tie_group_map,
+      max_length=args.max_length,
+      gap_averaging=args.gap_averaging,
+      tie_combination=args.tie_combination,
+      tie_weights_path=args.tie_weights,
+    ),
     **({"omit_aa": parsed_omit_aa} if parsed_omit_aa else {}),
     **(
       {"omit_aa_per_position": parsed_omit_aa_per_position}

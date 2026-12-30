@@ -71,6 +71,12 @@ from aminx.run.specs import (
   ScoringSpecification,
   SidechainPackSpecification,
 )
+from aminx.utils.reference_frame import (
+  mean_state_lengths,
+  reference_residue_mask,
+  takes_presence,
+  unpadded_lengths,
+)
 
 # Families whose dispatch REQUIRES a registered FamilyDriver. The stock MPNN path
 # cannot serve these, so a missing driver is an error, never a silent fallback.
@@ -294,7 +300,8 @@ def sample(
         model : int, optional
             Model number to load. If None, all models used.
         altloc : str, optional
-            Alternate location identifier.
+            Which alternate location to read: ``"first"`` (default), ``"occupancy"`` or
+            ``"all"``.
         model_version : str, optional
             Model version (e.g., 'proteinmpnn_v1').
         model_weights : str, optional
@@ -642,8 +649,21 @@ def _make_averaged_score_fn(
       plan.stage_set.encoding_fusion,
     )
 
-    # Compute NLL using the extracted helper
-    nll = _nll_from_logits(logits, sequence, mask)
+    # Compute NLL using the extracted helper, with the residue mask in reference order.
+    first = bundles_per_noise[0]
+    nll = _nll_from_logits(
+      logits,
+      sequence,
+      reference_residue_mask(
+        mask,
+        first.conditioning.state_position_map,
+        mean_state_lengths(
+          first.conditioning.state_lengths,
+          strategy_takes_presence=takes_presence(plan.stage_set),
+          gap_averaging=plan.stage_set.gap_averaging,
+        ),
+      ),
+    )
 
     # Scoring is full-context (non-autoregressive), so decoding order is not applicable.
     # Return None instead of a meaningless random permutation.
@@ -669,6 +689,7 @@ def _make_averaged_score_fn(
     ligand_coords: jax.Array | None = None,
     ligand_atom_types: jax.Array | None = None,
     ligand_mask: jax.Array | None = None,
+    state_lengths: jax.Array | None = None,
     **kwargs: Any,  # noqa: ANN401
   ) -> tuple[jax.Array, jax.Array, jax.Array | None]:
     """Python-level wrapper: build bundles, check R3 on concrete arrays, call JIT core."""
@@ -707,6 +728,7 @@ def _make_averaged_score_fn(
         tie_group_map=tie_group_map,
         state_weights=state_weights,
         state_position_map=state_position_map,
+        state_lengths=state_lengths,
         bias=bias,
         ligand_coords=ligand_coords,
         ligand_atom_types=ligand_atom_types,
@@ -1471,6 +1493,7 @@ def _score_multi_order(  # noqa: PLR0915
   imports stay isolated (guarded by ``tests/test_import_isolation.py``).
   """
   from aminx.scoring.multi_order import score_multi_order_average  # noqa: PLC0415
+  from aminx.utils.autoregression import spec_tie_weights  # noqa: PLC0415
 
   num_orders = int(cast("int", spec.multi_order_num_orders))
 
@@ -1637,6 +1660,8 @@ def _score_multi_order(  # noqa: PLR0915
     batch_keys = jnp.stack(flat_keys, axis=0).reshape(batch_size, n_candidates, -1)
     batch_noise_keys = jax.vmap(lambda idx: _score_noise_key(spec, idx))(jnp.arange(batch_size))
 
+    batch_tie_weights = spec_tie_weights(spec, work_len)
+
     def _run_structure_multi_order(
       struct_coords: jax.Array,
       struct_mask: jax.Array,
@@ -1650,6 +1675,7 @@ def _score_multi_order(  # noqa: PLR0915
       _stacked_sequences: jax.Array = stacked_sequences,
       _fixed_mask: jax.Array | None = batch_fixed_mask,
       _num_groups: int | None = batch_num_groups,
+      _tie_weights: jax.Array | None = batch_tie_weights,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
       ligand_kwargs = (
         {}
@@ -1683,6 +1709,7 @@ def _score_multi_order(  # noqa: PLR0915
             backbone_noise=noise_val,
             noise_key=noise_key,
             tie_group_map=struct_tie,
+            tie_weights=_tie_weights,
             num_groups=_num_groups,
             fixed_mask=_fixed_mask,
             multi_state_strategy=spec.multi_state_strategy,
@@ -2578,6 +2605,7 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
   # before entering JAX, the same exemption generate_multistate_conditional_logits.py's
   # own docstring gives its result-writing loop.
   all_coords, all_mask, all_residue_index, all_chain_index = [], [], [], []
+  all_lengths: list[int] = []
   structure_ids: list[str] = []
   canonical_structure_ids = _canonical_structure_ids_for_spec(spec)
   structure_offset = 0
@@ -2594,6 +2622,8 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
       all_mask.append(batched_ensemble.mask[struct_idx])
       all_residue_index.append(batched_ensemble.residue_index[struct_idx])
       all_chain_index.append(batched_ensemble.chain_index[struct_idx])
+    lengths = unpadded_lengths(batched_ensemble.atom_mask)
+    all_lengths.extend([] if lengths is None else lengths.tolist())
     structure_ids.extend(batch_structure_ids)
     structure_offset += batch_size
 
@@ -2614,6 +2644,9 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
   stacked_residue_index = jnp.stack(all_residue_index, axis=0)
   stacked_chain_index = jnp.stack(all_chain_index, axis=0)
   struct_len = stacked_coords.shape[1]
+  state_lengths = (
+    jnp.asarray(all_lengths, dtype=jnp.int32) if len(all_lengths) == n_states else None
+  )
 
   # Pad every sequence to struct_len (host-side, static shapes, no JAX computation
   # yet) so the candidate axis below is genuinely homogeneous -- a precondition for
@@ -2684,8 +2717,10 @@ def _score_fused_multistate(  # noqa: PLR0915  # not length-bucketed in S8 v1
         stacked_residue_index,
         stacked_chain_index,
         state_position_map=state_position_map,
+        state_lengths=state_lengths,
         multi_state_strategy=spec.multi_state_strategy,
         multi_state_temperature=spec.multi_state_temperature,
+        gap_averaging=spec.gap_averaging,
         **noise_kwargs,
       )
 

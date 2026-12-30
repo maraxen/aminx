@@ -1120,6 +1120,7 @@ def make_inference_plan(
     strategy_temp,
     state_weights,
     sharpness=sharpness,
+    gap_averaging=getattr(sampling_config, "gap_averaging", None),
   )
 
   # Wire encoding fusion for averaged mode

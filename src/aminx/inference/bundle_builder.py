@@ -8,12 +8,14 @@ from typing import TYPE_CHECKING
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from aminx.inference.schedule_selector import (
   DecodingSchedule,
   build_wave_schedule,
   schedule_consumes_key,
   schedule_key_policy,
+  wave_schedule_from_neighbors,
 )
 from aminx.tiling.bucketing import BucketingConfig, select_bucket
 from aminx.tiling.pad import pad_bundle
@@ -76,6 +78,23 @@ def _scale_packer_bundle(packer: PackerBundle, num_states: int) -> PackerBundle:
   return packer
 
 
+def with_neighbor_coloring(
+  bundle: InferenceBundle,
+  neighbor_indices: jax.Array,
+) -> InferenceBundle:
+  """Return ``bundle`` with a chromatic schedule over the encoder's neighbours (host-side).
+
+  Use it when the neighbours cannot be known from the coordinates, as under backbone noise:
+  encode, call this with ``enc.neighbor_indices``, then decode that same encoding.
+  """
+  cond = bundle.conditioning
+  tie = cond.tie_group_map[0]
+  wave = wave_schedule_from_neighbors(neighbor_indices, tie, bundle.geometry.mask)
+  mask = generate_wave_ar_mask(wave, tie, dtype=cond.ar_mask.dtype)
+  mask = jnp.broadcast_to(mask[None, ...], cond.ar_mask.shape)
+  return eqx.tree_at(lambda b: (b.wave, b.conditioning.ar_mask), bundle, (wave, mask))
+
+
 def build_inference_bundle(
   coords: jax.Array,  # (L, 4, 3) or (S, L, 4, 3)
   mask: jax.Array,  # (L,) or (S, L)
@@ -90,8 +109,10 @@ def build_inference_bundle(
   fixed_mask: jax.Array | None = None,
   fixed_tokens: jax.Array | None = None,
   tie_group_map: jax.Array | None = None,
+  tie_weights: jax.Array | None = None,
   state_position_map: jax.Array | None = None,
   state_weights: jax.Array | None = None,
+  state_lengths: jax.Array | None = None,
   ligand_coords: jax.Array | None = None,
   ligand_atom_types: jax.Array | None = None,
   ligand_mask: jax.Array | None = None,
@@ -272,16 +293,27 @@ def build_inference_bundle(
       raise ValueError(msg)
     resolved_schedule_key = schedule_key
     if schedule in ("chromatic", "improper_coloring"):
-      lig_coords_flat = ligand_coords[0].reshape(-1, 3) if ligand_coords is not None else None
-      lig_mask_flat = ligand_mask[0].reshape(-1) if ligand_mask is not None else None
+      if not np.array_equal(
+        np.asarray(state_position_map),
+        np.broadcast_to(np.arange(coords.shape[1]), coords.shape[:2]),
+      ):
+        msg = (
+          f"schedule={schedule!r} needs every state in one numbering: a non-identity "
+          "state_position_map is not supported by the coloring schedules."
+        )
+        raise ValueError(msg)
+      lig_coords_flat = (
+        ligand_coords.reshape(num_states, -1, 3) if ligand_coords is not None else None
+      )
+      lig_mask_flat = ligand_mask.reshape(num_states, -1) if ligand_mask is not None else None
       wave = build_wave_schedule(
         schedule,
         key=resolved_schedule_key,
         tie_group_map=tie_group_map[0],
-        coords=coords[0],
-        mask=mask[0],
+        coords=coords,
+        mask=mask,
         k_neighbors=schedule_k_neighbors,
-        structure_mapping=structure_mapping[0] if structure_mapping is not None else None,
+        structure_mapping=structure_mapping,
         ligand_coords=lig_coords_flat,
         ligand_mask=lig_mask_flat,
       )
@@ -365,7 +397,21 @@ def build_inference_bundle(
   if pssm_log_odds_flag and pssm_log_odds_mask is None:
     pssm_log_odds_mask = jnp.ones((seq_len, 21))
 
+  if tie_weights is not None:
+    tie_weights = jnp.asarray(tie_weights, dtype=jnp.float32)
+    if tie_weights.shape != (seq_len,):
+      msg = f"tie_weights has shape {tie_weights.shape}; expected ({seq_len},)"
+      raise ValueError(msg)
+
+  if state_lengths is not None:
+    state_lengths = jnp.asarray(state_lengths, dtype=jnp.int32)
+    if state_lengths.shape != (num_states,):
+      msg = f"state_lengths has shape {state_lengths.shape}; expected ({num_states},)"
+      raise ValueError(msg)
+
   cond = ConditioningBundle(
+    state_lengths=state_lengths,
+    tie_weights=tie_weights,
     fixed_mask=fixed_mask if fixed_mask is not None else jnp.zeros(seq_len),
     fixed_tokens=fixed_tokens if fixed_tokens is not None else jnp.zeros(seq_len, dtype=jnp.int32),
     bias=bias if bias is not None else jnp.zeros((seq_len, 21)),

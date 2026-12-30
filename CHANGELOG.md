@@ -2,6 +2,123 @@
 
 ## Unreleased
 
+### Added
+
+- `altloc="occupancy"` (highest occupancy; ties: lower B-factor, then earlier line) and `altloc="all"` on the specifications, spec JSON, `--altloc` (including `campaign plan` and `ramp-plan`), `ScoreConditionalsUnit` and `PreprocessingSpecification`. `all` leaves the file alone: **protein atoms keep the last position** (one slot per atom), ligand atoms are all kept, and a warning is logged once when a file has alternates for protein atoms. `altloc="last"` is the same result without the warning. An unknown value raises `ValueError`. `parse_structure` accepts `altloc`; without it the file is read as before. See `aminx.io.altloc`.
+- `PreprocessingSpecification` keeps `occupancy` as its default, so training data prepared with the default does not change.
+- `residue_reading="unknown"` (default) or `"proteinmpnn"`, on the specifications, spec JSON, `--residue-reading` (including `campaign plan` and `ramp-plan`), `parse_structure`, `ScoreConditionalsUnit` and `PreprocessingSpecification`. The default reads files as before. `proteinmpnn` reads a PDB file as the original ProteinMPNN does: `HETATM` `MSE` is `M` (the default reads it `X`), every other record that is not `ATOM` is skipped (`HETATM` residues such as `SEP`, and `MODEL` records), a non-standard residue name is `X` with no CHARMM renaming, and a residue missing any of `N`, `CA`, `C` or `O` is masked. Matching the original also needs `altloc="first"`. It still differs in that the original adds a masked `X` row for every numbering gap, counts insertion-code residues separately in the positional index and puts designed chains first. Refused for other model families, CA-only checkpoints, preprocessed records and mmCIF. See `aminx.io.residue_reading`.
+- **`tie_combination` and `tie_weights`** (specification, CLI, campaign plan, row and reuse
+  hashes): `weighted_mean` combines tied positions as `sum(w_i * l_i) / n`, weights may be
+  negative, and the bias of the highest-index member is added. The default stays
+  `product_of_experts`, and an unset mode leaves every identity unchanged.
+- **`failed_check`** (`AutoregressiveDecode`, `AutoregressiveConfig`, the sampling kernel), for
+  `jax.export`. The default, `"raise"`, raises through a host callback, which cannot be serialised.
+  `"mark_output_caller_must_check"` raises nothing: a failed check sets every token to -128 and
+  every logit to NaN, and the caller must check for them.
+- `with_neighbor_coloring` recolours a wave schedule from the neighbours the encoder chose.
+- **`gap_averaging`** (specification, `--gap-averaging`, campaign plan, row and reuse hashes,
+  `make_stage_set`, `score_sequence`): what a mean does where a state lacks a position. The default
+  is `"present_states"` (see Fixed); `"all_states"` keeps the earlier behaviour. The default is
+  not written into saved specifications or hashes.
+
+### Fixed
+
+- **`altloc="first"` now reads the first position in the file.** The loader behind `sample`, `score`, `inspect`, `jacobian` and training ignored the setting and kept the *last* line of an atom listed at several alternate locations. Results change for structure files with alternate locations; files without them parse as before. `first` is per atom, as in the reference ProteinMPNN parser. When the alternates are different amino acids, the residue keeps the first line's name, N/CA/C/O are taken per atom from the first line, and the other residue's side chain is dropped.
+- `Protein.source` from the loader behind `sample`, `score` and training named a temporary, already deleted file when the input had to be rewritten (CHARMM names, alternate locations). It names the given file again, also in `skipped_inputs`.
+- Wave schedules are coloured from the union of every structure's neighbour graph and every
+  member of a tie group, and decoding refuses a multi-group wave that holds model neighbours.
+- **Padding to a bucket no longer joins the padded positions to the first tie group.** With
+  `bucket_config`, padded results differed from unpadded ones, with or without ties. Unbucketed
+  results do not change. In autoregressive output, padded positions are now undrawn (-1).
+- **Fused multi-state sampling uses a supplied `wave`.** It was ignored, and each sample drew its
+  own order. Campaign manifests cannot carry a wave and planning still refuses one.
+- **A `state_position_map` that renumbers or drops a residue now reaches the decoder of each
+  state.** The sequence and
+  visibility mask are in reference order, but each state's neighbour indices are in its own, so a
+  state stored in another order was decoded against the wrong tokens (autoregressive and
+  conditional). `mbr_rerank` ignored the map altogether. The fault was introduced while the
+  version was 0.1.0a12 (`mbr_rerank`: 0.1.0a11); the tagged releases from v0.1.0a28 to v0.6.2 have
+  it, and no release has handled this route correctly. Sampling, scoring and reranking results for
+  such maps all change; recompute earlier ones. Identity maps give the same bytes as before.
+  - This includes maps that are the identity apart from -1 at interior positions. A residue that
+    no reference position refers to now contributes its backbone and no sequence; before, it was
+    given the reference token at its own index.
+  - A map that differs from the identity only by -1 over padding decodes each state as before,
+    while the state has more real residues than the model has neighbours. Where another state has
+    a residue at such a position, the means over states now leave the padded state out (below).
+  - In `mbr_rerank`, a position a state does not have adds the same amount to every
+    standard-residue candidate.
+- **A state that lacks a position (-1 in `state_position_map`) is left out of the average
+  there.** `arithmetic_mean` and `geometric_mean` counted it as zero logits, pulling the result
+  toward uniform. They now average over the states that have the position, with those states'
+  weights renormalised; so do the means over tied positions (`weighted_mean`, `logsumexp_mean`,
+  and the straight-through optimiser's tie average). A position no state has is left unread (zero
+  logits, out of tie means). Results with such gaps change under these strategies, sampling and
+  scoring alike; `gap_averaging="all_states"` gives the earlier means, byte for byte on the
+  conditional and autoregressive routes (the unconditional route also changes by the next entry).
+  `product` and product-of-experts ties are unchanged, and a map without -1 gives the same means. A custom `logit_transform` is not told which states are present.
+  - A shorter state's padded positions count as absent too, with or without a map; an unresolved
+    residue inside a structure's length counts as before. `score` and fused sampling read each
+    structure's length from its atoms. A caller building from raw arrays passes `state_lengths`
+    (`build_inference_bundle`, `score`, `score_sequence`), since the mask alone cannot tell
+    padding from an unresolved residue. A position that is padding in every state is unchanged.
+    For the means, padding in the first state also no longer removes a position from the score,
+    from integer `tied_positions` or from the straight-through loss. `product` and
+    `all_states` still take the first state's residue mask there.
+- **Unconditional logits follow `state_position_map`.** This route fused states by raw index
+  whatever the map said.
+- **The score and integer `tied_positions` use the reference order when the first state is stored
+  in another.** Fused logits are in reference order, but both used the first state's own residue
+  mask: the score averaged the wrong positions and integer ties were dropped without a message.
+  A position counts if the first state has it, or, where that state has none, if any state does.
+  Under a `state_position_map`, `(chain, residue)` pairs are read with the first state's
+  numbering, so they are now refused when that state is not in reference order, and a pair that
+  names none of its residues is refused (it was skipped). So is an integer position that no state
+  has.
+- **`incremental="force"` refuses a `state_position_map` that renumbers or drops a residue**;
+  it returned wrong logits for one. A map whose -1 entries are only on padding is accepted, by
+  `force` and by multi-group waves, as before.
+  - A traced map needs this check in the graph. With the default `failed_check="raise"` that is a
+    host callback, so a `force` decoder taking even an identity map as an input no longer
+    serialises with `jax.export`. Close over a concrete identity map, or set
+    `failed_check="mark_output_caller_must_check"`.
+- **The `chromatic` and `improper_coloring` schedules refuse any `state_position_map` other than
+  the identity**, including -1 entries on padding: they colour positions by index.
+- **Fused multi-state sampling uses `decoding_order_fn`.** It was ignored. Giving it together with
+  a `wave` is refused.
+
+### Changed: what has to be recomputed
+
+- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 7 (6 was used by an intermediate state with other multi-state numerics, so no stamp under it is reused). Outputs stamped before are set aside and computed again on resume.
+- Multi-state results change where the Fixed entries say so; the same epoch covers them.
+- `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
+- Campaign rows with an `altloc` other than `first` have their own row hash and output path.
+- Preprocessing metadata records `altloc`. A resume under a different value raises; entries without one count as `occupancy`.
+- **`xtrax` campaigns no longer reuse outputs across settings or numerics.**
+  `attach_client_input_hashes` puts each row's input hash (inputs, checkpoint, settings, numerics
+  epoch) into its identity, so changed units go to new stores and old ones are kept. A run with an
+  `aminx` unit function is refused, before anything is skipped or moved, when a row lacks that
+  hash or records another one, as every manifest saved before this change does. Call
+  `attach_client_input_hashes` on the manifest again; a new output folder alone does not help,
+  because the rows still lack the hash. The check wraps
+  the `xtrax` executors when `aminx.host.xtrax_campaign` is imported. A Slurm submission checks the
+  function named by `fn_spec`, which is what its tasks run. For a function that cannot be
+  imported or looked into (your own wrapper, say), a finished `aminx` row is refused unless its
+  hash was recorded under the current numerics epoch. What the row cannot show there is a changed
+  `base_spec` inside your wrapper: plan again with `attach_client_input_hashes` when you change
+  one. Settings in the row's own parameters already give it another identity.
+  - If you resume another package's campaign whose backend has an `aminx` name (`proteinmpnn`,
+    say) in a process that imported `aminx.host.xtrax_campaign`, finished units are refused though
+    they are not `aminx`'s. Nothing is moved or deleted. Resume it in a process that does not
+    import that module. A new output folder only helps for one run: the next resume there is
+    refused again.
+  - If your unit function imports `aminx` only inside its body, the check is not yet installed
+    when the run starts, so finished units are skipped unchecked. Import
+    `aminx.host.xtrax_campaign` at the top of the module that starts the run, and of the module
+    `fn_spec` names.
+  - The ONNX sample-export test is skipped without the `onnx` extra; install it
+    (`aminx[onnx]`) before relying on that export.
+
 ## 0.6.2 (2026-12-10)
 
 ### Added

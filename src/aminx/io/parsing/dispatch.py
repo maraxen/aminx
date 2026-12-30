@@ -12,7 +12,6 @@ Legacy biotite/mdtraj-based parsers have been removed; do not add mdtraj back.
 """
 
 import contextlib
-import dataclasses
 import warnings
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -21,12 +20,16 @@ from typing import Any
 from proxide import OutputSpec
 from proxide.core.containers import Protein
 
+from aminx.io.altloc import altloc_resolved_path, check_altloc
 from aminx.io.charmm import normalized_charmm_path
+from aminx.io.residue_reading import check_residue_reading, finish_protein, reading_resolved_inputs
 
 # How proxide types a modified residue that is chemically a standard one (MSE, selenomethionine).
 # proxide >= 0.2.0 defaults to ``"parent_residue"`` (MSE -> MET). The reference LigandMPNN parser
 # tokenises MSE as X, and aminx promises token parity with it, so every aminx parse path asks for
 # ``"unknown"`` (the unknown residue index). Needs proxide with ``OutputSpec.modified_residue_typing``.
+# The original ProteinMPNN differs: it reads a ``HETATM`` ``MSE`` as M. ``residue_reading="proteinmpnn"``
+# (:mod:`aminx.io.residue_reading`) gives that reading by rewriting the records before parsing.
 MODIFIED_RESIDUE_TYPING = "unknown"
 
 
@@ -70,13 +73,26 @@ def _output_spec(k_neighbors: int, kwargs: dict[str, Any]) -> OutputSpec:
 def parse_structure(
   file_path: str | Path,
   k_neighbors: int = 48,
+  *,
+  altloc: str | None = None,
+  residue_reading: str | None = None,
   **kwargs: Any,  # noqa: ANN401
 ) -> Protein:
   """Parse structure using proxide with customized OutputSpec.
 
   This wrapper enables RBF compilation and ensures Atom37-compatible
   Atom ordering.
+
+  ``altloc`` picks among an atom's alternate locations: ``"first"`` (the run specification's
+  default, the reference ProteinMPNN rule), ``"occupancy"``, ``"all"`` or ``"last"``;
+  :mod:`aminx.io.altloc` states each rule. ``None``, the default, leaves the choice to proxide
+  (highest occupancy) and the file untouched. Any other value raises ``ValueError``.
+
+  ``residue_reading="proteinmpnn"`` reads a PDB file as the original ProteinMPNN does
+  (:mod:`aminx.io.residue_reading`); ``None``, the default, keeps every residue.
   """
+  if altloc is not None:
+    check_altloc(altloc)
   spec = _output_spec(k_neighbors, kwargs)
 
   # Prefer legacy rust module when present, then proxide's current backend path,
@@ -100,11 +116,30 @@ def parse_structure(
       )
       raise ModuleNotFoundError(msg) from exc
 
-  with normalized_charmm_path(file_path) as (resolved_path, was_normalized):
-    protein = _parse_structure(resolved_path, spec=spec)
-  if was_normalized and getattr(protein, "source", None) == str(resolved_path):
-    protein = dataclasses.replace(protein, source=str(file_path))
-  return protein
+  reading = "unknown" if residue_reading is None else check_residue_reading(residue_reading)
+  sources: dict[str, str] = {}
+  with (
+    reading_resolved_inputs([file_path], None, reading, sources) as (read, _),
+    # The original does not normalise CHARMM names, so that reading does not either.
+    (
+      normalized_charmm_path(file_path)
+      if reading == "unknown"
+      else contextlib.nullcontext((Path(read[0]), False))
+    ) as (normalized_path, was_normalized),
+    (
+      altloc_resolved_path(normalized_path, altloc)
+      if altloc is not None
+      else contextlib.nullcontext((normalized_path, False))
+    ) as (resolved_path, was_resolved),
+  ):
+    # Alternates are already resolved above; proxide's own pass must not choose differently.
+    backend = {} if altloc is None else {"altloc": "occupancy" if altloc == "occupancy" else "all"}
+    protein = _parse_structure(resolved_path, spec=spec, **backend)
+  if was_normalized or was_resolved:
+    sources[str(resolved_path)] = str(file_path)
+  if reading == "unknown" and not sources:
+    return protein
+  return finish_protein(protein, reading, sources)
 
 
 def parse_trajectory(

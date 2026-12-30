@@ -32,7 +32,9 @@ from array_record.python.array_record_module import (  # type: ignore[unresolved
   ArrayRecordWriter,
 )
 
+from aminx.io.altloc import check_altloc
 from aminx.io.parsing import parse_structure
+from aminx.io.residue_reading import ResidueReading, check_residue_reading
 
 # Patch msgpack to handle numpy arrays
 m.patch()
@@ -61,9 +63,16 @@ class PreprocessingSpecification:
   estat_noise_mode: Literal["direct", "thermal"] = "direct"
   vdw_noise: float | Sequence[float] | None = None
   vdw_noise_mode: Literal["direct", "thermal"] = "direct"
+  # "occupancy" is proxide's own rule on the untouched file. Any other mode is applied by
+  # aminx.io.altloc. Outputs record it, and a resume under a different mode is refused.
+  altloc: Literal["first", "occupancy", "all", "last"] = "occupancy"
+  # See aminx.io.residue_reading. Recorded and checked on resume like ``altloc``.
+  residue_reading: ResidueReading = "unknown"
 
   def __post_init__(self) -> None:
     """Set dependent paths."""
+    check_altloc(self.altloc)
+    check_residue_reading(self.residue_reading)
     object.__setattr__(self, "metadata_file", self.output_file.with_suffix(".jsonl"))
     object.__setattr__(self, "index_file", self.output_file.with_suffix(".index"))
     object.__setattr__(self, "temp_dir", self.output_file.parent / f"tmp_{self.output_file.stem}")
@@ -93,6 +102,8 @@ def _worker_process_protein(
       compute_vdw=spec.compute_lj,
       compute_electrostatics=spec.compute_estat,
       force_field=spec.force_field,
+      altloc=None if spec.altloc == "occupancy" else spec.altloc,
+      residue_reading=None if spec.residue_reading == "unknown" else spec.residue_reading,
     )
 
     # Physics features are computed by proxide separately
@@ -198,10 +209,48 @@ def _load_checkpoint_metadata(metadata_file: Path) -> dict[str, Any]:
   return {"processed_files": processed, "failed_files": failed, "total_records": count}
 
 
-def _append_metadata(metadata_file: Path, protein_id: str, status: str) -> None:
-  """Append a single result entry to the metadata file."""
+def _append_metadata(
+  metadata_file: Path,
+  protein_id: str,
+  status: str,
+  spec: PreprocessingSpecification,
+) -> None:
+  """Append a single result entry, with the settings that decide how the file was read."""
+  entry = {"id": protein_id, "status": status, "altloc": spec.altloc}
+  entry["residue_reading"] = spec.residue_reading
   with metadata_file.open("a") as f:
-    f.write(json.dumps({"id": protein_id, "status": status}) + "\n")
+    f.write(json.dumps(entry) + "\n")
+
+
+# What an entry without the key was made with: versions that had no setting read the highest
+# occupancy and kept every residue.
+_UNRECORDED: dict[str, str] = {"altloc": "occupancy", "residue_reading": "unknown"}
+
+
+def _check_resumed_setting(metadata_file: Path, key: str, value: str) -> None:
+  """Refuse to resume over entries made under another ``altloc`` or ``residue_reading``.
+
+  ``altloc="all"`` and ``"last"`` give the same records. Only the latest entry of each id counts.
+  """
+  if not metadata_file.exists():
+    return
+  latest: dict[str, str] = {}
+  with metadata_file.open("r") as f:
+    for line in f:
+      try:
+        entry = json.loads(line)
+        latest[entry["id"]] = entry.get(key, _UNRECORDED[key])
+      except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        continue
+  same = {"last": "all"}
+  other = sorted({m for m in latest.values() if same.get(m, m) != same.get(value, value)})
+  if other:
+    msg = (
+      f"{metadata_file} records outputs made with {key}={other}, but {key}={value!r} was "
+      "asked for. Use a new output_file (its metadata file is named after it), or resume with "
+      "the recorded value."
+    )
+    raise ValueError(msg)
 
 
 def _filter_files(
@@ -254,7 +303,7 @@ def _run_scatter_phase(
       if shard_path:
         shard_paths.append(shard_path)
       else:
-        _append_metadata(spec.metadata_file, protein_id, "failed")
+        _append_metadata(spec.metadata_file, protein_id, "failed", spec)
   else:
     with mp.Pool(processes=spec.num_workers) as pool:
       for protein_id, shard_path in tqdm.tqdm(
@@ -265,7 +314,7 @@ def _run_scatter_phase(
         if shard_path:
           shard_paths.append(shard_path)
         else:
-          _append_metadata(spec.metadata_file, protein_id, "failed")
+          _append_metadata(spec.metadata_file, protein_id, "failed", spec)
 
   logger.info("Scatter phase complete: %d shards created", len(shard_paths))
   return shard_paths
@@ -336,6 +385,9 @@ def run_preprocessing_pipeline(spec: PreprocessingSpecification) -> dict[str, An
     raise FileNotFoundError(msg)
 
   # 2. Filter based on checkpoint
+  if spec.resume_from_checkpoint:
+    _check_resumed_setting(spec.metadata_file, "altloc", spec.altloc)
+    _check_resumed_setting(spec.metadata_file, "residue_reading", spec.residue_reading)
   files_to_process, initial_processed, initial_failed = _filter_files(
     pqr_files,
     spec.metadata_file,
@@ -364,7 +416,7 @@ def run_preprocessing_pipeline(spec: PreprocessingSpecification) -> dict[str, An
       writer.write(record)
       # Log success to metadata
       record_data = msgpack.unpackb(record)
-      _append_metadata(spec.metadata_file, record_data["protein_id"], "success")
+      _append_metadata(spec.metadata_file, record_data["protein_id"], "success", spec)
 
   writer.close()
 

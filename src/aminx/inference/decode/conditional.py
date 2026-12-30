@@ -20,8 +20,11 @@ from xtrax.tiling import MapIterator
 
 from aminx.inference.decode._base import _ConditionalDecodeBase
 from aminx.inference.decode._kernel import (
+  _ar_mask_to_states,
   _decode_one_step,
+  _present_states,
   _project_logits,
+  _sequence_to_states,
 )
 from aminx.types.arrays import Logits
 from aminx.types.bundles import EncoderOutput, InferenceBundle
@@ -109,11 +112,14 @@ class ConditionalDecode(_ConditionalDecodeBase):
     S = enc.node_features.shape[0]
     cond = bundle.conditioning
 
-    # Broadcast sequence one-hot to all states: (1, L, 21) -> (S, L, 21)
-    seq_oh_stack = jnp.broadcast_to(
-      cond.sequence_oh[None, ...],
-      (S, *cond.sequence_oh.shape),
-    )
+    # The sequence and ar_mask are in reference order; each state's encoder output is in its
+    # own. A map of another shape is left to _realign_states_to_reference to reject.
+    if cond.state_position_map.shape == (S, cond.sequence_oh.shape[0]):
+      seq_oh_stack = _sequence_to_states(cond.sequence_oh, cond.state_position_map)
+      state_ar_mask = _ar_mask_to_states(cond.ar_mask, cond.state_position_map)
+    else:
+      seq_oh_stack = jnp.broadcast_to(cond.sequence_oh[None, ...], (S, *cond.sequence_oh.shape))
+      state_ar_mask = cond.ar_mask
 
     # Bundle per-state inputs as a pytree: each field is (S, ...)
     per_state_inputs = (
@@ -121,7 +127,7 @@ class ConditionalDecode(_ConditionalDecodeBase):
       enc.edge_features,
       enc.neighbor_indices,
       enc.mask,
-      cond.ar_mask,
+      state_ar_mask,
       seq_oh_stack,
     )
 
@@ -152,6 +158,19 @@ class ConditionalDecode(_ConditionalDecodeBase):
     # Fuse across states (S axis) via logit_transform, then across tied positions
     # (L axis) so symmetric-design groups share a single logit distribution (#106).
     fused_states = self._apply_logit_transform(
-      logits_stack, stage_set, bias=cond.bias, state_position_map=cond.state_position_map,
+      logits_stack,
+      stage_set,
+      # weighted_mean adds the bias after the mean over tied positions.
+      bias=cond.bias if cond.tie_weights is None else jnp.zeros_like(cond.bias),
+      state_position_map=cond.state_position_map,
+      state_lengths=cond.state_lengths,
     )
-    return self._apply_tie_group_fuse(fused_states, stage_set, cond.tie_group_map[0])
+    present = _present_states(cond.state_position_map, stage_set, cond.state_lengths)
+    return self._apply_tie_group_fuse(
+      fused_states,
+      stage_set,
+      cond.tie_group_map[0],
+      tie_weights=cond.tie_weights,
+      bias=cond.bias,
+      held=None if present is None else jnp.any(present, axis=0),
+    )

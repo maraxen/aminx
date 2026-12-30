@@ -362,6 +362,7 @@ def _normalize_stream(stream: Any) -> Any:  # noqa: ANN401
 def normalized_charmm_inputs(
   inputs: Any,  # noqa: ANN401
   chain_id: Any = None,  # noqa: ANN401
+  sources: dict[str, str] | None = None,
 ) -> Iterator[tuple[Any, Any]]:
   """Normalize CHARMM names across ``create_protein_dataset`` inputs.
 
@@ -393,6 +394,8 @@ def normalized_charmm_inputs(
       tmp_path.write_text(normalized[0], encoding="utf-8", errors="surrogateescape")
       replacement: str | Path = str(tmp_path) if isinstance(item, str) else tmp_path
       path_remap[str(item)] = str(replacement)
+      if sources is not None:
+        sources[str(replacement)] = str(item)
       return replacement
     if hasattr(item, "read"):
       return _normalize_stream(item)

@@ -18,6 +18,11 @@ from aminx.types.encodings import EncoderOutput
 from aminx.types.protocols import ModelProtocol, ScoreFn
 from aminx.utils.autoregression import ar_mask_from_decoding_order, full_context_ar_mask
 from aminx.utils.decoding_order import DecodingOrderFn, random_decoding_order
+from aminx.utils.reference_frame import (
+  mean_state_lengths,
+  reference_residue_mask,
+  takes_presence,
+)
 
 _DEFAULT_DECODING_ORDER_FN = cast("DecodingOrderFn", random_decoding_order)
 
@@ -208,7 +213,9 @@ def make_score_fn(
     int(getattr(model, "w_s_embed", None).num_embeddings) if hasattr(model, "w_s_embed") else 21
   )
 
-  @partial(jax.jit, static_argnames=("multi_state_strategy", "use_rolling_state"))
+  @partial(
+    jax.jit, static_argnames=("multi_state_strategy", "use_rolling_state", "gap_averaging"),
+  )
   def score_sequence(
     prng_key: jax.Array,
     sequence: jax.Array,
@@ -234,6 +241,8 @@ def make_score_fn(
     ligand_atom_types: jax.Array | None = None,
     ligand_mask: jax.Array | None = None,
     noise_key: jax.Array | None = None,
+    gap_averaging: str | None = None,
+    state_lengths: jax.Array | None = None,
     **kwargs,  # Accept but ignore extra kwargs (e.g., _k_neighbors for backward compat)
   ) -> tuple[jax.Array, jax.Array, jax.Array]:
 
@@ -290,6 +299,7 @@ def make_score_fn(
       tie_group_map=tie_group_map,
       state_position_map=state_position_map,
       state_weights=state_weights,
+      state_lengths=state_lengths,
       bias=bias,
       ligand_coords=ligand_coords,
       ligand_atom_types=ligand_atom_types,
@@ -301,6 +311,7 @@ def make_score_fn(
       strategy=multi_state_strategy,
       strategy_temperature=multi_state_temperature,
       state_weights=state_weights,
+      gap_averaging=gap_averaging,
     )
 
     if noise_key is None:
@@ -313,8 +324,22 @@ def make_score_fn(
       enc = score_conditional.encode(model, noise_key, bundle, config)
       logits = score_conditional.score_from_encoding(model, k_dec, enc, bundle, config, stage_set)
 
-    # Compute score using single-source NLL formula
-    nll = _nll_from_logits(logits, sequence, mask)
+    # Compute score using single-source NLL formula. The logits are in reference order, so the
+    # residue mask must be too (the first state's own mask is not, if it is stored elsewhere).
+    scoring_mask = (
+      mask
+      if state_position_map is None and state_lengths is None
+      else reference_residue_mask(
+        bundle.geometry.mask,
+        bundle.conditioning.state_position_map,
+        mean_state_lengths(
+          bundle.conditioning.state_lengths,
+          strategy_takes_presence=takes_presence(stage_set),
+          gap_averaging=gap_averaging,
+        ),
+      )
+    )
+    nll = _nll_from_logits(logits, sequence, scoring_mask)
 
     return nll, logits, decoding_order
 
@@ -699,6 +724,8 @@ def score(
   ligand_coords: jax.Array | None = None,
   ligand_atom_types: jax.Array | None = None,
   ligand_mask: jax.Array | None = None,
+  gap_averaging: str | None = None,
+  state_lengths: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
   """Score a sequence on a structure using the default scoring function.
 
@@ -733,6 +760,10 @@ def score(
       ligand_coords: Ligand coordinates.
       ligand_atom_types: Ligand atom types.
       ligand_mask: Ligand atom mask.
+      gap_averaging: What a mean does where a state lacks a position: ``"present_states"``
+          (default) or ``"all_states"``.
+      state_lengths: ``(S,)`` length of each state before padding. Without it a padded
+          position counts as present, since the mask cannot tell it from an unresolved residue.
 
   Returns:
       Tuple of (masked average score, logits, decoding order).
@@ -761,5 +792,7 @@ def score(
       ligand_coords=ligand_coords,
       ligand_atom_types=ligand_atom_types,
       ligand_mask=ligand_mask,
+      gap_averaging=gap_averaging,
+      state_lengths=state_lengths,
     ),
   )

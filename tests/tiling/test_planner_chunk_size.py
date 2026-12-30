@@ -310,6 +310,7 @@ def _synthetic_runner_inputs(
     mask=mask,
     residue_index=res_idx,
     chain_index=chain_idx,
+    atom_mask=jnp.ones((num_structures, seq_len, 37), dtype=jnp.float32),
   )
   return batch, candidates
 
@@ -366,8 +367,10 @@ def test_runner_score_legacy_path_tiles_under_tight_budget(
   assert len({round(float(v), 4) for v in np.asarray(tiled_out["scores"])[0]}) == 5
 
 
+@pytest.mark.parametrize("second_length", [8, 6])
 def test_runner_score_fused_multistate_tiles_under_tight_budget(
   monkeypatch: pytest.MonkeyPatch,
+  second_length: int,
 ) -> None:
   """``runner._score_fused_multistate`` (N_CANDIDATES) tiles cleanly under tight budget."""
   from aminx.host import runner  # noqa: PLC0415
@@ -376,6 +379,9 @@ def test_runner_score_fused_multistate_tiles_under_tight_budget(
   model = _tiny_aminx(seed=13)
   seq_len = 8
   batch, candidates = _synthetic_runner_inputs(num_structures=2, seq_len=seq_len, n_candidates=5)
+  # The second state is padded from ``second_length`` on.
+  batch.mask = batch.mask.at[1, second_length:].set(0.0)
+  batch.atom_mask = batch.atom_mask.at[1, second_length:].set(0.0)
   monkeypatch.setattr(runner, "prep_protein_stream_and_model", lambda _spec: ([batch], model))
 
   fused_spec = ScoringSpecification(

@@ -10,8 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO, cast
 
+import numpy as np
+
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, ModelFamily, validate_model_family
+from aminx.io.altloc import check_altloc
 from aminx.io.proxide_fetch import InputResolutionError
+from aminx.io.residue_reading import ResidueReading, check_residue_reading
 from aminx.io.weights import family_checkpoints, get_topology_for_checkpoint
 from aminx.model.versions import MODEL_VERSION, MODEL_WEIGHTS
 
@@ -179,7 +183,19 @@ class RunSpecification:
       random_seed: The random seed to use (default is 42).
       chain_id: An optional chain ID to use (default is None).
       model: An optional model ID to use (default is None).
-      altloc: The alternate location to use (default is "first").
+      residue_reading: Which records become residues. ``"unknown"`` (default) keeps HETATM
+        residues and reads modified ones as ``X``. ``"proteinmpnn"`` reads a PDB file as the
+        original ProteinMPNN does (``HETATM`` ``MSE`` is ``M``, other ``HETATM`` records are
+        skipped, an incomplete backbone is masked); see :mod:`aminx.io.residue_reading`.
+      altloc: Which position to read for an atom listed at several alternate locations.
+        ``"first"`` (default): the first line in the file, per atom, as the reference
+        ProteinMPNN does, so the atoms of one residue can come from different conformers.
+        ``"occupancy"``: the highest occupancy (ties: lower B-factor, then earlier line).
+        ``"all"``: leave the file alone; atom37 has one slot per protein atom, so protein
+        atoms keep the last position (logged once when a file has alternates for them).
+        ``"last"``: the same result, without the warning. :mod:`aminx.io.altloc` states what
+        happens when the alternates are different amino acids. Any other value raises
+        ``ValueError``.
       decoding_order_fn: An optional function to generate the decoding order (default is None).
       decoding_order_seed: If set, every sample decodes in the order drawn from this seed alone
         (independent of the row hash and the sample key), so rows with the same seed share one
@@ -255,7 +271,8 @@ class RunSpecification:
   random_seed: int = 42
   chain_id: Sequence[str] | str | None = None
   model: int | None = None
-  altloc: Literal["first", "all"] = "first"
+  altloc: Literal["first", "occupancy", "all", "last"] = "first"
+  residue_reading: ResidueReading = "unknown"
   decoding_order_fn: DecodingOrderFn | None = None
   decoding_order_seed: int | None = None
   fixed_position_context: str = "random_order"
@@ -317,10 +334,25 @@ class RunSpecification:
   tied_positions: Sequence[tuple[int, int]] | TiedPositionMode = None
   pass_mode: Literal["inter", "intra"] = "intra"  # noqa: S105
   tie_group_map: ArrayLike | None = None
+  # How tied positions combine. None (= "product_of_experts") sums their log-probabilities.
+  # "weighted_mean" is sum(w_i * logits_i) / group size, as the original ProteinMPNN
+  # tied_sample does with tied_beta; the bias of the highest-index member is added after it.
+  # This covers tied POSITIONS only. Several states are fused first, by multi_state_strategy:
+  # "geometric_mean" is the weighted mean of their logits, divided by sum(state_weights);
+  # "arithmetic_mean" (the default) is a log-mean-exp, not a mean of logits. tie_weights are
+  # per position, not per state.
+  tie_combination: Literal["product_of_experts", "weighted_mean"] | None = None
+  # (L,) per-position weights for "weighted_mean" (default 1; negative allowed).
+  tie_weights: ArrayLike | None = None
   # Cross-state residue alignment for multistate PoE fusion (debt #572). Per-state
   # gather index into a shared reference frame, shape (S, L); -1 marks an indel.
   # See ConditioningBundle.state_position_map and utils.align.build_state_position_map.
   state_position_map: ArrayLike | None = None
+  # What a mean over states or tied positions does where a state lacks a position (-1 in
+  # state_position_map). None (= "present_states") averages over the states that have it, with
+  # their state_weights renormalised. "all_states" counts an absent state as zero logits, the
+  # earlier behaviour. "product" and product-of-experts ties are sums and are not affected.
+  gap_averaging: Literal["present_states", "all_states"] | None = None
   structure_mapping: ArrayLike | None = None
   multi_state_temperature: float = 1.0
   fixed_mask: ArrayLike | MappedBy[ArrayLike] | None = None
@@ -353,6 +385,53 @@ class RunSpecification:
     """Family-specific field defaults. Sampling overrides this; the base is a no-op."""
     return
 
+  def _validate_gap_averaging(self) -> None:
+    """Normalise ``gap_averaging`` and refuse the legacy value where nothing would read it."""
+    mode = self.gap_averaging
+    if mode not in (None, "present_states", "all_states"):
+      msg = f"gap_averaging must be 'present_states' or 'all_states', got {mode!r}."
+      raise ValueError(msg)
+    if mode != "all_states":
+      # The explicit default is stored as None, so it keeps the identity of an unset one.
+      object.__setattr__(self, "gap_averaging", None)
+    elif self.model_family in DRIVER_MODEL_FAMILIES:
+      msg = f"gap_averaging='all_states' is not supported for model_family={self.model_family!r}."
+      raise ValueError(msg)
+
+  def _validate_tie_combination(self) -> None:
+    """Normalise ``tie_combination`` / ``tie_weights`` and refuse routes that would ignore them."""
+    mode = self.tie_combination
+    if mode not in (None, "product_of_experts", "weighted_mean"):
+      msg = f"tie_combination must be 'product_of_experts' or 'weighted_mean', got {mode!r}."
+      raise ValueError(msg)
+    if mode != "weighted_mean":
+      # The explicit default is stored as None, so it keeps the identity of an unset one.
+      object.__setattr__(self, "tie_combination", None)
+      if self.tie_weights is not None:
+        msg = "tie_weights requires tie_combination='weighted_mean'."
+        raise ValueError(msg)
+      return
+    unsupported = None
+    if type(self).__name__ not in ("SamplingSpecification", "ScoringSpecification"):
+      unsupported = type(self).__name__
+    elif self.model_family in DRIVER_MODEL_FAMILIES:
+      unsupported = f"model_family={self.model_family!r}"
+    elif getattr(self, "sampling_strategy", "temperature") == "straight_through":
+      unsupported = "sampling_strategy='straight_through'"
+    elif getattr(self, "average_node_features", False):
+      unsupported = "average_node_features=True"
+    elif type(self).__name__ == "ScoringSpecification" and self.multi_order_num_orders is None:
+      unsupported = "scoring without multi_order_num_orders"
+    if unsupported is not None:
+      msg = f"tie_combination='weighted_mean' is not supported for {unsupported}."
+      raise ValueError(msg)
+    if self.tie_weights is not None:
+      weights = np.asarray(self.tie_weights, dtype=np.float32)
+      if weights.ndim != 1 or not np.isfinite(weights).all():
+        msg = "tie_weights must be a 1-D array of finite numbers, one per position."
+        raise ValueError(msg)
+      object.__setattr__(self, "tie_weights", weights)
+
   def __post_init__(self) -> None:
     """Post-initialization processing and validation for tied-position logit averaging."""
     # Ensure guard flag is initialized for first-time use
@@ -362,6 +441,14 @@ class RunSpecification:
     # An unknown family must fail here, not fall through to the stock MPNN path (#2484).
     if self.model_family is not None:
       validate_model_family(self.model_family)
+
+    if self.altloc is None:
+      object.__setattr__(self, "altloc", "first")
+    check_altloc(self.altloc)
+
+    if self.residue_reading is None:
+      object.__setattr__(self, "residue_reading", "unknown")
+    check_residue_reading(self.residue_reading)
 
     # Default once, here. ``None`` is the unset sentinel; 0 is a real seed. Every later
     # reader uses ``run_spec.sampling.random_seed`` with no ``or`` fallback.
@@ -402,8 +489,8 @@ class RunSpecification:
     if self.fixed_position_context != "random_order" or self.decoding_order_seed is not None:
       bypass = []
       fused_input = isinstance(self.inputs, (list, tuple)) and len(self.inputs) > 1
-      # The fused (multi-input) path never receives decoding_order_fn, so there a seed beside it
-      # would be recorded while the function is ignored; on the single-input path the seed is live.
+      # A seed beside a custom function stays refused for multi-input specifications; on the
+      # single-input path the seed is live.
       if self.decoding_order_fn is not None and (
         self.fixed_position_context != "random_order"
         or (self.decoding_order_seed is not None and fused_input)
@@ -542,6 +629,8 @@ class RunSpecification:
     if self.tied_positions is not None and self.tie_group_map is not None:
       msg = "Specify either tied_positions or tie_group_map, not both."
       raise ValueError(msg)
+    self._validate_gap_averaging()
+    self._validate_tie_combination()
     if self.tied_positions in ("auto", "direct") and self.pass_mode != "inter":  # noqa: S105
       msg = (
         f"If tied_positions is '{self.tied_positions}', pass_mode must be 'inter'. "
@@ -637,6 +726,25 @@ class RunSpecification:
         "is correct.",
         self.checkpoint_id,
       )
+
+    # Checked once the family is final. Another family's reference reads files differently, and
+    # for LigandMPNN skipping HETATM records would delete the ligand context.
+    if self.residue_reading != "unknown":
+      if self.model_family != "proteinmpnn":
+        msg = (
+          f"residue_reading={self.residue_reading!r} is the original ProteinMPNN's reading; "
+          f"it cannot be used with model_family={self.model_family!r}."
+        )
+        raise ValueError(msg)
+      # The original masks a CA-only input on CA alone and reads only CA; this reading does not.
+      weights = str(getattr(self, "model_weights", "") or "").lower()
+      ca_topology = derived_topology is not None and derived_topology["model_type"] == "ca"
+      if ca_topology or weights in ("ca", "campnn"):
+        msg = f"residue_reading={self.residue_reading!r} does not cover CA-only checkpoints."
+        raise ValueError(msg)
+      if getattr(self, "use_preprocessed", False):
+        msg = "residue_reading applies to structure files, not to preprocessed records."
+        raise ValueError(msg)
 
     self._resolve_family_defaults()
     if type(self).__post_init__ is RunSpecification.__post_init__:

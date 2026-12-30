@@ -467,6 +467,8 @@ class StageSet(eqx.Module):
   tie_group_fuse: TieGroupFuseFn | None = None
   encoder_sink: tuple[EncoderSinkFn, ...] = ()
   decoder_sink: tuple[DecoderSinkFn, ...] = eqx.field(static=True, default_factory=tuple)
+  #: "present_states" or "all_states"; see ``aminx.inference.logits.make_stage_set``.
+  gap_averaging: str = eqx.field(static=True, default="present_states")
   encoding_fusion: EncodingFusionFn | None = None
   decoding_fusion: DecodingFusionFn | None = None
   axis_boundaries: dict[str, AxisBoundary] = eqx.field(static=True, default_factory=dict)

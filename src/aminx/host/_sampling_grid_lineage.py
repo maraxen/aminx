@@ -142,6 +142,12 @@ def _grid_manifest_row_hash(
   seed_scope_key = getattr(spec, "seed_scope_key", None)
   if seed_scope_key is not None:
     payload["seed_scope_key"] = seed_scope_key
+  if getattr(spec, "gap_averaging", None) is not None:
+    payload["gap_averaging"] = spec.gap_averaging
+  if getattr(spec, "tie_combination", None) is not None:
+    payload["tie_combination"] = spec.tie_combination
+    if spec.tie_weights is not None:
+      payload["tie_weights"] = _canonical_float_strings(spec.tie_weights.tolist())
   return hashlib.sha256(_canonical_json_bytes(payload)).hexdigest()
 
 
