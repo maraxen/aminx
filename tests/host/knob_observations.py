@@ -406,7 +406,7 @@ OBSERVATIONS: dict[str, Verdict] = {
     reason="reaches the stage_set and tie fusion in tests/inference/test_gap_averaging.py",
   ),
   "residue_numbering": UnsupportedSamplingMode(
-    reason="changes residue_index at load; reaches the loaders in tests/io/test_residue_numbering.py",
+    reason="changes residue_index at load; reaches the loaders in tests/host/test_residue_numbering.py",
   ),
   "multi_state_sharpness": UnsupportedSamplingMode(
     reason="reaches stage_set.logit_transform in tests/inference/test_product_sharpness.py and logits.py:150",

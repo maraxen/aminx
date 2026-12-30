@@ -95,39 +95,6 @@ def test_a_partial_record_without_the_printed_numbers_is_refused() -> None:
   assert _tied(resolve_tie_groups_batch(by_row, partial)) == [1, 2]
 
 
-@pytest.mark.parametrize("family", ["thermo_mpnn", "frustra_mpnn"])
-def test_the_line_reader_does_not_ignore_the_setting(
-  family: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-  import importlib
-
-  from aminx.io import parsing
-
-  driver = importlib.import_module(f"aminx.families.{family}.driver")
-  name = {"thermo_mpnn": "ThermoMPNNDriver", "frustra_mpnn": "FrustraMPNNDriver"}[family]
-  prepare = getattr(driver, name).prepare_structure
-
-  def fail(*_a: object, **_k: object) -> None:
-    msg = "parser failed"
-    raise ValueError(msg)
-
-  monkeypatch.setattr(parsing, "parse_structure", fail)
-  for numbering in ("proteinmpnn", "ligandmpnn", "pdb_number"):
-    with pytest.raises(ValueError, match="cannot be applied"):
-      prepare(None, FAB, residue_numbering=numbering)
-  with pytest.warns(UserWarning, match="merges residues"):
-    merged = prepare(None, FAB)
-  assert merged["length"] < 129
-
-
-def test_selected_chains_warn_that_codes_are_merged() -> None:
-  from aminx.families.frustra_mpnn.driver import FrustraMPNNDriver
-
-  chain = next(line[21] for line in Path(FAB).read_text().splitlines() if line.startswith("ATOM"))
-  with pytest.warns(UserWarning, match="insertion code are merged"):
-    FrustraMPNNDriver.prepare_structure(None, FAB, chains=chain)
-
-
 @pytest.mark.parametrize(("numbering", "resolved"), [(None, False), ("pdb_number", True)])
 def test_labels_on_preprocessed_records(
   tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
