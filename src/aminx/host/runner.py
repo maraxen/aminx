@@ -38,6 +38,7 @@ from aminx.host.family_driver import (
 )
 from aminx.host.family_runner import run_family_driver
 from aminx.host.kernel_dispatch import _sample_batch, _spec_sample_rung
+from aminx.host.ligand_context_check import refuse_unsupplied_ligand
 from aminx.host.logit_aggregation import (
   aggregate_logits,
   aggregate_pseudo_perplexities,
@@ -372,6 +373,8 @@ def sample(
   """
   if spec is None:
     spec = SamplingSpecification(**kwargs)
+
+  refuse_unsupplied_ligand(spec)
 
   # FamilyDriver dispatch. An empty registry leaves this path untouched.
   purpose = "sample"
@@ -1892,6 +1895,7 @@ def score(  # noqa: PLR0915
   allow_extra_ligand_structure_ids = bool(kwargs.pop("_allow_extra_ligand_structure_ids", False))
   if spec is None:
     spec = ScoringSpecification(**kwargs)
+  refuse_unsupplied_ligand(spec)
 
   purpose = f"score:{spec.output_kind}"
   if (d := _family_driver_for(spec)) is not None:

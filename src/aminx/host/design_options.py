@@ -151,14 +151,14 @@ def _ligand_required(spec: Any) -> bool:  # noqa: ANN401
 
 
 def _ligand_ablation(spec: Any) -> bool:  # noqa: ANN401
-  """An explicit ``False`` where the class default is ``None``.
+  """An explicit ``False`` on a sampling specification.
 
   Campaign planners write ``False`` themselves for driver-backed arms, so it is not the caller's
   request there.
   """
   return (
     getattr(spec, "ligand_conditioning", _MISSING) is False
-    and _default_of(spec, "ligand_conditioning") is None
+    and not hasattr(spec, "output_kind")  # saved scoring specifications carry False by default
     and not getattr(spec, "campaign_mode", False)
   )
 

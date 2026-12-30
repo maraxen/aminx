@@ -1,0 +1,169 @@
+# ruff: noqa: S101
+"""LigandMPNN does not leave out a ligand in the structure file without being told to."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from aminx.cli import app
+from aminx.host import runner
+from aminx.host.ligand_context_check import context_residue_names
+from aminx.run.specs import SamplingSpecification, ScoringSpecification
+
+PROTEIN = Path(__file__).parents[1] / "data" / "1ubq.pdb"
+
+
+class _Loaded(Exception):  # noqa: N818
+  """Raised in place of loading the model."""
+
+
+@pytest.fixture
+def no_load(monkeypatch: pytest.MonkeyPatch) -> None:
+  def load(*_args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+    raise _Loaded
+
+  monkeypatch.setattr(runner, "prep_protein_stream_and_model", load)
+
+
+def _atom(name: str, resname: str, element: str, occupancy: float = 1.0, chain: str = "A") -> str:
+  name = name if len(name) == 4 else f" {name}"
+  return (
+    f"HETATM{900:5d} {name:<4} {resname:>3} {chain}{900:4d}    "
+    f"{1.0:8.3f}{2.0:8.3f}{3.0:8.3f}{occupancy:6.2f}{0.0:6.2f}          {element:>2}"
+  )
+
+
+def _pdb(tmp_path: Path, *extra: str) -> Path:
+  lines = [line for line in PROTEIN.read_text().splitlines() if line.startswith("ATOM")]
+  path = tmp_path / "input.pdb"
+  path.write_text("\n".join([*lines, *extra, "END"]) + "\n")
+  return path
+
+
+CASES = {
+  "ligand": ([_atom("C1", "LIG", "C")], True),
+  "ion": ([_atom("ZN", "ZN", "ZN")], True),
+  "protein_only": ([], False),
+  "water": ([_atom("O", "HOH", "O")], False),
+  "modified_residue": ([_atom("CA", "MSE", "C"), _atom("SE", "MSE", "SE")], False),
+  "amino_acid_without_ca": ([_atom("CB", "ALA", "C")], True),
+  "hydrogen_only": ([_atom("H1", "LIG", "H")], False),
+  "zero_occupancy": ([_atom("C1", "LIG", "C", occupancy=0.0)], False),
+}
+
+
+def _spec(kind: str, path: Path, **kwargs: Any) -> Any:  # noqa: ANN401
+  kwargs.setdefault("model_family", "ligandmpnn")
+  kwargs.setdefault("checkpoint_id", "ligandmpnn_v_32_010_25")
+  if kind == "sample":
+    return SamplingSpecification(inputs=str(path), **kwargs)
+  return ScoringSpecification(inputs=str(path), sequences_to_score=["A" * 76], **kwargs)
+
+
+def _call(kind: str, spec: Any) -> None:  # noqa: ANN401
+  (runner.sample if kind == "sample" else runner.score)(spec)
+
+
+@pytest.mark.parametrize("kind", ["sample", "score"])
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_refused_only_when_the_file_holds_context_atoms(
+  no_load: None,  # noqa: ARG001
+  tmp_path: Path,
+  kind: str,
+  case: str,
+) -> None:
+  extra, refused = CASES[case]
+  spec = _spec(kind, _pdb(tmp_path, *extra))
+  if refused:
+    with pytest.raises(ValueError, match="ligand_context_path") as raised:
+      _call(kind, spec)
+    assert "ligand_conditioning=False" in str(raised.value)
+  else:
+    with pytest.raises(_Loaded):
+      _call(kind, spec)
+
+
+@pytest.mark.parametrize("kind", ["sample", "score"])
+@pytest.mark.parametrize(
+  "said",
+  [{"ligand_conditioning": False}, {"ligand_conditioning": True}, {"ligand_context_path": "x.npz"}],
+)
+def test_a_stated_choice_is_not_refused(
+  no_load: None,  # noqa: ARG001
+  tmp_path: Path,
+  kind: str,
+  said: dict[str, Any],
+) -> None:
+  spec = _spec(kind, _pdb(tmp_path, *CASES["ligand"][0]), **said)
+  with pytest.raises(_Loaded):
+    _call(kind, spec)
+
+
+def test_proteinmpnn_is_not_refused(no_load: None, tmp_path: Path) -> None:  # noqa: ARG001
+  spec = _spec(
+    "sample",
+    _pdb(tmp_path, *CASES["ligand"][0]),
+    model_family="proteinmpnn",
+    checkpoint_id="proteinmpnn_v_48_020",
+  )
+  with pytest.raises(_Loaded):
+    runner.sample(spec)
+
+
+def test_an_unselected_chain_does_not_count(tmp_path: Path) -> None:
+  path = _pdb(tmp_path, _atom("C1", "LIG", "C", chain="B"))
+  assert context_residue_names(path) == ["LIG"]
+  assert context_residue_names(path, "A") == []
+
+
+def test_mmcif(tmp_path: Path) -> None:
+  path = tmp_path / "input.cif"
+  tags = (
+    "group_PDB",
+    "type_symbol",
+    "label_atom_id",
+    "label_comp_id",
+    "auth_asym_id",
+    "auth_seq_id",
+    "occupancy",
+  )
+  path.write_text(
+    "data_x\nloop_\n"
+    + "".join(f"_atom_site.{tag}\n" for tag in tags)
+    + "ATOM C CA ALA A 1 1.0\nHETATM O O HOH A 2 1.0\nHETATM C C1 LIG A 3 1.0\n#\n",
+  )
+  assert context_residue_names(path) == ["LIG"]
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_agrees_with_the_reference_selection(tmp_path: Path, case: str) -> None:
+  """The reference's rule, run through ProDy itself."""
+  prody = pytest.importorskip("prody")
+  prody.confProDy(verbosity="none")
+  path = _pdb(tmp_path, *CASES[case][0])
+  atoms = prody.parsePDB(str(path)).select("occupancy > 0")
+  other = atoms.select("not protein and not water")
+  elements = [] if other is None else [e.upper() for e in other.getElements()]
+  reference = any(element not in ("", "H", "D", "X") for element in elements)
+  assert bool(context_residue_names(path)) == reference
+
+
+@pytest.mark.parametrize(
+  ("flags", "outcome"),
+  [([], ValueError), (["--no-ligand-conditioning"], _Loaded)],
+)
+def test_score_cli_has_both_ways_out(
+  no_load: None,  # noqa: ARG001
+  tmp_path: Path,
+  flags: list[str],
+  outcome: type[Exception],
+) -> None:
+  args = ["run", "--model-family", "ligandmpnn", "--checkpoint-id", "ligandmpnn_v_32_010_25"]
+  args += ["score", "--inputs", str(_pdb(tmp_path, *CASES["ligand"][0]))]
+  args += ["--sequences-to-score", "A" * 76, *flags]
+  result = CliRunner().invoke(app, args)
+  assert isinstance(result.exception, outcome), (result.output, result.exception)

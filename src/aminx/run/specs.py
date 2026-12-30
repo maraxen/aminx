@@ -1011,7 +1011,9 @@ class ScoringSpecification(RunSpecification):
   # Ligand channel, mirroring SamplingSpecification so a scoring spec built from a sampling
   # row keeps the ligand it was sampled under. Without these a LigandMPNN checkpoint was
   # scored with NO ligand and nothing said so (#167).
-  ligand_conditioning: bool = False
+  # None = not said. Kept apart from False so that a LigandMPNN run on a file with a ligand and no
+  # ligand_context_path can ask which was meant (host/ligand_context_check.py).
+  ligand_conditioning: bool | None = None
   ligand_context_path: str | Path | None = None
   ar_mask: ArrayLike | None = None
   ar_masks: ArrayLike | None = None
