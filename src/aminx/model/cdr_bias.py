@@ -14,14 +14,18 @@ grades them against upstream (debt 3244).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from aminx.io.residue_numbering import check_declared_numbers, is_structure, printed_numbers
+
 if TYPE_CHECKING:
   from collections.abc import Callable, Mapping
+
+  from proxide.core.containers import Protein
 
   from aminx.types.arrays import ChainIndex, Logits, ProteinMask, ResidueIndex, Sequence
 
@@ -161,9 +165,10 @@ class CDRRegionMasks(NamedTuple):
 
 
 def build_cdr_region_mask(
-  residue_index: ResidueIndex,
-  chain_index: ChainIndex,
+  residue_index: ResidueIndex | Protein,
+  chain_index: ChainIndex | None = None,
   *,
+  residue_numbers: Literal["pdb"] | None = None,
   heavy_chain_id: int | None = 0,
   light_chain_id: int | None = 1,
   scheme: str = "chothia",
@@ -174,10 +179,16 @@ def build_cdr_region_mask(
 
   Parameters
   ----------
-  residue_index : ResidueIndex
-    Per-residue sequence numbering of shape ``(N,)``.
-  chain_index : ChainIndex
-    Per-residue chain identifier of shape ``(N,)``.
+  residue_index : Protein | ResidueIndex
+    A parsed structure (recommended: its printed numbers and chains are read from it), or the
+    residue numbers **printed in the file**, shape ``(N,)``. These are not
+    ``protein.residue_index`` for a file with insertion codes, which holds model positions.
+  chain_index : ChainIndex | None
+    Per-residue chain identifier of shape ``(N,)``. Required with an array, refused with a
+    structure.
+  residue_numbers : {"pdb"} | None, optional
+    With an array, ``"pdb"`` declares that it holds the printed numbers. Without it a
+    ``UserWarning`` is raised.
   heavy_chain_id : int | None, default=0
     Chain index corresponding to the antibody heavy chain, or ``None`` if absent.
   light_chain_id : int | None, default=1
@@ -200,8 +211,21 @@ def build_cdr_region_mask(
   Raises
   ------
   ValueError
-    If ``scheme`` is not ``"chothia"`` or ``"imgt"``.
+    If ``scheme`` is not ``"chothia"`` or ``"imgt"``, or ``chain_index`` is given with a
+    structure or missing with an array.
   """
+  if is_structure(residue_index):
+    if chain_index is not None:
+      msg = "chain_index is read from the structure; do not pass it as well."
+      raise ValueError(msg)
+    structure = residue_index
+    residue_index = jnp.asarray(printed_numbers(structure))
+    chain_index = jnp.asarray(structure.chain_index)
+  else:
+    if chain_index is None:
+      msg = "chain_index is required when residue numbers are given as an array."
+      raise ValueError(msg)
+    check_declared_numbers(residue_numbers, "build_cdr_region_mask")
   scheme_key = scheme.lower()
   if scheme_key not in _CDR_BOUNDS:
     msg = f"Unknown CDR numbering scheme {scheme!r}; expected one of {sorted(_CDR_BOUNDS)}."

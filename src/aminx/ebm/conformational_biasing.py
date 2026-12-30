@@ -67,7 +67,7 @@ applied to the real validation run.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
@@ -75,6 +75,7 @@ import numpy as np
 from aminx.ebm.diffusion import DEFAULT_COORDINATE_SCALING
 from aminx.ebm.dispatch import score_state_difference
 from aminx.ebm.plan import difference_fuse as _default_difference_fuse
+from aminx.io.residue_numbering import check_declared_numbers, is_structure, printed_numbers
 from aminx.utils.aa_convert import AF_ALPHABET
 
 if TYPE_CHECKING:
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
   from pathlib import Path
 
   from jaxtyping import Array, Float, Int
+  from proxide.core.containers import Protein
 
   from aminx.ebm.contracts import AAType, DiffusionTime, Energy, ResidueMask
   from aminx.ebm.model import ProteinEBMModel
@@ -128,9 +130,10 @@ class ConformationalStates(NamedTuple):
 
 def align_conformational_states(
   per_state_coords: Sequence[np.ndarray],
-  per_state_residue_index: Sequence[np.ndarray],
+  per_state_residue_index: Sequence[np.ndarray | Protein],
   per_state_aatype: Sequence[np.ndarray],
   *,
+  residue_numbers: Literal["pdb"] | None = None,
   coordinate_scaling: float = DEFAULT_COORDINATE_SCALING,
 ) -> ConformationalStates:
   """Align ``S`` per-state CA-coordinate arrays onto one shared, verified frame.
@@ -144,9 +147,13 @@ def align_conformational_states(
           that state's own PDB residue order, in the SAME raw physical units
           across all states (e.g. angstroms; not yet ``coordinate_scaling``
           -scaled).
-      per_state_residue_index: ``S`` arrays, each ``(N_i,)`` int -- that
-          state's own PDB residue numbering (1-indexed, need not be
-          contiguous), same order as its ``per_state_coords`` row.
+      per_state_residue_index: ``S`` entries, each the parsed structure of
+          that state (recommended) or an ``(N_i,)`` int array of the residue
+          numbers printed in its file (1-indexed, need not be contiguous),
+          same order as its ``per_state_coords`` row. For a file with
+          insertion codes these are not ``protein.residue_index``.
+      residue_numbers: With arrays, ``"pdb"`` declares that they hold the
+          printed numbers. Without it a ``UserWarning`` is raised.
       per_state_aatype: ``S`` arrays, each ``(N_i,)`` int -- that state's
           amino-acid type per residue, AF-alphabet order (``aminx.utils.
           aa_convert.AF_ALPHABET`` / ``aminx.io.parsing.parse_structure``'s
@@ -179,6 +186,13 @@ def align_conformational_states(
       f"{n_states}/{len(per_state_residue_index)}/{len(per_state_aatype)}"
     )
     raise ValueError(msg)
+
+  if not all(is_structure(entry) for entry in per_state_residue_index):
+    check_declared_numbers(residue_numbers, "align_conformational_states")
+  per_state_residue_index = [
+    np.asarray(printed_numbers(entry)) if is_structure(entry) else entry
+    for entry in per_state_residue_index
+  ]
 
   for i, (coords, ridx, aatype) in enumerate(
     zip(per_state_coords, per_state_residue_index, per_state_aatype, strict=True),
@@ -286,6 +300,7 @@ def load_conformational_states(
     per_state_coords,
     per_state_residue_index,
     per_state_aatype,
+    residue_numbers="pdb",
     coordinate_scaling=coordinate_scaling,
   )
 

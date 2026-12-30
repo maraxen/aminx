@@ -30,6 +30,7 @@ from aminx.io.parsing.dispatch import (
 )
 from aminx.io.residue_numbering import (
   has_residue_labels,
+  is_structure,
   resolve_residue_numbering,
   warn_unsorted_codes,
 )
@@ -174,6 +175,13 @@ def prep_protein_stream_and_model(
     ``model_weights`` + ``model_version`` as in :func:`load_model`.
 
   """
+  given = spec.inputs if isinstance(spec.inputs, (list, tuple)) else (spec.inputs,)
+  if any(is_structure(item) for item in given):
+    msg = (
+      "inputs are structure files: give paths, URIs or text streams, not parsed Protein "
+      "objects."
+    )
+    raise TypeError(msg)
   if spec.use_preprocessed and has_residue_labels(getattr(spec, "tied_positions", None)):
     from aminx.training.dataloading.preprocess import check_labels_on_records  # noqa: PLC0415
 

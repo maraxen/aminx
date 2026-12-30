@@ -182,3 +182,20 @@ def test_concatenated_inputs_keep_the_printed_numbers(
   files = [FAB, plain] if coded_first else [plain, FAB]
   alone = np.concatenate([printed([f]) for f in files])
   assert np.array_equal(printed(files, pass_mode="inter"), alone)
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+@pytest.mark.parametrize("route", ["sample", "score"])
+def test_a_parsed_structure_as_input_is_refused_clearly(
+  seen: list[list[int]], route: str, as_list: bool,
+) -> None:
+  from aminx.host.runner import sample, score
+  from aminx.io.parsing import parse_structure
+
+  protein = parse_structure(FAB)
+  inputs = [protein] if as_list else protein
+  with pytest.raises(TypeError, match="inputs are structure files"):
+    if route == "sample":
+      sample(inputs=inputs, num_samples=1)
+    else:
+      score(inputs=inputs, sequences_to_score=["A" * 128])

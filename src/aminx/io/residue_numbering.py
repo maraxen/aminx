@@ -143,6 +143,48 @@ def label_numbers(protein: Any) -> np.ndarray:  # noqa: ANN401
   return pdb_numbers(protein)
 
 
+def is_structure(value: Any) -> bool:  # noqa: ANN401
+  """Whether ``value`` is a parsed structure (or a record of one) and not an array of numbers."""
+  return hasattr(value, "residue_index")
+
+
+def printed_numbers(structure: Any) -> Any:  # noqa: ANN401
+  """The array of numbers the file prints, taken from a parsed structure without converting it.
+
+  Raises ``TypeError`` for a partial record that does not say whether it was renumbered, as
+  :func:`label_numbers` does.
+  """
+  if not isinstance(structure, Protein) and not hasattr(structure, "pdb_residue_index"):
+    msg = (
+      "this record does not carry pdb_residue_index, so residue_index may hold model positions. "
+      "Pass the parsed structure, or copy the field from it (None if it has none)."
+    )
+    raise TypeError(msg)
+  numbers = getattr(structure, "pdb_residue_index", None)
+  return structure.residue_index if numbers is None else numbers
+
+
+def check_declared_numbers(residue_numbers: object, caller: str) -> None:
+  """For a bare array given to ``caller``: warn unless ``residue_numbers="pdb"`` declares it.
+
+  The values cannot show whether they are the numbers a file prints or model positions, which
+  differ for a file with insertion codes.
+  """
+  if residue_numbers == "pdb":
+    return
+  if residue_numbers is not None:
+    msg = f"residue_numbers must be 'pdb' or None; got {residue_numbers!r}."
+    raise ValueError(msg)
+  warnings.warn(
+    f"{caller} needs the residue numbers printed in the structure file. For a file with "
+    "insertion codes, a parsed structure's residue_index holds model positions instead. Pass "
+    "the parsed structure, or aminx.io.residue_numbering.pdb_numbers(protein) with "
+    "residue_numbers='pdb'.",
+    UserWarning,
+    stacklevel=3,
+  )
+
+
 def has_residue_labels(tied_positions: Any) -> bool:  # noqa: ANN401
   """Whether ``tied_positions`` names residues by ``(chain, residue)`` pairs."""
   if not isinstance(tied_positions, (list, tuple)):
