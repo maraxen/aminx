@@ -188,10 +188,14 @@ def resolve_tie_groups(  # noqa: PLR0915
       tie_group_map: jnp.ndarray of shape (n,) with group ids.
 
   """
-  from aminx.io.residue_numbering import pdb_numbers  # noqa: PLC0415
+  from aminx.io.residue_numbering import has_residue_labels, label_numbers  # noqa: PLC0415
 
   chain_ids = np.asarray(combined_protein.chain_index[0])
-  residue_indices = pdb_numbers(combined_protein)[0]  # labels name the file's numbers
+  residue_indices = (  # labels name the file's numbers
+    label_numbers(combined_protein)[0]
+    if has_residue_labels(spec.tied_positions)
+    else np.asarray(combined_protein.residue_index[0])
+  )
   raw_mask = getattr(combined_protein, "mask", None)
   mask_arr = np.asarray(raw_mask[0]) if raw_mask is not None else None
   n = int(chain_ids.shape[0])
@@ -316,6 +320,8 @@ def resolve_tie_groups_batch(
   num_structures: int | None = None,
 ) -> jnp.ndarray:
   """Resolve ``spec.tied_positions`` into a ``(batch_size, seq_len)`` tie-group map."""
+  from proxide.core.containers import Protein as Record  # noqa: PLC0415
+
   batch_size = int(np.asarray(batched_protein.chain_index).shape[0])
   raw_mask = getattr(batched_protein, "mask", None)
   raw_mapping = getattr(batched_protein, "mapping", None)
@@ -327,6 +333,10 @@ def resolve_tie_groups_batch(
       mask=raw_mask[idx : idx + 1] if raw_mask is not None else None,
       mapping=raw_mapping[idx : idx + 1] if raw_mapping is not None else None,
     )
+    # A plain Protein without the field was not renumbered; a partial copy without it is unknown.
+    if isinstance(batched_protein, Record) or hasattr(batched_protein, "pdb_residue_index"):
+      numbers = getattr(batched_protein, "pdb_residue_index", None)
+      single.pdb_residue_index = None if numbers is None else numbers[idx : idx + 1]
     rows.append(
       resolve_tie_groups(
         spec,

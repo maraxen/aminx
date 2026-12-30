@@ -41,7 +41,11 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
-from aminx.io.residue_numbering import resolve_residue_numbering
+from aminx.io.residue_numbering import (
+  resolve_residue_numbering,
+  use_line_reader_or_refuse,
+  warn_line_reader_merges_codes,
+)
 from aminx.io.weights import WeightProvenance, family_checkpoints, resolve_family_checkpoint
 
 log = logging.getLogger(__name__)
@@ -268,12 +272,15 @@ class FrustraMPNNDriver:
           "structure_id": path.stem,
           "length": int(coords4.shape[0]),
         }
-      except Exception:  # noqa: BLE001, S110
-        pass
+      except Exception as error:  # noqa: BLE001
+        if path.is_file():
+          use_line_reader_or_refuse(path, residue_numbering, error)
 
     if not path.is_file():
       msg = f"Structure path not found: {path}"
       raise FileNotFoundError(msg)
+    if allowed_chains is not None:
+      warn_line_reader_merges_codes(path)
 
     residues: dict[tuple[str, int], dict[str, Any]] = {}
     chain_order: list[str] = []

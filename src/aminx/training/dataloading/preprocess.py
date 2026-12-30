@@ -17,11 +17,11 @@ import logging
 import multiprocessing as mp
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
-  from pathlib import Path
 
 import msgpack
 import msgpack_numpy as m
@@ -148,6 +148,8 @@ def _worker_process_protein(
       if protein.full_atom_mask is not None
       else np.array([]),
       "residue_index": np.array(protein.residue_index),
+      # Moved to the metadata file before the record is written.
+      "positions_differ": getattr(protein, "pdb_residue_index", None) is not None,
       "chain_index": np.array(protein.chain_index),
       "mask": np.array(protein.mask),
       "physics_features": np.array(physics_features),
@@ -220,11 +222,15 @@ def _append_metadata(
   protein_id: str,
   status: str,
   spec: PreprocessingSpecification,
+  *,
+  positions_differ: bool = False,
 ) -> None:
   """Append a single result entry, with the settings that decide how the file was read."""
   entry = {"id": protein_id, "status": status, "altloc": spec.altloc}
   entry["residue_reading"] = spec.residue_reading
   entry["residue_numbering"] = resolve_residue_numbering(spec.residue_numbering, None)
+  if status == "success":
+    entry["positions_differ"] = positions_differ
   with metadata_file.open("a") as f:
     f.write(json.dumps(entry) + "\n")
 
@@ -262,6 +268,35 @@ def _check_resumed_setting(metadata_file: Path, key: str, value: str) -> None:
       "the recorded value."
     )
     raise ValueError(msg)
+
+
+def check_labels_on_records(inputs: str | Path | Sequence[object]) -> None:
+  """Refuse ``(chain, residue)`` labels on records that may not hold the files' numbers.
+
+  Records keep one number per residue. Where preprocessing gave a residue another position than
+  its printed number, or the metadata file is not there to say, a label would pick another residue.
+  """
+  for item in [inputs] if isinstance(inputs, (str, Path)) else inputs:
+    metadata = Path(str(item)).with_suffix(".jsonl")
+    latest: dict[str, bool] = {}
+    if metadata.is_file():
+      with metadata.open("r") as f:
+        for line in f:
+          try:
+            entry = json.loads(line)
+            if entry["status"] == "success":
+              rule = entry.get("residue_numbering", _UNRECORDED["residue_numbering"])
+              latest[entry["id"]] = rule != "pdb_number" and entry.get("positions_differ", True)
+          except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+            continue
+    if not latest or any(latest.values()):
+      reason = "holds model positions" if latest else f"has no readable {metadata.name} beside it"
+      msg = (
+        f"{item}: (chain, residue) labels in tied_positions cannot be resolved, because this "
+        f"preprocessed input {reason}. Give row indices, or preprocess with "
+        "residue_numbering='pdb_number'."
+      )
+      raise ValueError(msg)
 
 
 def _filter_files(
@@ -429,10 +464,17 @@ def run_preprocessing_pipeline(spec: PreprocessingSpecification) -> dict[str, An
   for shard_path in tqdm.tqdm(shard_paths, desc="Merging shards"):
     reader = ArrayRecordReader(str(shard_path))
     for record in reader:
-      writer.write(record)
-      # Log success to metadata
       record_data = msgpack.unpackb(record)
-      _append_metadata(spec.metadata_file, record_data["protein_id"], "success", spec)
+      positions_differ = record_data.pop("positions_differ", False)
+      writer.write(msgpack.packb(record_data))
+      # Log success to metadata
+      _append_metadata(
+        spec.metadata_file,
+        record_data["protein_id"],
+        "success",
+        spec,
+        positions_differ=positions_differ,
+      )
 
   writer.close()
 

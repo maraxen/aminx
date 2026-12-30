@@ -80,7 +80,10 @@ def test_the_score_does_not_depend_on_how_the_first_state_is_stored() -> None:
 def _protein(order: np.ndarray) -> tuple[SimpleNamespace, jax.Array]:
   _, mask, residue_index, spm = _states(order)
   chain = jnp.zeros((2, LENGTH), jnp.int32)
-  return SimpleNamespace(chain_index=chain, residue_index=residue_index, mask=mask), spm
+  protein = SimpleNamespace(
+    chain_index=chain, residue_index=residue_index, mask=mask, pdb_residue_index=None
+  )
+  return protein, spm
 
 
 def test_integer_ties_are_reference_positions_when_the_first_state_is_shifted() -> None:

@@ -35,24 +35,37 @@
   ProteinMPNN-family, LigandMPNN, membrane, ThermoMPNN and FrustraMPNN weights. Files without
   insertion codes give the same bytes as before. `residue_numbering="pdb_number"` gives the old
   behaviour.
-  - `Protein.residue_index` now holds the model's position when the two differ; the printed
-    numbers are in `pdb_residue_index` (`aminx.io.residue_numbering.pdb_numbers`). Residue
-    labels such as `tied_positions` pairs still use the printed numbers.
+  - `Protein.residue_index` now holds the model's position when the two differ, **also for direct
+    callers of `parse_structure` and `parse_input`**; the printed numbers are in
+    `pdb_residue_index` (`aminx.io.residue_numbering.pdb_numbers`). Residue labels such as
+    `tied_positions` pairs still use the printed numbers. A partial copy of a record without
+    `pdb_residue_index` is refused when such a label has to be resolved.
   - The two originals differ when the codes of one number are not in sorted order in the file
-    (`112B, 112A, 112`, as IMGT numbering writes some loops): ProteinMPNN sorts them,
-    LigandMPNN follows the file. **aminx matches ProteinMPNN only**: its parser returns those
+    (`112B, 112A, 112`, as IMGT numbering writes some loops; chymotrypsin numbering does the
+    same, `1H` down to `1A`): ProteinMPNN sorts them, LigandMPNN follows the file. **aminx matches ProteinMPNN only**: its parser returns those
     residues sorted, so the `ligandmpnn` rule gives ProteinMPNN's positions there, with a
     warning.
+  - Two more cases where the `ligandmpnn` rule differs from the original LigandMPNN by one
+    position for the residues that follow: a residue with an insertion code whose atoms have zero
+    occupancy (the original drops it before counting; aminx counts it), and chains interleaved in
+    the file (the original counts through the whole file; aminx counts per chain).
   - A preprocessed output written before has the printed numbers: resume it with
-    `residue_numbering="pdb_number"` or write a new one.
+    `residue_numbering="pdb_number"` or write a new one. Training on such a set keeps the printed
+    numbers.
+  - Preprocessing uses the `proteinmpnn` rule unless told otherwise, also for data that will
+    train LigandMPNN.
+  - `(chain, residue)` labels on a preprocessed input are refused when its records hold positions
+    other than the printed numbers, or when the `.jsonl` metadata file is not beside it.
 
   Families with readers of their own (LASErMPNN, Caliby, FAMPNN, and the design and
   packing routes of PottsMPNN and ProtonPottsMPNN) are unchanged and refuse the setting.
   The Jacobian and inspection routes of both Potts families, and PottsMPNN's `nll`/`logits` scores, use the
   stock loader, so the new default and the setting apply there. ProtonPottsMPNN's original
   also closes numbering gaps, which these routes do not. FrustraMPNN with selected chains
-  still reads with its old line reader, which merges `82` and `82A`; `residue_numbering`
-  together with `chains` is refused.
+  still reads with its old line reader, which merges `82` and `82A` (it warns);
+  `residue_numbering` together with `chains` is refused. If the structure parser fails,
+  ThermoMPNN and FrustraMPNN fall back to that kind of reader with a warning, and refuse an
+  explicit `residue_numbering`.
 - **`altloc="first"` now reads the first position in the file.** The loader behind `sample`, `score`, `inspect`, `jacobian` and training ignored the setting and kept the *last* line of an atom listed at several alternate locations. Results change for structure files with alternate locations; files without them parse as before. `first` is per atom, as in the reference ProteinMPNN parser. When the alternates are different amino acids, the residue keeps the first line's name, N/CA/C/O are taken per atom from the first line, and the other residue's side chain is dropped.
 - `Protein.source` from the loader behind `sample`, `score` and training named a temporary, already deleted file when the input had to be rewritten (CHARMM names, alternate locations). It names the given file again, also in `skipped_inputs`.
 - Wave schedules are coloured from the union of every structure's neighbour graph and every

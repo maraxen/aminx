@@ -126,6 +126,64 @@ def pdb_numbers(protein: Any) -> np.ndarray:  # noqa: ANN401
   return np.asarray(protein.residue_index if numbers is None else numbers)
 
 
+def label_numbers(protein: Any) -> np.ndarray:  # noqa: ANN401
+  """The numbers that ``(chain, residue)`` labels name: those the file prints.
+
+  A record that is not a ``Protein`` (a partial copy made for one step) has to say whether it was
+  renumbered, with a ``pdb_residue_index`` attribute that is ``None`` if it was not. Without it
+  ``residue_index`` may hold positions, and a label would select another residue.
+  """
+  if not isinstance(protein, Protein) and not hasattr(protein, "pdb_residue_index"):
+    msg = (
+      "a (chain, residue) label was given for a record that does not carry pdb_residue_index, so "
+      "residue_index may hold model positions. Copy the field from the source protein (None if "
+      "it has none)."
+    )
+    raise TypeError(msg)
+  return pdb_numbers(protein)
+
+
+def has_residue_labels(tied_positions: Any) -> bool:  # noqa: ANN401
+  """Whether ``tied_positions`` names residues by ``(chain, residue)`` pairs."""
+  if not isinstance(tied_positions, (list, tuple)):
+    return False
+  return any(
+    isinstance(item, (list, tuple)) and len(item) > 0 and isinstance(item[0], (list, tuple))
+    for item in tied_positions
+  )
+
+
+def use_line_reader_or_refuse(path: Path, requested: str | None, error: Exception) -> None:
+  """Called when a family's parser fails and its simple line reader would take over.
+
+  That reader tells residues apart by ``(chain, number)`` only, so it cannot honour any
+  ``residue_numbering``: an explicit one is refused, the default is warned about.
+  """
+  if requested is not None:
+    msg = (
+      f"{path}: residue_numbering={requested!r} cannot be applied, because the structure parser "
+      f"failed ({error}) and the fallback reader does not follow the setting."
+    )
+    raise ValueError(msg) from error
+  warnings.warn(
+    f"{path}: the structure parser failed ({error}). Falling back to a line reader that merges "
+    "residues sharing a chain and number (82 and 82A, or numbering that starts again).",
+    UserWarning,
+    stacklevel=3,
+  )
+
+
+def warn_line_reader_merges_codes(path: Path) -> None:
+  """Warn when the line reader is used on a PDB file that has insertion codes."""
+  with path.open(encoding="utf-8", errors="replace") as handle:
+    if any(line.startswith("ATOM") and line[26:27].strip() for line in handle):
+      warnings.warn(
+        f"{path}: with chains selected, residues that differ only by insertion code are merged.",
+        UserWarning,
+        stacklevel=3,
+      )
+
+
 def _row_positions(
   numbers: np.ndarray,
   chains: np.ndarray,

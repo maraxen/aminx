@@ -61,6 +61,14 @@ if TYPE_CHECKING:
 _SEQUENCE_PAD_TOKEN = MPNN_ALPHABET.index("X")
 
 
+def _trimmed_pdb_numbers(protein: Protein, rung: int | None) -> object:
+  """``protein``'s printed residue numbers cut to ``rung``, or ``None`` if not renumbered."""
+  numbers = getattr(protein, "pdb_residue_index", None)
+  if numbers is None or rung is None:
+    return numbers
+  return trim_residue_axis(numbers, rung, residue_axis("residue_index"))
+
+
 def _spec_sample_rung(
   spec: SamplingSpecification,
   batched_ensemble: Protein,
@@ -419,6 +427,8 @@ def _sample_batch(  # noqa: PLR0915
       SimpleNamespace(
         chain_index=chain_index_for_vmap,
         residue_index=residue_index_for_vmap,
+        # Residue labels name these; trimmed like residue_index, which may hold positions.
+        pdb_residue_index=_trimmed_pdb_numbers(batched_ensemble, rung),
         mask=mask_for_vmap,
         mapping=mapping_for_vmap,
       ),

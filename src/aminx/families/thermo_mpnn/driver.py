@@ -64,7 +64,7 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
-from aminx.io.residue_numbering import resolve_residue_numbering
+from aminx.io.residue_numbering import resolve_residue_numbering, use_line_reader_or_refuse
 from aminx.run.options import _FLOAT16_REFUSAL, ThermoMPNNOptions
 
 V2_SINGLE_ENSEMBLE_IDS: tuple[str, str, str] = (
@@ -767,7 +767,9 @@ class ThermoMPNNDriver:
       else:
         n_chains = int(np.max(chain_idx)) + 1 if chain_idx.size else 0
         chain_ids_parsed = tuple(chr(ord("A") + i) for i in range(n_chains))
-    except Exception:  # noqa: BLE001
+    except Exception as error:  # noqa: BLE001
+      if path.is_file():
+        use_line_reader_or_refuse(path, residue_numbering, error)
       residues: dict[tuple[str, int], dict[str, Any]] = {}
       chain_order: list[str] = []
       if path.is_file():

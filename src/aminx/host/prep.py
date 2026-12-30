@@ -28,7 +28,11 @@ from aminx.io.parsing.dispatch import (
   MODIFIED_RESIDUE_TYPING,
   require_modified_residue_typing_support,
 )
-from aminx.io.residue_numbering import resolve_residue_numbering, warn_unsorted_codes
+from aminx.io.residue_numbering import (
+  has_residue_labels,
+  resolve_residue_numbering,
+  warn_unsorted_codes,
+)
 from aminx.io.residue_reading import finish_dataset, reading_resolved_inputs
 from aminx.io.weights import family_checkpoints, load_model, resolve_family_checkpoint
 from aminx.run.resources import proxide_dataset_resource_kwargs
@@ -170,6 +174,10 @@ def prep_protein_stream_and_model(
     ``model_weights`` + ``model_version`` as in :func:`load_model`.
 
   """
+  if spec.use_preprocessed and has_residue_labels(getattr(spec, "tied_positions", None)):
+    from aminx.training.dataloading.preprocess import check_labels_on_records  # noqa: PLC0415
+
+    check_labels_on_records(spec.inputs)
   parse_kwargs = _proxide_parse_kwargs(spec)
   ram_mb, workers, buf = proxide_dataset_resource_kwargs(spec, context="inference")
   # proxide's loader ignores ``altloc``, so alternates are resolved in the text it reads.
