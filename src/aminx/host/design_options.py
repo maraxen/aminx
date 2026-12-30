@@ -141,8 +141,15 @@ def _temperature(spec: Any) -> bool:  # noqa: ANN401
     return False
   if hasattr(spec, "output_kind"):
     return value != _default_of(spec, "temperature")
-  from aminx.run.spec import UNSET, _as_temperature_tuple  # noqa: PLC0415
+  from aminx.run.spec import UNSET, _as_temperature_tuple, _DefaultTemperature  # noqa: PLC0415
 
+  if isinstance(value, _DefaultTemperature):
+    return False
+  if spec.model_family == "caliby":
+    from aminx.run.options import CalibyOptions  # noqa: PLC0415
+
+    options = getattr(spec, "caliby", None) or CalibyOptions()
+    return tuple(value) != (float(options.potts_temperature),)
   return tuple(value) != _as_temperature_tuple(UNSET, spec.model_family)
 
 

@@ -87,6 +87,7 @@ from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
 from aminx.io.upstream_pdb import PottsInputError
 from aminx.run.options import CalibyOptions
+from aminx.run.spec import _DefaultTemperature
 
 _HANDLED: frozenset[str] = frozenset(
   {
@@ -973,11 +974,10 @@ def _derive_sample_key(dropout_key: jax.Array, seed: int, idx: int, t_idx: int) 
 def _resolve_sampling_temperatures(spec: Any, options: CalibyOptions) -> list[float]:  # noqa: ANN401
   """Resolve Potts sampling temperatures from ``spec.temperature`` and ``options.potts_temperature``.
 
-  ``SamplingSpecification`` resolves ``UNSET`` temperature to ProteinMPNN's default ``(0.1,)`` in
-  ``aminx.run.specs``. A missing/empty value or lone resolved ``0.1`` is therefore treated as unset
-  so Caliby defaults to upstream ``options.potts_temperature`` (``0.01``). An explicit single
-  temperature other than ``0.1`` is honored and checked against any non-default
-  ``options.potts_temperature`` override; multi-temperature sweeps are preserved.
+  A temperature the caller did not set, or a missing or empty value, is
+  ``options.potts_temperature`` (upstream default ``0.01``). A given single temperature, ``0.1``
+  included, is used and checked against any non-default ``options.potts_temperature``;
+  multi-temperature sweeps are preserved.
   """
   opt_temp = float(options.potts_temperature)
   temps_raw = getattr(spec, "temperature", None)
@@ -987,7 +987,7 @@ def _resolve_sampling_temperatures(spec: Any, options: CalibyOptions) -> list[fl
     temps = [float(temps_raw)]
   else:
     temps = [float(t) for t in temps_raw]
-  if not temps or (len(temps) == 1 and temps[0] == 0.1):
+  if not temps or isinstance(temps_raw, _DefaultTemperature):
     return [opt_temp]
   if len(temps) == 1:
     if opt_temp != _DEFAULT_POTTS_TEMPERATURE and temps[0] != opt_temp:
@@ -1689,7 +1689,7 @@ class CalibyDriver:
     partial={
       "temperature": Partial(
         ("sample",),
-        "a lone 0.1 counts as unset and caliby.potts_temperature is used",
+        "unset means caliby.potts_temperature",
       ),
       "sequences_to_score": Partial(
         ("score:*",),

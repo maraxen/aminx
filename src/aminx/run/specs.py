@@ -19,7 +19,14 @@ from aminx.io.residue_reading import ResidueReading, check_residue_reading
 from aminx.io.weights import family_checkpoints, get_topology_for_checkpoint
 from aminx.model.versions import MODEL_VERSION, MODEL_WEIGHTS
 
-from .spec import UNSET, RunSpec, Unset, _as_temperature_tuple, build_run_spec
+from .spec import (
+  UNSET,
+  RunSpec,
+  Unset,
+  _as_temperature_tuple,
+  _DefaultTemperature,
+  build_run_spec,
+)
 
 if TYPE_CHECKING:
   from jaxtyping import ArrayLike
@@ -1172,12 +1179,26 @@ class SamplingSpecification(RunSpecification):
   pssm_log_odds_flag: bool = False
   pssm_bias_flag: bool = False
 
+  def _resolve_temperature(self) -> Sequence[float | None]:
+    """Resolve ``temperature``, keeping "not set" distinguishable from a given value.
+
+    Unset on Caliby is ``caliby.potts_temperature``, not the ProteinMPNN default, also when the
+    family became Caliby through ``replace``.
+    """
+    value = self.temperature
+    if value is not UNSET and not isinstance(value, _DefaultTemperature):
+      return _as_temperature_tuple(value, self.model_family)
+    if self.model_family == "caliby":
+      from .options import CalibyOptions  # noqa: PLC0415
+
+      options = self.caliby if self.caliby is not None else CalibyOptions()
+      return _DefaultTemperature((float(options.potts_temperature),))
+    if value is UNSET:
+      return _DefaultTemperature(_as_temperature_tuple(UNSET, self.model_family))
+    return value
+
   def _resolve_family_defaults(self) -> None:
-    object.__setattr__(
-      self,
-      "temperature",
-      _as_temperature_tuple(self.temperature, self.model_family),
-    )
+    object.__setattr__(self, "temperature", self._resolve_temperature())
     object.__setattr__(self, "omit_aa", tuple(str(token) for token in self.omit_aa))
     per_position = self.omit_aa_per_position
     if per_position is not None:

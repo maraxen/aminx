@@ -520,7 +520,7 @@ def test_packer_driver_returns_atom37_and_reads_manifest_metadata(tmp_path: Path
 def test_default_sampling_specification_uses_caliby_potts_temperature() -> None:
   """Unset SamplingSpecification temperature resolves to 0.01 (not ProteinMPNN's 0.1)."""
   default_spec = SamplingSpecification(inputs=(), model_family="caliby", checkpoint_id="caliby")
-  assert default_spec.temperature == (0.1,)  # SamplingSpecification UNSET placeholder
+  assert default_spec.temperature == (0.01,)  # unset is stored as potts_temperature
   assert _resolve_sampling_temperatures(default_spec, CalibyOptions()) == [0.01]
   assert _resolve_sampling_temperatures(default_spec, CalibyOptions(potts_temperature=0.05)) == [
     0.05
