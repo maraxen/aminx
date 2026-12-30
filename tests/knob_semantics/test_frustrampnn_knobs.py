@@ -18,63 +18,19 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from helpers.published import resolve_published
 
 from aminx.families.frustra_mpnn.driver import FrustraMPNNDriver
-from aminx.families.frustra_mpnn.model import FrustraMPNN, cast_floating
+from aminx.families.frustra_mpnn.model import FrustraMPNN
 from aminx.run.options import FrustraMPNNOptions
 
-_FIXTURE_DIR = Path(__file__).resolve().parents[1] / "data" / "fixtures"
 _CANONICAL_CKPT = "megascale_default_la-true_esm-False_split1"
 _1UBQ_PDB = Path(__file__).resolve().parents[1] / "data" / "1ubq.pdb"
 
 
-@pytest.fixture(autouse=True)
-def _fallback_synthetic_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
-  """Use real weights when present locally; fall back to deterministic float32-sourced weights in CI."""
-  orig_load_model = FrustraMPNNDriver.load_model
-  cached_base: dict[bool, FrustraMPNN] = {}
-
-  def _get_base_f32(*, subtract_mut: bool) -> FrustraMPNN:
-    if subtract_mut not in cached_base:
-      prev = bool(getattr(jax.config, "jax_enable_x64", False))
-      jax.config.update("jax_enable_x64", False)
-      try:
-        cached_base[subtract_mut] = FrustraMPNN(
-          key=jax.random.PRNGKey(42),
-          subtract_mut=subtract_mut,
-        )
-      finally:
-        jax.config.update("jax_enable_x64", prev)
-    return cached_base[subtract_mut]
-
-  def _load_or_synthetic(
-    self: FrustraMPNNDriver,
-    checkpoint_id: str | None = _CANONICAL_CKPT,
-    *,
-    local_path: str | Path | None = None,
-    trunk_path: str | Path | None = None,
-    subtract_mut: bool = False,
-    dtype: str = "float32",
-    key: jax.Array | None = None,
-  ) -> FrustraMPNN:
-    try:
-      return orig_load_model(
-        self,
-        checkpoint_id,
-        local_path=local_path,
-        trunk_path=trunk_path,
-        subtract_mut=subtract_mut,
-        dtype=dtype,
-        key=key,
-      )
-    except FileNotFoundError:
-      if (checkpoint_id or _CANONICAL_CKPT) != _CANONICAL_CKPT:
-        raise
-      model = _get_base_f32(subtract_mut=subtract_mut)
-      target_dtype = jnp.float64 if dtype == "float64" else jnp.float32
-      return cast_floating(model, target_dtype)
-
-  monkeypatch.setattr(FrustraMPNNDriver, "load_model", _load_or_synthetic)
+def _published() -> Path:
+  """The published canonical checkpoint; the test is skipped if it cannot be obtained."""
+  return resolve_published(_CANONICAL_CKPT, "frustrampnn")
 
 
 def _make_toy_two_chain_pdb(path: Path) -> None:
@@ -105,7 +61,7 @@ def test_knob_semantics_checkpoint_id() -> None:
   spec_default = SimpleNamespace(
     checkpoint_id=None,
     options=opts_default,
-    model_local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
+    model_local_path=_published(),
   )
   model = driver.load(spec_default)
   assert isinstance(model, FrustraMPNN)
@@ -116,7 +72,7 @@ def test_knob_semantics_checkpoint_id() -> None:
   spec_override = SimpleNamespace(
     checkpoint_id="other_checkpoint",
     options=FrustraMPNNOptions(checkpoint_id=_CANONICAL_CKPT),
-    model_local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
+    model_local_path=_published(),
   )
   model_ov = driver.load(spec_override)
   assert isinstance(model_ov, FrustraMPNN)
@@ -140,7 +96,7 @@ def test_knob_semantics_chains(tmp_path: Path) -> None:
   spec_all = SimpleNamespace(
     inputs=str(pdb_path),
     checkpoint_id=_CANONICAL_CKPT,
-    model_local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
+    model_local_path=_published(),
     options=FrustraMPNNOptions(chains=None),
   )
   prep_all = driver.prepare_structure(pdb_path, chains=None)
@@ -160,7 +116,7 @@ def test_knob_semantics_chains(tmp_path: Path) -> None:
 def test_knob_semantics_positions() -> None:
   """positions knob subsets scored sites without changing values at evaluated positions."""
   driver = FrustraMPNNDriver()
-  model = driver.load_model(_CANONICAL_CKPT, local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt")
+  model = driver.load_model(_CANONICAL_CKPT, local_path=_published())
   prep = driver.prepare_structure(_1UBQ_PDB)
 
   # Full evaluation (all 76 positions)
@@ -218,7 +174,7 @@ def test_knob_semantics_subtract_mut() -> None:
   # Raw scoring (subtract_mut = False, default)
   model_raw = driver.load_model(
     _CANONICAL_CKPT,
-    local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
+    local_path=_published(),
     subtract_mut=False,
   )
   spec_raw = SimpleNamespace(
@@ -243,7 +199,7 @@ def test_knob_semantics_subtract_mut() -> None:
   # Delta scoring (subtract_mut = True)
   model_sub = driver.load_model(
     _CANONICAL_CKPT,
-    local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
+    local_path=_published(),
     subtract_mut=True,
   )
   spec_sub = SimpleNamespace(
@@ -277,7 +233,7 @@ def test_knob_semantics_dtype() -> None:
   # 1. float32 execution
   model_f32 = driver.load_model(
     _CANONICAL_CKPT,
-    local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
+    local_path=_published(),
     dtype="float32",
   )
   spec_f32 = SimpleNamespace(
@@ -301,7 +257,7 @@ def test_knob_semantics_dtype() -> None:
   try:
     model_f64 = driver.load_model(
       _CANONICAL_CKPT,
-      local_path=_FIXTURE_DIR / f"{_CANONICAL_CKPT}.ckpt",
+      local_path=_published(),
       dtype="float64",
     )
     spec_f64 = SimpleNamespace(

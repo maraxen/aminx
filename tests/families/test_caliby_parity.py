@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os as _os
 import types
 from pathlib import Path
 
@@ -10,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from helpers.published import resolve_published
 
 from aminx.families.caliby import (
   AMINX21_ALPHABET,
@@ -297,20 +297,10 @@ def test_caliby_driver_and_checkpoint_loading_stages() -> None:
   assert convert_caliby_packer_state_dict is not None
 
 
-_LOCAL_FOLLOWUP_WEIGHTS = Path(
-  _os.environ.get(
-    "AMINX_UPSTREAM_REPOS_DIR",
-    "/home/marielle/.gemini/antigravity-cli/brain/e0a4519f-8415-4303-b518-8fc3d09cb0cc/scratch/repos",
-  )
-) / "aminx_followup_weights"
-if "AMINX_WEIGHTS_DIR" not in _os.environ and _LOCAL_FOLLOWUP_WEIGHTS.is_dir():
-  _os.environ["AMINX_WEIGHTS_DIR"] = str(_LOCAL_FOLLOWUP_WEIGHTS)
-
-
 def test_caliby_packaged_checkpoints_resolve_and_forward() -> None:
   """Verify all 8 converted Caliby checkpoints pass SHA-256 verification and load."""
   from aminx.families.caliby.driver import _load_caliby_eqx
-  from aminx.io.weights import family_checkpoints, resolve_family_checkpoint
+  from aminx.io.weights import family_checkpoints
 
   table = family_checkpoints()
   for cid in CALIBY_ALL_CHECKPOINTS:
@@ -320,13 +310,8 @@ def test_caliby_packaged_checkpoints_resolve_and_forward() -> None:
     assert len(entry.sha256) == 64
     assert not entry.sha256.startswith("ca11b0")
     assert len(entry.manifest_sha256) == 64
-    try:
-      prov = resolve_family_checkpoint(cid, family="caliby")
-      assert not prov.sha256.startswith("ca11b0")
-      loaded = _load_caliby_eqx(Path(prov.path), cid)
-      assert loaded is not None
-    except (OSError, RuntimeError, FileNotFoundError):
-      pass
+    loaded = _load_caliby_eqx(resolve_published(cid, "caliby"), cid)
+    assert loaded is not None
 
 
 def test_caliby_multi_chain_overlapping_residue_idx_gap() -> None:
@@ -817,19 +802,7 @@ def test_caliby_live_pytorch_vs_jax_graded_parity() -> None:
 
   # 1. Potts checkpoints parity (v0, v1, distill): raw_sd -> convert_caliby_potts_state_dict vs PyTorch from raw_sd
   for cid in ("caliby", "soluble_caliby_v1", "caliby_distill"):
-    try:
-      prov = resolve_family_checkpoint(cid, family="caliby")
-      pkg_model = cast("CalibyModel", _load_caliby_eqx(Path(prov.path), cid))
-    except (OSError, RuntimeError, FileNotFoundError):
-      mv = 1 if ("v1" in cid or "distill" in cid) else 0
-      pkg_model = CalibyModel(
-        k_neighbors=48,
-        model_version=mv,
-        parameterization="factor",
-        has_bg=True,
-        bg_dim=1,
-        key=jax.random.PRNGKey(70 + mv),
-      )
+    pkg_model = cast("CalibyModel", _load_caliby_eqx(resolve_published(cid, "caliby"), cid))
     raw_sd = _extract_raw_caliby_potts_sd(pkg_model)
     model = convert_caliby_potts_state_dict(raw_sd)
     pbase = "model._orig_mod.denoiser.atom_mpnn.decoder_S_potts"
@@ -920,13 +893,8 @@ def test_caliby_live_pytorch_vs_jax_graded_parity() -> None:
     assert float(np.max(np.abs(np.asarray(out_bad.h_32) - h_t.numpy()))) > 1e-2
 
   # 2. Packer checkpoint parity (caliby_packer_000): raw_sd -> convert_caliby_packer_state_dict vs PyTorch from raw_sd
-  try:
-    prov_p = resolve_family_checkpoint("caliby_packer_000", family="caliby")
-    pkg_packer = cast("CalibySidechainMLP", _load_caliby_eqx(Path(prov_p.path), "caliby_packer_000"))
-  except (OSError, RuntimeError, FileNotFoundError):
-    pkg_packer = CalibySidechainMLP(
-      key=jax.random.PRNGKey(79),
-    )
+  packer_path = resolve_published("caliby_packer_000", "caliby")
+  pkg_packer = cast("CalibySidechainMLP", _load_caliby_eqx(packer_path, "caliby_packer_000"))
   raw_packer_sd = _extract_raw_caliby_packer_sd(pkg_packer)
   packer = convert_caliby_packer_state_dict(raw_packer_sd)
   sbase = "model.scn_diffusion_module.scn_denoiser"

@@ -1,0 +1,82 @@
+"""Each published checkpoint loads into the same leaves as when its digest was recorded.
+
+A ``.eqx`` file stores arrays by position. Swapping two module fields of equal shape would load
+a published file without any error and put each array in the other's place. The digest covers
+leaf name, dtype, shape and bytes of the loaded model, so that change fails here.
+
+The digests were recorded after checking that each tree (same leaf paths, order and values) is
+the one the code that added the checkpoint's loader produced. FAMPNN is guarded in
+``families/fampnn`` itself, at load time.
+
+A change that renames a module field also changes a digest. Update the entry only after
+checking that every array still lands where it did.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+from pathlib import Path
+
+import pytest
+
+from aminx.families.fampnn.leaf_layout import leaf_digest, named_leaves
+from aminx.io import weights
+from aminx.run.specs import SamplingSpecification
+
+_DIGESTS: dict[str, str] = json.loads(
+  (Path(__file__).resolve().parents[1] / "data" / "published_leaf_digests.json").read_text("utf-8")
+)
+_PDB = Path(__file__).resolve().parents[1] / "data" / "1ubq.pdb"
+_MPNN = sorted(
+  {name.removesuffix(".eqx.zst") for name in weights.LEGACY_ALIAS_MAP.values()}
+  | {f"ligandmpnn_v_32_{noise}_25" for noise in ("005", "010", "020", "030")}
+  | {
+    "ligandmpnn_sc_v_32_002_16",
+    "global_label_membrane_mpnn_v_48_020",
+    "per_residue_label_membrane_mpnn_v_48_020",
+  }
+)
+_FAMILY = {
+  cid: entry.family
+  for cid, entry in weights.family_checkpoints().items()
+  if entry.family != "fampnn"
+}
+
+
+def load_published(checkpoint_id: str) -> object:
+  """Load a checkpoint the way a user's call does, skipping only if it cannot be obtained."""
+  family = _FAMILY.get(checkpoint_id)
+  try:
+    if family is None:
+      weights._resolve_weight_path(f"{checkpoint_id}.eqx.zst", normalise=False)  # noqa: SLF001
+    else:
+      weights.resolve_family_checkpoint(checkpoint_id, family=family)
+  except FileNotFoundError as exc:
+    pytest.skip(f"published checkpoint {checkpoint_id!r} is not available: {exc}")
+
+  # Outside the ``try``: a published file that does not load fails.
+  if family is None:
+    return weights.load_model(checkpoint_id=checkpoint_id)
+  from aminx.host.family_driver import DRIVER_BACKED_FAMILY_MODULES, FAMILY_DRIVERS
+
+  if family == "lasermpnn":
+    pytest.importorskip("prody", reason="LASErMPNN needs the `laser` extra")
+  importlib.import_module(DRIVER_BACKED_FAMILY_MODULES[family])
+  spec = SamplingSpecification(
+    inputs=[str(_PDB)], checkpoint_id=checkpoint_id, model_family=family, num_samples=1
+  )
+  return FAMILY_DRIVERS.get(family).load(spec)
+
+
+def test_every_published_checkpoint_has_a_digest() -> None:
+  """A new checkpoint needs an entry; a removed one leaves none behind."""
+  assert set(_DIGESTS) == set(_MPNN) | set(_FAMILY)
+
+
+@pytest.mark.parametrize("checkpoint_id", [*_MPNN, *_FAMILY])
+def test_published_checkpoint_leaves(checkpoint_id: str) -> None:
+  """Loaded leaves match the recorded name, dtype, shape and value digest."""
+  leaves = named_leaves(load_published(checkpoint_id))
+  assert leaves
+  assert leaf_digest(leaves) == _DIGESTS[checkpoint_id]

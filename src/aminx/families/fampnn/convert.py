@@ -15,6 +15,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from aminx.families.fampnn.leaf_layout import leaf_digest, named_leaves
 from aminx.families.fampnn.model import FAMPNNModel
 
 if TYPE_CHECKING:
@@ -664,5 +665,7 @@ def convert_fampnn_checkpoint(
     "conf_max_bin": model.conf_max_bin,
     "num_tensors": len(sd),
     "output_sha256": output_sha256,
+    "leaf_names": list(named_leaves(model)),
+    "leaf_digest": leaf_digest(named_leaves(model)),
   }
   return model, manifest

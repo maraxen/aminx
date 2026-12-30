@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-import os as _os
+import io
+import json
 from pathlib import Path
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
+from helpers.published import resolve_published
 
+from aminx.families.fampnn.convert import convert_fampnn_checkpoint
+from aminx.families.fampnn.leaf_layout import leaf_digest, load_leaves_by_name, named_leaves
 from aminx.families.fampnn import (
   AMINX_TO_FAMPNN_PERM,
   FAMPNN_ALL_CHECKPOINTS,
@@ -27,46 +33,9 @@ from aminx.families.fampnn import (
   normalize_fampnn_state_dict,
 )
 from aminx.host.family_driver import DRIVER_BACKED_FAMILY_MODULES, FAMILY_DRIVERS, FamilyBatch
-from aminx.io.weights import family_checkpoints, resolve_family_checkpoint
+from aminx.io.weights import family_checkpoints
 from aminx.run.options import FAMPNNOptions
 from aminx.run.specs import SamplingSpecification
-
-_LOCAL_FOLLOWUP_WEIGHTS = Path(
-  _os.environ.get(
-    "AMINX_UPSTREAM_REPOS_DIR",
-    "/home/marielle/.gemini/antigravity-cli/brain/e0a4519f-8415-4303-b518-8fc3d09cb0cc/scratch/repos",
-  )
-) / "aminx_followup_weights"
-if "AMINX_WEIGHTS_DIR" not in _os.environ and _LOCAL_FOLLOWUP_WEIGHTS.is_dir():
-  _os.environ["AMINX_WEIGHTS_DIR"] = str(_LOCAL_FOLLOWUP_WEIGHTS)
-
-
-def _load_or_build_fampnn_checkpoint_model(cid: str) -> FAMPNNModel:
-  """Load packaged FAMPNN checkpoint if cached locally, else build exact checkpoint topology."""
-  from aminx.families.fampnn.driver import _load_fampnn_eqx
-
-  try:
-    prov = resolve_family_checkpoint(cid, family="fampnn")
-    assert not prov.sha256.startswith("fa3000")
-    return _load_fampnn_eqx(Path(prov.path), cid)
-  except (OSError, RuntimeError, FileNotFoundError):
-    is_cath = "cath" in cid
-    return FAMPNNModel(
-      has_confidence=not is_cath,
-      num_encoder_layers=3 if is_cath else 5,
-      num_decoder_layers=3 if is_cath else 5,
-      use_sidechain_features=True,
-      num_gvp_layers=3 if is_cath else 5,
-      gvp_w_out_mode="linear" if is_cath else "gvp",
-      gvp_rotate_out=is_cath,
-      has_w_out=True,
-      scn_depth=4,
-      has_f_embedder=True,
-      conf_num_bins=50,
-      conf_has_upstream_heads=True,
-      key=jax.random.PRNGKey(101 if is_cath else 103),
-    )
-
 
 def test_alphabet_permutation_bijection() -> None:
   """Verify FAMPNN <-> Aminx 21-token alphabet permutations are exact inverses."""
@@ -274,11 +243,113 @@ def test_checkpoint_conversion_and_host_registration() -> None:
   assert conv.scn_confidence is None
 
 
-def test_fampnn_packaged_checkpoints_resolve_and_forward() -> None:
-  """Verify all 3 converted FAMPNN checkpoints pass SHA-256 verification and load."""
-  for cid in FAMPNN_ALL_CHECKPOINTS:
-    loaded = _load_or_build_fampnn_checkpoint_model(cid)
-    assert loaded is not None
+@pytest.mark.parametrize("cid", FAMPNN_ALL_CHECKPOINTS)
+def test_fampnn_published_checkpoints_load_and_forward(cid: str) -> None:
+  """Each published FAMPNN file loads through the driver's loader and gives finite logits."""
+  from aminx.families.fampnn.driver import _load_fampnn_eqx
+
+  model = _load_fampnn_eqx(resolve_published(cid, "fampnn"), cid)
+
+  length = 6
+  coords37 = jax.random.normal(jax.random.PRNGKey(0), (length, 37, 3)) * 3.0
+  ones = jnp.ones((length,), dtype=jnp.float32)
+  out = model(
+    coords37,
+    jnp.ones((length, 37), dtype=jnp.float32),
+    jnp.zeros((length,), dtype=jnp.int32),
+    ones,
+    ones,
+    jnp.arange(length, dtype=jnp.int32),
+    jnp.zeros((length,), dtype=jnp.int32),
+  )
+  logits = np.asarray(out.logits_fampnn)
+  assert logits.shape == (length, 21)
+  assert np.isfinite(logits).all()
+
+
+def test_converted_checkpoint_records_leaf_names_and_loads(tmp_path: Path) -> None:
+  """A converted ``.eqx`` loads by the names in its manifest; a longer file is refused."""
+  from aminx.families.fampnn.driver import _load_fampnn_eqx
+
+  raw = {"model.mlp_seq.0.weight": np.ones((128, 128), dtype=np.float32)}
+  path = tmp_path / "local.eqx"
+  model, manifest = convert_fampnn_checkpoint(raw, path, checkpoint_id="fampnn_0_3_cath")
+  manifest_path = tmp_path / "local.manifest.json"
+  manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+  loaded = _load_fampnn_eqx(path, "fampnn_0_3_cath")
+  assert leaf_digest(named_leaves(loaded)) == leaf_digest(named_leaves(model))
+
+  path.write_bytes(path.read_bytes() + _serialised(_A))
+  with pytest.raises(ValueError, match="more than"):
+    _load_fampnn_eqx(path, "fampnn_0_3_cath")
+
+  del manifest["leaf_names"]
+  manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+  with pytest.raises(ValueError, match="more leaves"):
+    _load_fampnn_eqx(path, "fampnn_0_3_cath")
+
+
+class _Toy(eqx.Module):
+  first: jax.Array
+  second: jax.Array
+
+
+def _serialised(*arrays: np.ndarray) -> bytes:
+  stream = io.BytesIO()
+  for array in arrays:
+    np.save(stream, array)
+  return stream.getvalue()
+
+
+_A = np.arange(4, dtype=np.float32)
+_B = np.arange(4, 8, dtype=np.float32)
+_TOY_NAMES = [".first", ".second"]
+_TOY_DIGEST = leaf_digest({".first": _A, ".second": _B})
+
+
+def _load_toy(data: bytes, names: list[str] = _TOY_NAMES, digest: str = _TOY_DIGEST) -> _Toy:
+  skeleton = _Toy(jnp.zeros(4, dtype=jnp.float32), jnp.zeros(4, dtype=jnp.float32))
+  return load_leaves_by_name(data, skeleton, names, digest=digest)
+
+
+def test_load_by_name_follows_names_not_file_order() -> None:
+  """A file written in another leaf order loads right, and a removed, never-trained norm is skipped."""
+  norm = ".embed_graph.W_v_norm0.scalar_norm.weight"
+  loaded = _load_toy(
+    _serialised(_B, np.ones(3, np.float32), _A), [".second", norm, ".first"]
+  )
+  np.testing.assert_array_equal(np.asarray(loaded.first), _A)
+  np.testing.assert_array_equal(np.asarray(loaded.second), _B)
+
+
+@pytest.mark.parametrize(
+  ("data", "names", "match"),
+  [
+    (_serialised(_B, _A), _TOY_NAMES, "check value"),
+    (_serialised(_A), _TOY_NAMES, "ends or is damaged"),
+    (_serialised(_A, _B, _A), _TOY_NAMES, "more than"),
+    (_serialised(_A, np.full(4, np.nan, np.float32)), _TOY_NAMES, "non-finite"),
+    (_serialised(_A, np.zeros(0, np.float32)), _TOY_NAMES, "model needs"),
+    (_serialised(_A, _B[:3]), _TOY_NAMES, "model needs"),
+    (_serialised(_A, _B.astype(np.float64)), _TOY_NAMES, "model needs"),
+    (_serialised(_A), [".first"], "lacks"),
+    (_serialised(_A, _B, _A), [*_TOY_NAMES, ".third"], "no place for"),
+    (
+      _serialised(_A, _B, np.zeros(3, np.float32)),
+      [*_TOY_NAMES, ".embed_graph.W_v_norm0.scalar_norm.weight"],
+      "does not hold its initial value",
+    ),
+  ],
+  ids=[
+    "swapped", "truncated", "extra", "nan", "empty", "shape", "dtype", "missing", "unknown",
+    "trained-norm",
+  ],
+)
+def test_load_by_name_refuses(data: bytes, names: list[str], match: str) -> None:
+  """Every way a file can disagree with the model raises instead of loading."""
+  with pytest.raises(ValueError, match=match):
+    _load_toy(data, names)
 
 
 # Removed 261104: ``test_fampnn_live_pytorch_vs_jax_graded_parity`` and its helper ``_extract_raw_fampnn_sd``.
