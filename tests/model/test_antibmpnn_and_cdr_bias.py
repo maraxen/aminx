@@ -425,19 +425,14 @@ def test_antibmpnn_pytorch_vs_jax_graded_parity_and_negative_control(
 
   pt_path: Path | None = None
   env_upstream = os.environ.get("AMINX_UPSTREAM_REPOS_DIR")
-  search_roots = (
-    (Path(env_upstream),)
-    if env_upstream
-    else (
-      Path.home() / "repos",
-      Path("/home/marielle/.gemini/antigravity-cli/brain/e0a4519f-8415-4303-b518-8fc3d09cb0cc/scratch/repos"),
-    )
-  )
-  for root in search_roots:
-    cand_pt = root / "AntiBMPNN" / "antibmpnn_model_weights" / pt_filename
-    if cand_pt.is_file():
-      pt_path = cand_pt
-      break
+  root = Path(env_upstream) if env_upstream else Path.home() / "repos"
+  cand_pt = root / "AntiBMPNN" / "antibmpnn_model_weights" / pt_filename
+  if cand_pt.is_file():
+    pt_path = cand_pt
+  if pt_path is None:
+    # Without the original there is nothing independent to compare with: a reference built
+    # from the aminx model would compare the port with itself.
+    pytest.skip(f"original checkpoint not found: {cand_pt} (set AMINX_UPSTREAM_REPOS_DIR)")
 
   def _gather_edges(edges: torch.Tensor, neighbor_idx: torch.Tensor) -> torch.Tensor:
     neighbors = neighbor_idx.unsqueeze(-1).expand(-1, -1, -1, edges.size(-1))
@@ -610,49 +605,6 @@ def test_antibmpnn_pytorch_vs_jax_graded_parity_and_negative_control(
       self.decoder_layers = nn.ModuleList([_DecLayer(128, 384) for _ in range(3)])
       self.W_out = nn.Linear(128, 21, bias=True)
 
-  def _state_dict_from_aminx(m: object) -> dict[str, torch.Tensor]:
-    def _t(arr: object) -> torch.Tensor:
-      return torch.from_numpy(np.asarray(arr).copy())
-
-    sd: dict[str, torch.Tensor] = {
-      "features.embeddings.linear.weight": _t(m.features.w_pos.weight),
-      "features.embeddings.linear.bias": _t(m.features.w_pos.bias),
-      "features.edge_embedding.weight": _t(m.features.w_e.weight),
-      "features.norm_edges.weight": _t(m.features.norm_edges.weight),
-      "features.norm_edges.bias": _t(m.features.norm_edges.bias),
-      "W_e.weight": _t(m.features.w_e_proj.weight),
-      "W_e.bias": _t(m.features.w_e_proj.bias),
-      "W_s.weight": _t(m.w_s_embed.weight),
-      "W_out.weight": _t(m.w_out.weight),
-      "W_out.bias": _t(m.w_out.bias),
-    }
-    for idx, enc in enumerate(m.encoder.layers):
-      p = f"encoder_layers.{idx}."
-      for name, lin in zip(("W1", "W2", "W3"), enc.edge_message_mlp.layers, strict=True):
-        sd[p + f"{name}.weight"] = _t(lin.weight)
-        sd[p + f"{name}.bias"] = _t(lin.bias)
-      for name, lin in zip(("W11", "W12", "W13"), enc.edge_update_mlp.layers, strict=True):
-        sd[p + f"{name}.weight"] = _t(lin.weight)
-        sd[p + f"{name}.bias"] = _t(lin.bias)
-      for name, lin in zip(("dense.W_in", "dense.W_out"), enc.dense.layers, strict=True):
-        sd[p + f"{name}.weight"] = _t(lin.weight)
-        sd[p + f"{name}.bias"] = _t(lin.bias)
-      for name, ln in (("norm1", enc.norm1), ("norm2", enc.norm2), ("norm3", enc.norm3)):
-        sd[p + f"{name}.weight"] = _t(ln.weight)
-        sd[p + f"{name}.bias"] = _t(ln.bias)
-    for idx, dec in enumerate(m.decoder.layers):
-      p = f"decoder_layers.{idx}."
-      for name, lin in zip(("W1", "W2", "W3"), dec.message_mlp.layers, strict=True):
-        sd[p + f"{name}.weight"] = _t(lin.weight)
-        sd[p + f"{name}.bias"] = _t(lin.bias)
-      for name, lin in zip(("dense.W_in", "dense.W_out"), dec.dense.layers, strict=True):
-        sd[p + f"{name}.weight"] = _t(lin.weight)
-        sd[p + f"{name}.bias"] = _t(lin.bias)
-      for name, ln in (("norm1", dec.norm1), ("norm2", dec.norm2)):
-        sd[p + f"{name}.weight"] = _t(ln.weight)
-        sd[p + f"{name}.bias"] = _t(ln.bias)
-    return sd
-
   ubq_pdb = repo_root / "tests" / "data" / "1ubq.pdb"
   coords, mask, residue_index, chain_index, sequence = _parse_pdb_backbone_ubq(ubq_pdb, max_residues=40)
   rng = np.random.default_rng(42)
@@ -706,11 +658,8 @@ def test_antibmpnn_pytorch_vs_jax_graded_parity_and_negative_control(
     return np.asarray(edge_features), np.asarray(node_features), np.asarray(log_probs)
 
   def _torch_forward(dtype: torch.dtype) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    if pt_path is not None:
-      ckpt = torch.load(str(pt_path), map_location="cpu", weights_only=False)
-      state_dict = ckpt["model_state_dict"] if "model_state_dict" in ckpt else ckpt
-    else:
-      state_dict = _state_dict_from_aminx(loaded_eqx)
+    ckpt = torch.load(str(pt_path), map_location="cpu", weights_only=False)
+    state_dict = ckpt["model_state_dict"] if "model_state_dict" in ckpt else ckpt
 
     pt_model = _RefProteinMPNN(k_neighbors=48)
     pt_model.load_state_dict(state_dict, strict=True)
@@ -770,7 +719,7 @@ def test_antibmpnn_pytorch_vs_jax_graded_parity_and_negative_control(
       jax.config.update("jax_enable_x64", prev)
 
   with _x64(True):
-    jax_ref = convert_mpnn_checkpoint(pt_path) if pt_path is not None else loaded_eqx
+    jax_ref = convert_mpnn_checkpoint(pt_path)
     jax_edges_f64, jax_nodes_f64, jax_lp_f64 = _jax_forward(jax_ref, jnp.float64)
   pt_edges_f64, pt_nodes_f64, pt_lp_f64 = _torch_forward(torch.float64)
   assert np.max(np.abs(jax_edges_f64 - pt_edges_f64)) < 1e-7, cid

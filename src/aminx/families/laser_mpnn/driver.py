@@ -361,6 +361,7 @@ def _proofread_batch(
   edges: Mapping[str, Sequence[np.ndarray | None]] | None = None,
   vector: bool = False,
   force_no_dropout: bool = False,
+  joint: LaserJointDecode | None = None,
 ) -> Mapping[str, jax.Array]:
   """Unconditional logits, or the dropout ensemble, on the focus rows.
 
@@ -382,7 +383,15 @@ def _proofread_batch(
   structure = _graph(model)
   period = np.asarray(model.period_index)
   group = np.asarray(model.group_index)
-  joint = LaserJointDecode(key=jax.random.PRNGKey(seed))
+  if joint is None:
+    if purpose != "score:proofread_unconditional":
+      msg = f"{purpose} needs the trained chi-offset heads"
+      raise ValueError(msg)
+    # The unconditional forward never calls the heads. NaN makes any use of them visible.
+    joint = jax.tree_util.tree_map(
+      lambda leaf: jnp.full_like(leaf, jnp.nan) if eqx.is_inexact_array(leaf) else leaf,
+      LaserJointDecode(key=jax.random.PRNGKey(0)),
+    )
 
   def _unconditional(features: LaserFeatures) -> np.ndarray:
     return unconditional_logits(
@@ -497,7 +506,15 @@ class _ScoreStages:
   here stays on the host, where each sequence is a concrete index array.
   """
 
-  def __init__(self, model: LASErMPNN, purpose: str, options: LaserOptions, seed: int) -> None:
+  def __init__(
+    self,
+    model: LASErMPNN,
+    purpose: str,
+    options: LaserOptions,
+    seed: int,
+    joint: LaserJointDecode | None = None,
+  ) -> None:
+    self._joint = joint
     self._model = model
     self._purpose = purpose
     self._options = options
@@ -523,6 +540,7 @@ class _ScoreStages:
         scalar_dropout=scalar_dropout,
         seed=self._seed,
         dropout_key=dropout_key,
+        joint=self._joint,
       )
     stacked = jnp.stack([_score_noised(self._model, item, self._purpose) for item in prepared])
     key = "logits" if self._purpose == "score:logits" else "nll"
@@ -823,23 +841,106 @@ def _checkpoint_build_hydrogens(blob: dict[str, Any]) -> bool:
   return bool(model_params.get("build_hydrogens", False))
 
 
-def load_joint_decode(spec: Any) -> LaserJointDecode:  # noqa: ANN401
-  """χ-offset heads from a torch checkpoint, or a seed-initialized module."""
+_CHI_PREFIX = "chi_offset_prediction_layers."
+_NO_HEADS = (
+  "{path} holds no trained chi-offset heads. They turn each chi bin into an angle and later "
+  "residues see that angle, so sampling and score:proofread_conditional cannot run without "
+  "them (teacher-forced score:logits, score:nll and score:proofread_unconditional can). The "
+  "published LASErMPNN files do not hold them. Pass model_local_path with the original "
+  "LASErMPNN .pt, or a .eqx written from it by convert_torch_to_eqx."
+)
+
+
+def _laser_artifact(spec: Any) -> Path:  # noqa: ANN401
+  """The weight file a spec names: ``model_local_path``, else the registry or family table."""
   local = getattr(spec, "model_local_path", None)
-  if local is not None and Path(str(local)).suffix.lower() == ".pt":
-    blob = _torch_blob(Path(str(local)))
-    state = blob["model_state_dict"]
-    if not isinstance(state, dict):
-      msg = "model_state_dict is not a dict"
-      raise TypeError(msg)
-    loaded = _assign_state(
-      LaserJointDecode(key=jax.random.PRNGKey(0)),
-      state,
-      ("chi_offset_prediction_layers.",),
-      _working_dtype(),
+  if local is not None:
+    return Path(str(local))
+  artifact = _resolve_driver_checkpoint(spec, "lasermpnn")
+  if artifact is None:
+    msg = (
+      "LaserDriver requires model_local_path, a checkpoint registry entry with sha256, "
+      "or a checkpoint_id in the pinned family table (aminx.io.weights.family_checkpoints)"
     )
-    return cast("LaserJointDecode", loaded)
-  return LaserJointDecode(key=jax.random.PRNGKey(int(spec.random_seed)))
+    raise ValueError(msg)
+  return Path(artifact)
+
+
+def _joint_from_torch(blob: dict[str, Any], path: Path) -> LaserJointDecode:
+  """The chi-offset heads of a torch checkpoint. Every head tensor must be there."""
+  state = blob["model_state_dict"]
+  if not isinstance(state, dict):
+    msg = "model_state_dict is not a dict"
+    raise TypeError(msg)
+  skeleton = LaserJointDecode(key=jax.random.PRNGKey(0))
+  dtype = _working_dtype()
+  _assert_strict_keys(skeleton, state, (_CHI_PREFIX,), dtype)
+  wanted = len(jax.tree_util.tree_leaves(eqx.filter(skeleton, eqx.is_array)))
+  found = sum(str(key).startswith(_CHI_PREFIX) for key in state)
+  if found != wanted:
+    msg = f"{path} has {found} chi-offset head tensors, the model needs {wanted}"
+    raise ValueError(msg)
+  loaded = _assign_state(skeleton, state, (_CHI_PREFIX,), dtype)
+  for new, like in zip(
+    jax.tree_util.tree_leaves(eqx.filter(loaded, eqx.is_array)),
+    jax.tree_util.tree_leaves(eqx.filter(skeleton, eqx.is_array)),
+    strict=True,
+  ):
+    if new.shape != like.shape:
+      msg = f"{path}: chi-offset head tensor of shape {new.shape}, expected {like.shape}"
+      raise ValueError(msg)
+  return cast("LaserJointDecode", loaded)
+
+
+def load_joint_decode(spec: Any) -> LaserJointDecode:  # noqa: ANN401
+  """The trained chi-offset heads of the weights ``spec`` names.
+
+  Parameters
+  ----------
+  spec : Any
+    A sampling or scoring specification.
+
+  Returns
+  -------
+  LaserJointDecode
+    Heads read from the file.
+
+  Raises
+  ------
+  ValueError
+    If the file does not hold them. They are never initialised from a seed.
+  """
+  path = _laser_artifact(spec)
+  if path.suffix.lower() == ".pt":
+    return _joint_from_torch(_torch_blob(path), path)
+  try:
+    _, joint = _read_eqx(path)
+  except (EOFError, ValueError, RuntimeError, OSError) as exc:
+    msg = f"{path}: the chi-offset heads cannot be read: {exc}"
+    raise ValueError(msg) from exc
+  if joint is None:
+    raise ValueError(_NO_HEADS.format(path=path))
+  return joint
+
+
+def convert_torch_to_eqx(source: Path, out: Path) -> tuple[LASErMPNN, LaserJointDecode]:
+  """Write an original LASErMPNN ``.pt`` as ``.eqx``: the model, then the chi-offset heads.
+
+  Parameters
+  ----------
+  source : Path
+    Original torch checkpoint.
+  out : Path
+    Output ``.eqx``. Its ``.json`` manifest must record ``build_hydrogens``.
+
+  Returns
+  -------
+  tuple[LASErMPNN, LaserJointDecode]
+    The two trees written.
+  """
+  trees = (_load_torch(source, strict=True), _joint_from_torch(_torch_blob(source), source))
+  eqx.tree_serialise_leaves(out, trees)
+  return trees
 
 
 def _is_sample(spec: Any) -> bool:  # noqa: ANN401
@@ -869,10 +970,23 @@ def _artifact_build_hydrogens(path: Path) -> bool:
   return bool(json.loads(manifest.read_text(encoding="utf-8")).get("build_hydrogens", False))
 
 
-def _load_eqx(path: Path) -> LASErMPNN:
+def _read_eqx(path: Path) -> tuple[LASErMPNN, LaserJointDecode | None]:
+  """The model in ``path``, and the chi-offset heads stored after it, if any."""
   skeleton = LASErMPNN(key=jax.random.PRNGKey(0), build_hydrogens=_artifact_build_hydrogens(path))
-  loaded = eqx.tree_deserialise_leaves(path, skeleton)
-  return cast("LASErMPNN", loaded)
+  with path.open("rb") as stream:
+    model = cast("LASErMPNN", eqx.tree_deserialise_leaves(stream, skeleton))
+    if not stream.read(1):
+      return model, None
+    stream.seek(-1, 1)
+    joint = eqx.tree_deserialise_leaves(stream, LaserJointDecode(key=jax.random.PRNGKey(0)))
+    if stream.read(1):
+      msg = f"{path} holds more than a LASErMPNN model and its chi-offset heads"
+      raise ValueError(msg)
+  return model, cast("LaserJointDecode", joint)
+
+
+def _load_eqx(path: Path) -> LASErMPNN:
+  return _read_eqx(path)[0]
 
 
 class LaserDriver:
@@ -894,20 +1008,7 @@ class LaserDriver:
     (torch is imported only there). Otherwise the registry artifact is
     loaded, and ``lasermpnn`` entries must carry ``sha256``.
     """
-    local = getattr(spec, "model_local_path", None)
-    if local is not None:
-      path = Path(str(local))
-      if path.suffix.lower() == ".pt":
-        return _load_torch(path, strict=_strict(spec))
-      return _load_eqx(path)
-    artifact = _resolve_driver_checkpoint(spec, "lasermpnn")
-    if artifact is None:
-      msg = (
-        "LaserDriver requires model_local_path, a checkpoint registry entry with sha256, "
-        "or a checkpoint_id in the pinned family table (aminx.io.weights.family_checkpoints)"
-      )
-      raise ValueError(msg)
-    path = Path(artifact)
+    path = _laser_artifact(spec)
     if path.suffix.lower() == ".pt":
       return _load_torch(path, strict=_strict(spec))
     return _load_eqx(path)
@@ -976,7 +1077,10 @@ class LaserDriver:
       from aminx.families.laser_mpnn.sample_host import SampleStages  # noqa: PLC0415
 
       return SampleStages(model, spec)
-    return _ScoreStages(cast("LASErMPNN", model), purpose, _options(spec), int(spec.random_seed))
+    joint = load_joint_decode(spec) if purpose == "score:proofread_conditional" else None
+    return _ScoreStages(
+      cast("LASErMPNN", model), purpose, _options(spec), int(spec.random_seed), joint,
+    )
 
   def result_schema(self, spec: Any, purpose: str) -> Mapping[str, SinkArraySpec]:  # noqa: ANN401
     """Per-position arrays. ``L_total`` is sliced by the family runner."""

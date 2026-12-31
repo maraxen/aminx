@@ -247,9 +247,14 @@ def convert(entry: Entry, src: Path) -> Any:  # noqa: ANN401
     module = _load_script("scripts/recapture/pottsmpnn_model_to_eqx.py", "potts_converter")
     return module.convert_state_dict(module._load_torch_state(src))  # noqa: SLF001
   if entry.family == "lasermpnn":
-    from aminx.families.laser_mpnn.driver import _load_torch  # noqa: PLC0415
+    from aminx.families.laser_mpnn.driver import (  # noqa: PLC0415
+      _joint_from_torch,
+      _load_torch,
+      _torch_blob,
+    )
 
-    return _load_torch(src, strict=True)
+    # The model, then the chi-offset heads: one file, serialised in that order.
+    return _load_torch(src, strict=True), _joint_from_torch(_torch_blob(src), src)
   module = _load_script("scripts/parity/convert_protonpotts_checkpoint.py", "proton_converter")
   if is_state_npz(entry, src):
     with np.load(src) as loaded:
@@ -264,9 +269,9 @@ def reload_artifact(entry: Entry, path: Path) -> Any:  # noqa: ANN401
 
     return _load_eqx(path)
   if entry.family == "lasermpnn":
-    from aminx.families.laser_mpnn.driver import _load_eqx  # noqa: PLC0415
+    from aminx.families.laser_mpnn.driver import _read_eqx  # noqa: PLC0415
 
-    return _load_eqx(path)
+    return _read_eqx(path)
   from aminx.families.potts_mpnn.model import PottsMPNN  # noqa: PLC0415
   from aminx.families.protonpotts_mpnn.vocab import PROTONPOTTS_V6  # noqa: PLC0415
 
@@ -298,7 +303,8 @@ def manifest_for(entry: Entry, model: Any, artifact: Path, src: Path) -> dict[st
   if from_state:
     manifest["converted_from_state_file"] = src.name
   if entry.family == "lasermpnn":
-    manifest["build_hydrogens"] = bool(model.build_hydrogens)
+    manifest["build_hydrogens"] = bool(model[0].build_hydrogens)
+    manifest["chi_offset_heads"] = True
   if entry.family == "protonpottsmpnn":
     manifest["alphabet"] = PROTON_ALPHABET
   return manifest
@@ -398,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
           "idempotent": _sha256(artifact) == _sha256(artifact_again)
           and _sha256(manifest) == _sha256(manifest_again),
           "control": control_fires(entry, model, artifact, scratch),
-          "build_hydrogens": bool(getattr(model, "build_hydrogens", False))
+          "build_hydrogens": bool(model[0].build_hydrogens)
           if entry.family == "lasermpnn"
           else None,
         },

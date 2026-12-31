@@ -301,6 +301,7 @@ def test_caliby_packaged_checkpoints_resolve_and_forward() -> None:
   """Verify all 8 converted Caliby checkpoints pass SHA-256 verification and load."""
   from aminx.families.caliby.driver import _load_caliby_eqx
   from aminx.io.weights import family_checkpoints
+  from aminx.run import sample
 
   table = family_checkpoints()
   for cid in CALIBY_ALL_CHECKPOINTS:
@@ -311,7 +312,21 @@ def test_caliby_packaged_checkpoints_resolve_and_forward() -> None:
     assert not entry.sha256.startswith("ca11b0")
     assert len(entry.manifest_sha256) == 64
     loaded = _load_caliby_eqx(resolve_published(cid, "caliby"), cid)
-    assert loaded is not None
+    for leaf in jax.tree_util.tree_leaves(loaded):
+      if isinstance(leaf, jax.Array) and jnp.issubdtype(leaf.dtype, jnp.inexact):
+        assert bool(jnp.isfinite(leaf).all())
+    spec = SamplingSpecification(
+      inputs=str(Path(__file__).resolve().parents[1] / "data" / "1ubq.pdb"),
+      model_family="caliby",
+      checkpoint_id=cid,
+      num_samples=1,
+    )
+    arrays = sample(spec)["structures"]["0"]["arrays"]
+    floats = [np.asarray(v) for v in arrays.values() if np.asarray(v).dtype.kind == "f"]
+    assert floats
+    for value in floats:
+      assert value.size
+      assert np.isfinite(value).all()
 
 
 def test_caliby_multi_chain_overlapping_residue_idx_gap() -> None:

@@ -65,6 +65,7 @@ def test_knob_semantics_checkpoint_id() -> None:
   )
   model = driver.load(spec_default)
   assert isinstance(model, FrustraMPNN)
+  assert all(np.isfinite(np.asarray(leaf)).all() for leaf in jax.tree_util.tree_leaves(model) if isinstance(leaf, jax.Array))
   assert model.light_attention.feature_weight.shape == (512, 512, 9)
   assert model.both_out.layers[2].weight.shape == (21, 32)
 
@@ -136,6 +137,7 @@ def test_knob_semantics_positions() -> None:
   )
   scores_full = np.asarray(out_full["frustration_scores"])
   assert scores_full.shape == (76, 21)
+  assert np.isfinite(scores_full).all()
 
   # Subsetting positions (positions 0, 5, 10)
   target_pos = (0, 5, 10)
