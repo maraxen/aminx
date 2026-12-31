@@ -10,8 +10,10 @@ import pytest
 from typer.testing import CliRunner
 
 from aminx.cli import app
+from aminx.families.laser_mpnn.driver import LaserDriver
 from aminx.host import runner
 from aminx.host.ligand_context_check import context_residue_names
+from aminx.run.options import LaserOptions
 from aminx.run.specs import SamplingSpecification, ScoringSpecification
 
 PROTEIN = Path(__file__).parents[1] / "data" / "1ubq.pdb"
@@ -167,3 +169,67 @@ def test_score_cli_has_both_ways_out(
   args += ["--sequences-to-score", "A" * 76, *flags]
   result = CliRunner().invoke(app, args)
   assert isinstance(result.exception, outcome), (result.output, result.exception)
+
+
+@pytest.mark.parametrize("extra", [{}, {"return_loss_xy": True}])
+def test_score_refuses_a_ligand_file_with_conditioning_off(
+  no_load: None,  # noqa: ARG001
+  tmp_path: Path,
+  extra: dict[str, Any],
+) -> None:
+  spec = _spec(
+    "score",
+    _pdb(tmp_path),
+    ligand_context_path="x.npz",
+    ligand_conditioning=False,
+    **extra,
+  )
+  with pytest.raises(ValueError, match="ligand_conditioning=False"):
+    runner.score(spec)
+
+
+def test_score_cli_refuses_a_ligand_file_with_conditioning_off(
+  no_load: None,  # noqa: ARG001
+  tmp_path: Path,
+) -> None:
+  args = ["run", "--model-family", "ligandmpnn", "--checkpoint-id", "ligandmpnn_v_32_010_25"]
+  args += ["score", "--inputs", str(_pdb(tmp_path)), "--sequences-to-score", "A" * 76]
+  args += ["--ligand-context-path", "x.npz", "--no-ligand-conditioning"]
+  result = CliRunner().invoke(app, args)
+  assert isinstance(result.exception, ValueError), (result.output, result.exception)
+
+
+def _laser(kind: str, **extra: Any) -> Any:  # noqa: ANN401
+  cls = SamplingSpecification if kind == "sample" else ScoringSpecification
+  if kind == "score":
+    extra["sequences_to_score"] = ["A" * 76]
+  return cls(inputs=str(PROTEIN), model_family="lasermpnn", **extra)
+
+
+@pytest.fixture
+def no_laser_load(monkeypatch: pytest.MonkeyPatch) -> None:
+  def load(_self: Any, _spec: Any) -> Any:  # noqa: ANN401
+    raise _Loaded
+
+  monkeypatch.setattr(LaserDriver, "load", load)
+
+
+@pytest.mark.parametrize("kind", ["sample", "score"])
+def test_laser_refuses_conditioning_false(no_laser_load: None, kind: str) -> None:  # noqa: ARG001
+  with pytest.raises(ValueError, match="ignore_ligand"):
+    _call(kind, _laser(kind, ligand_conditioning=False))
+
+
+@pytest.mark.parametrize("kind", ["sample", "score"])
+@pytest.mark.parametrize(
+  "extra",
+  [
+    {},
+    {"ligand_conditioning": True},
+    {"ligand_conditioning": False, "laser": LaserOptions(ignore_ligand=True)},
+    {"laser": LaserOptions(ignore_ligand=True)},
+  ],
+)
+def test_laser_accepts_what_it_does(no_laser_load: None, kind: str, extra: dict[str, Any]) -> None:  # noqa: ARG001
+  with pytest.raises(_Loaded):
+    _call(kind, _laser(kind, **extra))

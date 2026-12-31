@@ -150,6 +150,11 @@ def _temperature(spec: Any) -> bool:  # noqa: ANN401
 
     options = getattr(spec, "caliby", None) or CalibyOptions()
     return tuple(value) != (float(options.potts_temperature),)
+  if spec.model_family == "protonpottsmpnn":
+    from aminx.run.options import ProtonPottsOptions  # noqa: PLC0415
+
+    proton = getattr(spec, "protonpotts", None) or ProtonPottsOptions()
+    return tuple(value) != (float(proton.temperature),)
   return tuple(value) != _as_temperature_tuple(UNSET, spec.model_family)
 
 
@@ -158,7 +163,7 @@ def _ligand_required(spec: Any) -> bool:  # noqa: ANN401
 
 
 def _ligand_ablation(spec: Any) -> bool:  # noqa: ANN401
-  """An explicit ``False`` on a sampling specification that the run would not act on.
+  """An explicit ``False`` that the run would not act on.
 
   LASErMPNN reads the structure's ligand unless ``laser.ignore_ligand`` is set, so ``False`` needs
   that switch there, in a campaign row too. The other driver families read no ligand: campaign
@@ -166,10 +171,10 @@ def _ligand_ablation(spec: Any) -> bool:  # noqa: ANN401
   """
   if getattr(spec, "ligand_conditioning", _MISSING) is not False:
     return False
-  if hasattr(spec, "output_kind"):  # saved scoring specifications carry False by default
-    return False
   if getattr(spec, "model_family", None) == "lasermpnn":
     return not getattr(getattr(spec, "laser", None), "ignore_ligand", False)
+  if hasattr(spec, "output_kind"):  # nothing is read, so there is nothing to leave out
+    return False
   return not getattr(spec, "campaign_mode", False)
 
 

@@ -785,6 +785,8 @@ def test_campaign_manifest_roundtrip_applies_omit_aa_per_position_for_both_famil
     output_h5_path=None,
     output_zarr_path=None,
     num_samples=1,
+    # The row holds the temperature it was planned with, so a new one is stated in both places.
+    temperature=0.0,
     protonpotts=ProtonPottsOptions(
       binder_chain="A",
       center_types=(),

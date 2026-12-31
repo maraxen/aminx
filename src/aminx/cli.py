@@ -1085,7 +1085,8 @@ def run_score(
     _OPT(
       help=(
         "LigandMPNN: --ligand-conditioning requires a ligand context; "
-        "--no-ligand-conditioning scores without the ligand on purpose."
+        "--no-ligand-conditioning scores without the ligand on purpose (not together with "
+        "--ligand-context-path)."
       ),
     ),
   ] = None,
@@ -1694,7 +1695,8 @@ def spec_emit_score(
     _OPT(
       help=(
         "LigandMPNN: --ligand-conditioning requires a ligand context; "
-        "--no-ligand-conditioning scores without the ligand on purpose."
+        "--no-ligand-conditioning scores without the ligand on purpose (not together with "
+        "--ligand-context-path)."
       ),
     ),
   ] = None,

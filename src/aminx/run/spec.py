@@ -287,6 +287,15 @@ class _DefaultTemperature(tuple):  # type: ignore[type-arg]
   __slots__ = ()
 
 
+class _FamilyDefaultTemperature(_DefaultTemperature):
+  """An unset temperature taken from one family's options (Caliby, ProtonPottsMPNN).
+
+  Another family must not inherit that number, so it resolves it again.
+  """
+
+  __slots__ = ()
+
+
 def _as_temperature_tuple(value: object, model_family: object) -> tuple[float | None, ...]:
   """Resolve a sampling temperature to a tuple, keeping LASEr ``None`` (argmax).
 

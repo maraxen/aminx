@@ -8,6 +8,7 @@ import os
 import pickle
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +54,7 @@ from aminx.host.xtrax_campaign import (
   spec_from_xtrax_row,
   strip_xtrax_chunk_suffix,
 )
+from aminx.families.thermo_mpnn.driver import ThermoMPNNDriver
 from aminx.run.specs import SamplingSpecification
 
 if TYPE_CHECKING:
@@ -1317,3 +1319,59 @@ def test_a_missing_executor_class_raises_instead_of_going_unguarded(
   monkeypatch.delattr(xtrax_campaign_package, name)
   with pytest.raises(AttributeError, match=name):
     bridge._guard_xtrax_executors()  # noqa: SLF001
+
+
+def _one_arm(backend: str, **base: Any) -> tuple[ManifestRow, SamplingSpecification]:  # noqa: ANN401
+  spec = _single_state_campaign_spec(
+    campaign_id="one_arm",
+    arms=[ArmSpec(arm_id="arm_a", backend=backend, parameters={})],
+    samples_per_target=1,
+    chunk_size=1,
+    parameters={"max_length": 128},
+  )
+  base_spec = SamplingSpecification(inputs=_PDB_1UBQ, **base)
+  manifest = attach_client_input_hashes(plan_campaign(spec), base_spec=base_spec)
+  (row,) = manifest.rows
+  return row, base_spec
+
+
+class _Loaded(Exception):  # noqa: N818
+  """Raised in place of loading weights."""
+
+
+@pytest.mark.parametrize(
+  ("name", "value"),
+  [
+    ("chain_id", "A"),
+    ("altloc", "all"),
+    ("omit_aa", ("A",)),
+    ("backbone_noise", 0.2),
+    ("temperature", 0.7),
+    ("tied_positions", [(1, 2)]),
+    (None, None),
+  ],
+)
+def test_the_xtrax_thermompnn_unit_refuses_what_it_would_drop(
+  name: str | None,
+  value: Any,  # noqa: ANN401
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  def load(_self: Any, _spec: Any) -> Any:  # noqa: ANN401
+    raise _Loaded
+
+  monkeypatch.setattr(ThermoMPNNDriver, "load", load)
+  row, base_spec = _one_arm("thermompnn", **({} if name is None else {name: value}))
+  unit = AminxCampaignUnitFn(base_spec=base_spec, output_dir=tmp_path)
+  expected, match = (_Loaded, None) if name is None else (ValueError, name)
+  with pytest.raises(expected, match=match):
+    unit(replace(row, output_locator=str(tmp_path / "unit.zarr")))
+
+
+@pytest.mark.parametrize(("backend", "own"), [("caliby", 0.01), ("protonpottsmpnn", 0.05)])
+def test_an_xtrax_arm_resolves_an_unset_temperature_for_its_family(
+  backend: str,
+  own: float,
+) -> None:
+  row, base_spec = _one_arm(backend)
+  assert spec_from_xtrax_row(row, base_spec=base_spec).temperature == (own,)

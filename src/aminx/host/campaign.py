@@ -41,7 +41,7 @@ from aminx.host.family_driver import FAMILY_DRIVERS, refuse_driver_family
 from aminx.host.plan import HoistedTopologyExecutor  # noqa: TID251
 from aminx.host.runner import _family_driver_for, sample, score
 from aminx.host.schema_versions import GRID_SCHEMA_VERSION, SAMPLING_SCHEMA_VERSION
-from aminx.host.spec_partition import campaign_sampling_spec_payload
+from aminx.host.spec_partition import CAMPAIGN_OWNED_KEYS, campaign_sampling_spec_payload
 from aminx.io.altloc import ALTLOC_MODES, altloc_leaves_unchanged
 from aminx.io.campaign_sink import UnifiedCampaignSink
 from aminx.io.residue_reading import RESIDUE_READINGS
@@ -2182,6 +2182,8 @@ def plan_campaign_manifest(  # noqa: PLR0915
             omit_aa_per_position=resolved_omit_aa_per_position,
             **backend_overrides,
           )
+          if arm_family == "thermompnn":
+            _refuse_thermompnn_options(spec_variant)
           if is_driver_arm and designs_per_library_type > 1:
             _refuse_unchunkable_designs(spec_variant, str(arm_family), designs_per_library_type)
           for chunk_index, sample_start in enumerate(
@@ -2242,6 +2244,44 @@ def plan_campaign_manifest(  # noqa: PLR0915
 
   validate_manifest_rows(rows)
   return rows
+
+
+def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
+  """The ddG specification of a ThermoMPNN row, after refusing what it would not carry.
+
+  The row is run as a new ``ScoringSpecification`` that holds only the fields below, so an option
+  on the row's sampling specification is refused here or it is lost.
+  """
+  _refuse_thermompnn_options(spec)
+  return ScoringSpecification(
+    inputs=spec.inputs,
+    model_family="thermompnn",
+    checkpoint_id=spec.checkpoint_id,
+    thermompnn=spec.thermompnn,
+    output_kind="ddg",
+    random_seed=spec.random_seed,
+    return_logits=False,
+  )
+
+
+def _refuse_thermompnn_options(spec: Any) -> None:  # noqa: ANN401
+  """Raise when a campaign row sets an option that ThermoMPNN ddG scoring would not apply."""
+  driver = _family_driver_for(spec)
+  planner_owned = CAMPAIGN_OWNED_KEYS | {"num_samples"}
+  found = [
+    (name, advice)
+    for name, advice in unhonoured_options(driver, spec, "score:ddg")
+    if name not in planner_owned
+  ]
+  if not found:
+    return
+  names = ", ".join(name for name, _ in found)
+  advice = " ".join(f"{name}: {text}" for name, text in found)
+  msg = (
+    f"thermompnn campaign rows do not apply {names}; the row would ignore it and return results "
+    f"as if it were unset. {advice}"
+  )
+  raise ValueError(msg)
 
 
 def _refuse_unchunkable_designs(spec: Any, family: str, designs: int) -> None:  # noqa: ANN401
@@ -2704,15 +2744,7 @@ def run_manifest_row(  # noqa: PLR0915
         msg = f"no executor for task {row_task!r}"
         raise RuntimeError(msg)
       elif sampling_spec.model_family == "thermompnn":
-        score_spec = ScoringSpecification(
-          inputs=sampling_spec.inputs,
-          model_family="thermompnn",
-          checkpoint_id=sampling_spec.checkpoint_id,
-          thermompnn=sampling_spec.thermompnn,
-          output_kind="ddg",
-          random_seed=sampling_spec.random_seed,
-          return_logits=False,
-        )
+        score_spec = _thermompnn_score_spec(sampling_spec)
         sample_result = score(score_spec)
         thermo_drv = FAMILY_DRIVERS.get("thermompnn")
         structs = sample_result.get("structures", {}) if isinstance(sample_result, Mapping) else {}

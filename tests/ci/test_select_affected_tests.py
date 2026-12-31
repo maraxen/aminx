@@ -243,7 +243,10 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         # isolation claim is the Potts/EBM exclusions above; this is a size ceiling.
         # 261130 (#3679/#313): 64 -> 68. aminx#313 added legitimately selected LASEr test files
         # (tests/families/laser_mpnn/test_hydrogens_out.py, tests/port/test_laser_h_out.py).
-        self.assertLess(len(laser_res.selected_tests), 68)
+        # 261230: 68 -> 72. Four host test files that exercise LASEr are added to the selection
+        # (tests/host/test_caliby_temperature.py, test_driver_campaign_chunks.py,
+        # test_driver_design_options.py, test_ligand_context_refusal.py): 66 -> 70.
+        self.assertLess(len(laser_res.selected_tests), 72)
 
         # 3. EBM model change selects EBM tests and excludes Potts / LASEr tests
         ebm_res = selector.select_tests(

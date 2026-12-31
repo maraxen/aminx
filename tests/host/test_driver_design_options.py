@@ -23,6 +23,7 @@ from aminx.host.family_driver import DRIVER_BACKED_FAMILY_MODULES
 from aminx.host.runner import _family_driver_for, sample, score
 from aminx.run import options as run_options
 from aminx.run.options import CalibyOptions, PottsMPNNOptions
+from aminx.run.spec_json import run_specification_to_json_dict
 from aminx.run.specs import SamplingSpecification, ScoringSpecification, Specs
 
 PDB = str(Path(__file__).parents[1] / "data" / "1ubq.pdb")
@@ -400,3 +401,51 @@ def test_cli_refuses_a_chain_choice(no_load: None, family: str) -> None:  # noqa
   )
   assert isinstance(result.exception, ValueError), (result.output, result.exception)
   assert "chain_id" in str(result.exception)
+
+
+_THERMO_DROPPED = {
+  "chain_id": "A",
+  "altloc": "all",
+  "omit_aa": ("A",),
+  "fixed_positions": [1, 2],
+  "backbone_noise": 0.2,
+  "temperature": 0.7,
+  "tied_positions": [(1, 2)],
+}
+
+
+def _thermo_plan(tmp_path: Path, **extra: Any) -> list[dict]:  # noqa: ANN401
+  return plan_campaign_manifest(
+    base_spec=SamplingSpecification(inputs=PDB, **extra),
+    campaign_id="t",
+    designs_per_library_type=1,
+    samples_chunk_size=1,
+    output_root=tmp_path,
+    backends=["thermompnn"],
+  )
+
+
+@pytest.mark.parametrize("name", sorted(_THERMO_DROPPED))
+def test_a_thermompnn_arm_refuses_at_planning(name: str, tmp_path: Path) -> None:
+  with pytest.raises(ValueError, match=name):
+    _thermo_plan(tmp_path, **{name: _THERMO_DROPPED[name]})
+
+
+@pytest.mark.parametrize("name", sorted(_THERMO_DROPPED))
+def test_a_stored_thermompnn_row_is_refused_when_run(
+  name: str,
+  tmp_path: Path,
+  no_load: None,  # noqa: ARG001
+) -> None:
+  (row,) = _thermo_plan(tmp_path)
+  value = _THERMO_DROPPED[name]
+  encoded = run_specification_to_json_dict(SamplingSpecification(inputs=PDB, **{name: value}))
+  old = {**row, "sampling_spec": {**row["sampling_spec"], name: encoded[name]}}
+  with pytest.raises(ValueError, match=name):
+    run_manifest_row([old], row_index=0)
+
+
+def test_a_default_thermompnn_row_still_runs(tmp_path: Path, no_load: None) -> None:  # noqa: ARG001
+  rows = _thermo_plan(tmp_path)
+  with pytest.raises(_Loaded):
+    run_manifest_row(rows, row_index=0)

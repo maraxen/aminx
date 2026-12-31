@@ -2018,6 +2018,14 @@ def score(  # noqa: PLR0915
   # have no field to receive them, so a LigandMPNN checkpoint was scored WITHOUT its ligand and
   # nothing said so -- the returned NLL is a different, worse-conditioned number. Refuse every
   # combination this surface cannot honour rather than dropping it.
+  if spec.ligand_conditioning is False and spec.ligand_context_path is not None:
+    msg = (
+      "score runner: ligand_conditioning=False was given together with ligand_context_path, and "
+      "this surface would read the ligand anyway. To use the ligand, drop "
+      "ligand_conditioning=False (--no-ligand-conditioning) or set it to True; to score without "
+      "it, drop ligand_context_path (--ligand-context-path)."
+    )
+    raise ValueError(msg)
   ligand_requested = bool(spec.ligand_conditioning) or spec.ligand_context_path is not None
   if spec.sidechain_conditioning:
     msg = (
@@ -2299,9 +2307,8 @@ def score(  # noqa: PLR0915
         struct_len,
         canonical_structure_ids=canonical_structure_ids,
         batch_structure_ids=batch_structure_ids,
-        # ScoringSpecification.ligand_conditioning is a plain bool where False means "not
-        # required" (a ligand_context_path alone requests the ligand); it is not the sampling
-        # tri-state's ablate switch.
+        # Scoring has no ablate switch: a ligand_context_path requests the ligand, and False
+        # given with a path is refused above.
         ablate_ligand=False,
         allow_extra_structure_ids=allow_extra_ligand_structure_ids,
       )

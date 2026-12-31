@@ -1,4 +1,4 @@
-"""A temperature of 0.1 given to Caliby is used; only an unset one means ``potts_temperature``."""
+"""An unset temperature means the family's own; a given one is used or refused, never dropped."""
 
 from __future__ import annotations
 
@@ -9,10 +9,13 @@ from pathlib import Path
 import pytest
 
 from aminx.families.caliby.driver import _resolve_sampling_temperatures
+from aminx.families.protonpotts_mpnn.driver import ProtonPottsDriver
 from aminx.host import campaign
-from aminx.run.options import CalibyOptions
+from aminx.host.runner import sample
+from aminx.run.options import CalibyOptions, ProtonPottsOptions
 from aminx.run.spec_json import run_specification_from_json_dict, run_specification_to_json_dict
 from aminx.run.specs import SamplingSpecification
+from tests.host._strict_compare import assert_differs, assert_same
 
 PDB = str(Path(__file__).resolve().parents[1] / "data" / "1ubq.pdb")
 
@@ -75,3 +78,99 @@ def test_a_campaign_arm_keeps_the_difference(
   )
   assert row["sampling_spec"]["temperature"] == [written]
   assert [float(value) for value in row["temperature"]] == [written]
+
+
+_OWN = {"caliby": 0.01, "protonpottsmpnn": 0.05}
+
+
+def _family_spec(family: str, **extra: object) -> SamplingSpecification:
+  if family == "caliby":
+    extra.setdefault("checkpoint_id", "caliby")
+  return SamplingSpecification(inputs=PDB, model_family=family, **extra)
+
+
+@pytest.mark.parametrize("source", ["proteinmpnn", "caliby", "protonpottsmpnn"])
+@pytest.mark.parametrize(
+  "target",
+  ["proteinmpnn", "pottsmpnn", "lasermpnn", "caliby", "protonpottsmpnn"],
+)
+def test_an_unset_temperature_follows_the_family(source: str, target: str) -> None:
+  later = replace(_family_spec(source), model_family=target, checkpoint_id=None)
+  assert later.temperature == (_OWN.get(target, 0.1),)
+
+
+@pytest.mark.parametrize("family", ["proteinmpnn", "pottsmpnn", "lasermpnn"])
+def test_a_caliby_base_leaves_other_arms_at_their_temperature(family: str, tmp_path: Path) -> None:
+  rows = campaign.plan_campaign_manifest(
+    base_spec=_spec(),
+    campaign_id="t",
+    designs_per_library_type=1,
+    samples_chunk_size=1,
+    output_root=tmp_path,
+    backends=[family],
+  )
+  assert rows
+  for row in rows:
+    assert row["sampling_spec"]["temperature"] == [0.1]
+
+
+def _designs(spec: SamplingSpecification) -> object:
+  return sample(spec)["sequences"]
+
+
+def test_proteinmpnn_from_a_caliby_specification_samples_as_usual() -> None:
+  common = {"inputs": PDB, "num_samples": 8, "random_seed": 3}
+  plain = SamplingSpecification(**common)
+  caliby = SamplingSpecification(model_family="caliby", checkpoint_id="caliby", **common)
+  moved = replace(caliby, model_family="proteinmpnn", checkpoint_id=plain.checkpoint_id)
+  usual = _designs(plain)
+  assert_same(_designs(moved), usual, "sequences")
+  assert_differs(_designs(replace(plain, temperature=0.01)), usual, "sequences")
+
+
+class _Loaded(Exception):  # noqa: N818
+  """Raised in place of loading weights."""
+
+
+@pytest.fixture
+def no_load(monkeypatch: pytest.MonkeyPatch) -> None:
+  def load(_self: object, _spec: object) -> object:
+    raise _Loaded
+
+  monkeypatch.setattr(ProtonPottsDriver, "load", load)
+
+
+@pytest.mark.parametrize("given", [0.1, 0.2])
+def test_protonpotts_refuses_a_temperature_it_would_not_use(given: float, no_load: None) -> None:  # noqa: ARG001
+  with pytest.raises(ValueError, match="does not apply temperature"):
+    sample(_family_spec("protonpottsmpnn", temperature=given))
+
+
+@pytest.mark.parametrize(
+  "extra",
+  [{}, {"temperature": 0.05}, {"protonpotts": ProtonPottsOptions(temperature=0.2)}],
+)
+def test_protonpotts_runs_its_own_temperature(extra: dict[str, object], no_load: None) -> None:  # noqa: ARG001
+  spec = _family_spec("protonpottsmpnn", **extra)
+  payload = json.loads(json.dumps(run_specification_to_json_dict(spec)))
+  for each in (spec, run_specification_from_json_dict(payload)):
+    with pytest.raises(_Loaded):
+      sample(each)
+
+
+def test_a_protonpotts_arm_writes_the_temperature_it_runs(
+  tmp_path: Path,
+  no_load: None,  # noqa: ARG001
+) -> None:
+  (row,) = campaign.plan_campaign_manifest(
+    base_spec=SamplingSpecification(inputs=PDB),
+    campaign_id="t",
+    designs_per_library_type=1,
+    samples_chunk_size=1,
+    output_root=tmp_path,
+    backends=["protonpottsmpnn"],
+  )
+  assert row["sampling_spec"]["temperature"] == [0.05]
+  unsaved = {"output_path": None, "output_zarr_path": None, "output_h5_path": None}
+  with pytest.raises(_Loaded):
+    sample(SamplingSpecification(**{**row["sampling_spec"], **unsaved}))

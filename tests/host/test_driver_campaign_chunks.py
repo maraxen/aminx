@@ -11,8 +11,12 @@ import pytest
 from aminx.host import campaign
 from aminx.run.options import CalibyOptions, FAMPNNOptions, PottsMPNNOptions
 from aminx.run.specs import SamplingSpecification
+from tests.host._strict_compare import assert_differs, assert_same
 
 PDB = str(Path(__file__).resolve().parents[1] / "data" / "1ubq.pdb")
+# Arrays that hold NaN by design; both sides must have it at the same places. LASErMPNN writes NaN
+# for a side chain angle (``chi_deg``) or atom (``sidechain_coords``) that a residue does not have.
+NONFINITE = {"chi_deg", "sidechain_coords"}
 
 
 def _plan(tmp_path: Path, family: str, designs: int, chunk: int, **extra: object) -> list[dict]:
@@ -125,18 +129,17 @@ def test_chunks_differ_and_join_into_the_one_piece_run(
   one = _run(whole)
 
   key = "sequences" if family in ("caliby", "fampnn") else "sequence"
-  assert not np.array_equal(parts[0][key], parts[1][key])
-  axis = 0
+  assert_differs(parts[0][key], parts[1][key], key)
+  compared = []
   for name, value in one.items():
-    if name == "sample_rank" or value.ndim == 0:
-      continue  # a rank among the designs of one call
-    if value.shape[axis] != 4:
-      continue
-    joined = np.concatenate([part[name] for part in parts], axis=axis)
-    if np.issubdtype(value.dtype, np.integer):
-      np.testing.assert_array_equal(joined, value, err_msg=name)
-    else:
-      np.testing.assert_allclose(joined, value, rtol=0, atol=1e-5, err_msg=name)
+    if name == "sample_rank" or value.ndim == 0 or value.shape[0] != 4:
+      continue  # not one entry per design
+    for part in parts:
+      assert part[name].shape == (2, *value.shape[1:]), name
+    joined = np.concatenate([part[name] for part in parts])
+    assert_same(joined, value, name, atol=1e-5, nonfinite_allowed=name in NONFINITE)
+    compared.append(value.dtype.kind)
+  assert "f" in compared, sorted(one)
 
 
 @pytest.mark.parametrize("family", ["pottsmpnn", "lasermpnn", "caliby", "fampnn"])
@@ -159,7 +162,8 @@ def test_a_memory_chunk_inside_one_call_draws_the_same_designs(
     )[key]
     for size in (None, 2)
   ]
-  np.testing.assert_array_equal(results[0], results[1])
+  assert results[0].shape[0] == 4
+  assert_same(results[0], results[1], key)
 
 
 def test_a_negative_sample_start_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,9 +234,9 @@ def test_two_rows_run_and_their_stores_join(
 
   first, second = (_stored(row) for row in rows)
   one = _stored(whole[0])
-  assert not np.array_equal(first["sequence"], second["sequence"])
+  assert_differs(first["sequence"], second["sequence"], "sequence")
   for name in ("sequence", "refined_sequence"):
-    np.testing.assert_array_equal(np.concatenate([first[name], second[name]]), one[name])
+    assert_same(np.concatenate([first[name], second[name]]), one[name], name)
 
 
 def test_a_remainder_of_one_design_keeps_its_sequence(
@@ -244,5 +248,32 @@ def test_a_remainder_of_one_design_keeps_its_sequence(
   parts = [_run(row) for row in _plan(tmp_path, "pottsmpnn", 3, 2, **extra)]
   (whole,) = _plan(tmp_path, "pottsmpnn", 3, 3, **extra)
   one = _run(whole)
-  np.testing.assert_array_equal(np.concatenate([p["sequence"] for p in parts]), one["sequence"])
-  np.testing.assert_array_equal(parts[0]["refined_sequence"], one["refined_sequence"][:2])
+  assert_same(np.concatenate([p["sequence"] for p in parts]), one["sequence"], "sequence")
+  assert_same(parts[0]["refined_sequence"], one["refined_sequence"][:2], "refined_sequence")
+
+
+@pytest.mark.parametrize(
+  ("got", "want"),
+  [
+    ([1.0, np.nan], [1.0, np.nan]),
+    ([1.0, np.inf], [1.0, np.inf]),
+    ([], []),
+    ([1.0, 2.0], [[1.0, 2.0]]),
+    ([1.0], [1.0, 1.0]),
+    ([1.0, 2.0], [1.0, 3.0]),
+  ],
+)
+def test_the_comparison_fails_on_a_bad_pair(got: list, want: list) -> None:
+  with pytest.raises(AssertionError):
+    assert_same(np.asarray(got), np.asarray(want))
+  if np.asarray(want).shape != np.asarray(got).shape or not np.isfinite(got).all() or not got:
+    with pytest.raises(AssertionError):
+      assert_differs(np.asarray(got), np.asarray(want))
+
+
+def test_the_comparison_fails_on_a_moved_nan() -> None:
+  with pytest.raises(AssertionError):
+    assert_same([np.nan, 1.0], [1.0, np.nan], nonfinite_allowed=True)
+  with pytest.raises(AssertionError):
+    assert_same([np.nan], [np.nan], nonfinite_allowed=True)
+  assert_same([np.nan, 1.0], [np.nan, 1.0], nonfinite_allowed=True)

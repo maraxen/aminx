@@ -25,6 +25,7 @@ from .spec import (
   Unset,
   _as_temperature_tuple,
   _DefaultTemperature,
+  _FamilyDefaultTemperature,
   build_run_spec,
 )
 
@@ -1182,8 +1183,9 @@ class SamplingSpecification(RunSpecification):
   def _resolve_temperature(self) -> Sequence[float | None]:
     """Resolve ``temperature``, keeping "not set" distinguishable from a given value.
 
-    Unset on Caliby is ``caliby.potts_temperature``, not the ProteinMPNN default, also when the
-    family became Caliby through ``replace``.
+    Unset on Caliby is ``caliby.potts_temperature`` and on ProtonPottsMPNN is
+    ``protonpotts.temperature``, not the ProteinMPNN default, also when the family changed through
+    ``replace``.
     """
     value = self.temperature
     if value is not UNSET and not isinstance(value, _DefaultTemperature):
@@ -1192,9 +1194,17 @@ class SamplingSpecification(RunSpecification):
       from .options import CalibyOptions  # noqa: PLC0415
 
       options = self.caliby if self.caliby is not None else CalibyOptions()
-      return _DefaultTemperature((float(options.potts_temperature),))
+      return _FamilyDefaultTemperature((float(options.potts_temperature),))
+    if self.model_family == "protonpottsmpnn":
+      from .options import ProtonPottsOptions  # noqa: PLC0415
+
+      proton = self.protonpotts if self.protonpotts is not None else ProtonPottsOptions()
+      return _FamilyDefaultTemperature((float(proton.temperature),))
     if value is UNSET:
       return _DefaultTemperature(_as_temperature_tuple(UNSET, self.model_family))
+    if isinstance(value, _FamilyDefaultTemperature):
+      # LASErMPNN included: an arm moved onto it keeps the usual number, not argmax.
+      return _DefaultTemperature(_as_temperature_tuple(UNSET, "proteinmpnn"))
     return value
 
   def _resolve_family_defaults(self) -> None:
