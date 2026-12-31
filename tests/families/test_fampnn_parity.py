@@ -243,7 +243,7 @@ def test_checkpoint_conversion_and_host_registration() -> None:
   assert conv.scn_confidence is None
 
 
-@pytest.mark.parametrize("cid", FAMPNN_ALL_CHECKPOINTS)
+@pytest.mark.parametrize("cid", sorted(FAMPNN_ALL_CHECKPOINTS))
 def test_fampnn_published_checkpoints_load_and_forward(cid: str) -> None:
   """Each published FAMPNN file loads through the driver's loader and gives finite logits."""
   from aminx.families.fampnn.driver import _load_fampnn_eqx
