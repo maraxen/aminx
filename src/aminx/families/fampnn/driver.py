@@ -13,6 +13,8 @@ sidechains and read the sequence head (upstream ``SeqDenoiser.score`` on a fully
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -33,6 +35,11 @@ from aminx.families.fampnn.constants import (
   NON_BB_IDXS_ARR,
 )
 from aminx.families.fampnn.convert import convert_fampnn_state_dict
+from aminx.families.fampnn.leaf_layout import (
+  PUBLISHED_FILES,
+  load_leaves_by_name,
+  published_leaf_names,
+)
 from aminx.families.fampnn.model import FAMPNNModel
 from aminx.families.fampnn.pdb import read_fampnn_pdb
 from aminx.families.fampnn.sampler import (
@@ -1156,14 +1163,27 @@ def _load_fampnn_eqx(path: Path, checkpoint_id: str) -> FAMPNNModel:
     conf_max_bin=float(meta.get("conf_max_bin", 4.0)),
     key=jax.random.PRNGKey(0),
   )
+  data = path.read_bytes()
+  published = PUBLISHED_FILES.get(hashlib.sha256(data).hexdigest())
   if path.suffix == ".zst":
-    import io  # noqa: PLC0415
-
     import zstandard as zstd  # noqa: PLC0415
 
-    raw_bytes = zstd.ZstdDecompressor().decompress(path.read_bytes())
-    return cast("FAMPNNModel", eqx.tree_deserialise_leaves(io.BytesIO(raw_bytes), skeleton))
-  return cast("FAMPNNModel", eqx.tree_deserialise_leaves(path, skeleton))
+    data = zstd.ZstdDecompressor().decompress(data)
+  if published is not None:
+    return load_leaves_by_name(
+      data,
+      skeleton,
+      published_leaf_names(published.layout),
+      digest=published.digest,
+    )
+  if "leaf_names" in meta:
+    return load_leaves_by_name(data, skeleton, meta["leaf_names"], digest=meta["leaf_digest"])
+  stream = io.BytesIO(data)
+  model = cast("FAMPNNModel", eqx.tree_deserialise_leaves(stream, skeleton))
+  if stream.read(1):
+    msg = f"{path} holds more leaves than the {checkpoint_id} model; refusing to load part of it"
+    raise ValueError(msg)
+  return model
 
 
 def _load_fampnn_torch(path: Path) -> FAMPNNModel:

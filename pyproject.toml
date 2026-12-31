@@ -330,7 +330,7 @@ dev = [
 ]
 
 [tool.setuptools.package-data]
-aminx = ["py.typed", "agent_plugin.json", "families/laser_mpnn/ideal_geometry.npz", "io/family_weights.json"]
+aminx = ["py.typed", "agent_plugin.json", "families/laser_mpnn/ideal_geometry.npz", "families/fampnn/published_layout.json", "io/family_weights.json"]
 
 # Weights are tracked in the source tree but must NOT ride along in the wheel. Modern
 # setuptools auto-includes them, which took a25 from 499,612 bytes (a24, zero weight files)

@@ -55,7 +55,9 @@ def registered() -> Iterator[LaserDriver]:
 @pytest.fixture
 def model_path(tmp_path: Path) -> Path:
   path = tmp_path / "tiny.eqx"
-  eqx.tree_serialise_leaves(path, LASErMPNN(key=jax.random.PRNGKey(0)))
+  eqx.tree_serialise_leaves(
+    path, (LASErMPNN(key=jax.random.PRNGKey(0)), LaserJointDecode(key=jax.random.PRNGKey(0)))
+  )
   return path
 
 
@@ -258,7 +260,7 @@ def test_sample_matches_decode_order_bit_for_bit(
   direct = decode_order(
     model.encoder,
     model.decoder,
-    LaserJointDecode(key=jax.random.PRNGKey(seed)),
+    LaserJointDecode(key=jax.random.PRNGKey(0)),
     features.backbone_coords,
     features.ligand_coords,
     features.ligand_atomic_numbers,
@@ -363,6 +365,7 @@ def test_tied_refuses_knobs_tied_decode_rejects(
 def test_build_hydrogens_widens_sidechain_coords(
   registered: LaserDriver,
   tmp_path: Path,
+  model_path: Path,
 ) -> None:
   """(g) ``build_hydrogens`` selects the protonated atom axis."""
   del registered
@@ -372,6 +375,7 @@ def test_build_hydrogens_widens_sidechain_coords(
     inputs=str(pdb),
     model_family="lasermpnn",
     checkpoint_id="lasermpnn_test",
+    model_local_path=model_path,  # the chi-offset heads
     num_samples=1,
     temperature=None,
     random_seed=3,
@@ -522,6 +526,7 @@ def test_keep_fixed_input_coords_preserves_fixed_and_input_backbone(
 def test_keep_fixed_input_coords_protonated_and_repack_only(
   registered: LaserDriver,
   tmp_path: Path,
+  model_path: Path,
 ) -> None:
   """Protonated fixed residues preserve input H atoms; repack_only repacks on input backbone."""
   del registered
@@ -535,6 +540,7 @@ def test_keep_fixed_input_coords_protonated_and_repack_only(
     inputs=str(pdb),
     model_family="lasermpnn",
     checkpoint_id="lasermpnn_test",
+    model_local_path=model_path,  # the chi-offset heads
     num_samples=1,
     temperature=None,
     random_seed=3,
@@ -569,6 +575,7 @@ def test_keep_fixed_input_coords_protonated_and_repack_only(
     inputs=str(pdb),
     model_family="lasermpnn",
     checkpoint_id="lasermpnn_test",
+    model_local_path=model_path,  # the chi-offset heads
     num_samples=1,
     temperature=None,
     random_seed=3,

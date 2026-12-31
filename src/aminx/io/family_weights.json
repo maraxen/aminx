@@ -46,25 +46,28 @@
       "checkpoint_id": "lasermpnn_nothing_heldout",
       "family": "lasermpnn",
       "filename": "lasermpnn_nothing_heldout.eqx",
-      "sha256": "bd66c1aabc8d270bb991e538b64900bb28625065b2f96866900e08828556915f",
+      "sha256": "f8e0ee8665a899c133f6e25d370ba42b6e431baa2a6fd6f0bf0630a044151801",
       "manifest_filename": "lasermpnn_nothing_heldout.json",
-      "manifest_sha256": "56d7c742522cc632af5848529d725005cacca5a1d5daa01097bcfa98e5c12c20"
+      "manifest_sha256": "11750a6271598dca880fec6fb7f1d654ac17c6e1c8a8f801dfd146e4bf70efd9",
+      "revision": "f11fa31e0d1c6af4d2abc99c28841c8a310c1f79"
     },
     {
       "checkpoint_id": "lasermpnn_noise_ligandmpnn_split",
       "family": "lasermpnn",
       "filename": "lasermpnn_noise_ligandmpnn_split.eqx",
-      "sha256": "0dffeaef5cb9b62e69a0829eae3819681ec70ec62fc4a83acb8c92ceee52ee49",
+      "sha256": "73f2436472fdd3f3bc3d95749621fe4c075c3564331cda6d635ee0062792fcba",
       "manifest_filename": "lasermpnn_noise_ligandmpnn_split.json",
-      "manifest_sha256": "f9b3fd802b28c9e20a5af841f87226c8d4ae3f86b4cb314ccd01ef288366e6ec"
+      "manifest_sha256": "3e2b7fcc8949a621624746c3fd0395515fa0a9791b5e7f0ea0a4671c62e69376",
+      "revision": "f11fa31e0d1c6af4d2abc99c28841c8a310c1f79"
     },
     {
       "checkpoint_id": "lasermpnn_soluble_65000",
       "family": "lasermpnn",
       "filename": "lasermpnn_soluble_65000.eqx",
-      "sha256": "fd73d8b02f1f230486824556f04079e8f8c24c547338bbe5c87a93c260e57e67",
+      "sha256": "f78b8a0fac43d5d174c83933d4be877b0d7f8e27581a33007e1abd49aa2747c2",
       "manifest_filename": "lasermpnn_soluble_65000.json",
-      "manifest_sha256": "faeb4492558afd8025aac31b0d3773046e45a1ee6e7c33445de0cd9267007187"
+      "manifest_sha256": "3e53ec57046aade172b31697cf1d6e8f5f8dffa929ba192e0500cd9d36e7f67b",
+      "revision": "f11fa31e0d1c6af4d2abc99c28841c8a310c1f79"
     },
     {
       "checkpoint_id": "protonpottsmpnn_v6_30",

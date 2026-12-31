@@ -20,6 +20,7 @@ import pytest
 
 pytest.importorskip("prody", reason="needs the laser extra")
 
+from aminx.model.laser.joint_decode import LaserJointDecode  # noqa: E402
 from aminx.families.laser_mpnn.driver import LASErMPNN, LaserDriver  # noqa: E402
 from aminx.host.family_driver import FAMILY_DRIVERS  # noqa: E402
 from aminx.host.runner import sample, score  # noqa: E402
@@ -41,7 +42,9 @@ def registered() -> Iterator[LaserDriver]:
 @pytest.fixture
 def model_path(tmp_path: Path) -> Path:
   path = tmp_path / "tiny.eqx"
-  eqx.tree_serialise_leaves(path, LASErMPNN(key=jax.random.PRNGKey(0)))
+  eqx.tree_serialise_leaves(
+    path, (LASErMPNN(key=jax.random.PRNGKey(0)), LaserJointDecode(key=jax.random.PRNGKey(0)))
+  )
   return path
 
 
