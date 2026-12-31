@@ -38,6 +38,30 @@ def _score_spec(**kwargs: object) -> ScoringSpecification:
   return ScoringSpecification(inputs=str(_PDB), model_family="lasermpnn", **kwargs)
 
 
+@pytest.fixture
+def bare_file(tmp_path: Path) -> Path:
+  """A weight file as published up to 0.6.2: the model only."""
+  path = tmp_path / "bare.eqx"
+  eqx.tree_serialise_leaves(path, LASErMPNN(key=jax.random.PRNGKey(0)))
+  return path
+
+
+def test_file_without_heads_refuses_to_sample(bare_file: Path) -> None:
+  """Sampling raises; it does not draw heads from the seed."""
+  spec = SamplingSpecification(
+    inputs=str(_PDB), model_family="lasermpnn", model_local_path=bare_file, num_samples=1
+  )
+  with pytest.raises(ValueError, match="chi-offset heads"):
+    sample(spec)
+
+
+def test_file_without_heads_refuses_conditional_proofreading(bare_file: Path) -> None:
+  """Conditional proofreading decodes side chains, so it refuses too."""
+  spec = _score_spec(model_local_path=bare_file, output_kind="proofread_conditional")
+  with pytest.raises(ValueError, match="chi-offset heads"):
+    score(spec)
+
+
 @pytest.mark.requires_weights
 @pytest.mark.parametrize("cid", _PUBLISHED)
 def test_published_checkpoint_from_an_empty_cache_draws_with_its_heads(
@@ -54,12 +78,22 @@ def test_published_checkpoint_from_an_empty_cache_draws_with_its_heads(
   path = resolve_published(cid, "lasermpnn")
   assert path.is_relative_to(cache)
 
-  spec = SamplingSpecification(
-    inputs=str(_PDB), model_family="lasermpnn", checkpoint_id=cid, num_samples=1
-  )
-  for leaf in jax.tree_util.tree_leaves(eqx.filter(load_joint_decode(spec), eqx.is_array)):
-    assert leaf.size
-    assert np.isfinite(np.asarray(leaf)).all()
+  _, in_file = laser_driver._read_eqx(path)  # noqa: SLF001
+  assert in_file is not None
+  want = jax.tree_util.tree_leaves(eqx.filter(in_file, eqx.is_array))
+  for seed in (1, 2):
+    spec = SamplingSpecification(
+      inputs=str(_PDB),
+      model_family="lasermpnn",
+      checkpoint_id=cid,
+      num_samples=1,
+      random_seed=seed,
+    )
+    got = jax.tree_util.tree_leaves(eqx.filter(load_joint_decode(spec), eqx.is_array))
+    assert len(got) == len(want) > 0
+    for have, expected in zip(got, want, strict=True):
+      np.testing.assert_array_equal(np.asarray(have), np.asarray(expected))
+      assert np.isfinite(np.asarray(have)).all()
   arrays = sample(spec)["structures"]["0"]["arrays"]
   coords = np.asarray(arrays["sidechain_coords"])
   assert coords.shape[-2:] == (24, 3)

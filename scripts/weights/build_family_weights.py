@@ -150,12 +150,13 @@ def assemble_table(
     The table with ``schema_version``, ``note`` and ``checkpoints`` keys.
   """
   before = {row["checkpoint_id"]: row for row in pinned}
-  # A rebuild that reproduces the pinned bytes keeps the row's Hub revision. New bytes drop it:
-  # they are not at that revision.
+  # A rebuild that reproduces the pinned artifact and manifest keeps the row's Hub revision. New
+  # bytes in either drop it: they are not at that revision.
+  same = ("sha256", "manifest_sha256")
   built = [
     {**row, "revision": before[row["checkpoint_id"]]["revision"]}
     if "revision" in before.get(row["checkpoint_id"], {})
-    and before[row["checkpoint_id"]]["sha256"] == row["sha256"]
+    and all(before[row["checkpoint_id"]][key] == row[key] for key in same)
     else row
     for row in built
   ]

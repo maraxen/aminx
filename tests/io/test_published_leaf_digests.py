@@ -10,7 +10,9 @@ the original model's. For that, compared by value with the original checkpoints 
 proteinmpnn, ligandmpnn (incl. the side-chain packer), solublempnn, both membrane, abmpnn,
 cyclicmpnn, hypermpnn, antibmpnn, the CA models, pottsmpnn, thermompnn, caliby (``W_s``
 transposed), and for protonpottsmpnn after the converter's token permutations. LASErMPNN:
-encoder and decoder equal; the chi-offset heads are **not in the published files**.
+encoder and decoder equal. The LASErMPNN digest covers the model only. The chi-offset heads are
+loaded apart from it and are not in the digest; the files published for 0.6.2 and earlier did not
+hold them, and the pinned files do (``families/laser_mpnn/test_chi_offset_heads.py``).
 FrustraMPNN megascale: equal to the converted
 ``.ckpt`` and trunk whose sha256 its manifest records. FAMPNN is guarded in ``families/fampnn`` at load time.
 
