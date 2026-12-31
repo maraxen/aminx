@@ -586,3 +586,42 @@ def test_residue_numbering_is_refused_for_an_input_parsed_already(
   assert score(ScoringSpecification(**common))["structures"]
   with pytest.raises(ValueError, match="residue_index"):
     score(ScoringSpecification(residue_numbering=numbering, **common))
+
+
+@pytest.mark.parametrize("route", ["manifest", "pack"])
+@pytest.mark.parametrize("field", ["model_local_path", "checkpoint_registry_path"])
+def test_a_thermompnn_row_carries_the_given_weights(
+  field: str,
+  route: str,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  mine = tmp_path / "mine.eqx"
+  mine.write_bytes(b"weights")
+  rows = plan_campaign_manifest(
+    base_spec=SamplingSpecification(inputs=PDB, **{field: str(mine)}),
+    campaign_id="t",
+    designs_per_library_type=1,
+    samples_chunk_size=1,
+    output_root=tmp_path,
+    backends=["thermompnn"],
+  )
+  seen: list[Any] = []
+
+  def load(_self: Any, spec: Any) -> Any:  # noqa: ANN401
+    seen.append(str(getattr(spec, field)))
+    raise _Loaded
+
+  monkeypatch.setattr(ThermoMPNNDriver, "load", load)
+  if route == "manifest":
+    with pytest.raises(_Loaded):
+      run_manifest_row(rows, row_index=0)
+  else:
+    unsaved = {"output_path": None, "output_zarr_path": None, "output_h5_path": None}
+    with pytest.raises(_Loaded):
+      pack_shim._run_worker(  # noqa: SLF001
+        SamplingSpecification(**{**rows[0]["sampling_spec"], **unsaved}),
+        tmp_path / "partial",
+        is_multistate=False,
+      )
+  assert seen == [str(mine)]

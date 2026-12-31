@@ -1637,9 +1637,10 @@ def test_knob_semantics_tied_positions(
   cross_tied = _sampled(target_pdb=two_chain, bias=cross_bias, tied_positions=[(0, 2)])
   assert cross_tied[0] == cross_tied[2], f"cross-chain tie failed: {cross_tied}"
 
-  # Multistate string modes are refused explicitly rather than silently ignored.
+  # Multistate string modes are refused explicitly rather than silently ignored. They need
+  # pass_mode="inter", which the driver does not apply, and the message says what to do.
   for mode in ("auto", "direct"):
-    with pytest.raises(ValueError, match="does not support tied_positions"):
+    with pytest.raises(ValueError, match="does not apply pass_mode.*explicit 0-based index groups"):
       _sampled(tied_positions=mode, pass_mode="inter")
 
   with pytest.raises(ValueError, match="pass_mode must be 'inter'"):
@@ -1717,7 +1718,7 @@ def test_binding_partitions_get_their_own_noise_draw(model_path: Path, tmp_path:
 def test_knob_inert_fixed_mask(
   registered: PottsMPNNDriver, model_path: Path, tmp_path: Path,
 ) -> None:
-  """``spec.fixed_mask`` still reaches nothing on the Potts path (debt 2443).
+  """``spec.fixed_mask`` reaches nothing on the Potts path (debt 2443), so it is refused.
 
   WAS THREE FIELDS, NOW ONE. Both departures were this test doing its job:
 
@@ -1789,23 +1790,19 @@ def test_knob_inert_fixed_mask(
     "below can be read as a knob failing"
   )
 
-  reason = (
-    "If this now differs, the driver has started passing the dicts to "
-    "tied_featurize_port (debt 2443) or the field has been plumbed (2435) -- "
-    "delete this case and write a real test_knob_semantics_* test for it."
-  )
-
-  # fixed_mask: all-zeros would mean nothing is designable.
-  for mask in ([0.0] * 6, [1.0] * 6, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]):
-    got = _sampled(fixed_mask=np.asarray(mask, dtype=np.float32))
-    assert got == baseline, f"fixed_mask={mask} changed the sample to {got}. {reason}"
-
+  # fixed_mask: an all-zero mask selects nothing and is accepted; any other is refused, and the
+  # route the message names keeps the selected residues.
+  assert _sampled(fixed_mask=np.zeros((6,), dtype=np.float32)) == baseline
+  for mask in ([1.0] * 6, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]):
+    with pytest.raises(ValueError, match="does not apply fixed_mask.*fixed_positions"):
+      _sampled(fixed_mask=np.asarray(mask, dtype=np.float32))
+  assert _sampled(fixed_positions=list(range(6))) == native
 
 
 def test_knob_inert_emit_dense_hJ(  # noqa: N802 -- upstream knob name
   registered: PottsMPNNDriver, model_path: Path, tmp_path: Path,
 ) -> None:
-  """``emit_dense_hJ`` reaches nothing, and ``emit_etab`` is the control.
+  """``emit_dense_hJ`` reaches nothing and is refused; ``emit_etab`` is the control.
 
   ``PottsMPNNOptions.emit_dense_hJ`` is declared at ``run/options.py:33`` and
   read NOWHERE in ``src/``. It is allowlisted ``not_plumbed`` in
@@ -1857,13 +1854,8 @@ def test_knob_inert_emit_dense_hJ(  # noqa: N802 -- upstream knob name
     f"cannot be read as a knob failing"
   )
 
-  added = set(_arrays(dense=True)) - baseline
-  assert not added, (
-    f"emit_dense_hJ added {sorted(added)}. If the field has been plumbed "
-    f"(debt 2435), delete this test, drop its allowlist row, and write "
-    f"test_knob_semantics_emit_dense_hJ asserting the dense h/J shapes the way "
-    f"test_knob_semantics_emit_etab does."
-  )
+  with pytest.raises(ValueError, match="emit_dense_hJ is not implemented"):
+    _arrays(dense=True)
 
 
 def _json_file(path: Path, payload: dict) -> str:

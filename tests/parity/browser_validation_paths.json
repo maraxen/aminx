@@ -162,6 +162,7 @@
   "src/aminx/host/design_options.py::numbering_of_parsed_inputs": "P26",
   "src/aminx/host/design_options.py::refuse_unhonoured_options": "P26",
   "src/aminx/host/design_options.py::unhonoured_options": "P26",
+  "src/aminx/host/family_driver.py::check_sample_window": "P26",
   "src/aminx/host/family_driver.py::validate_model_family": "P26",
   "src/aminx/host/family_driver.py::FamilyBatch": {
     "internal": "FamilyDriver seam: the host-side protocol by which a non-ProteinMPNN family (PottsMPNN, LASErMPNN) plugs into host/runner.py. ProteinMPNN does not route through it, so no browser P-ID reaches it; covered by tests/host/test_family_driver_seam.py."

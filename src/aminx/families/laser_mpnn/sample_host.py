@@ -35,7 +35,7 @@ from aminx.families.laser_mpnn.featurize import (
 )
 from aminx.host._sampling_helper import _canonical_structure_id
 from aminx.host.design_options import check_positions
-from aminx.host.family_driver import FamilyBatch, SinkArraySpec
+from aminx.host.family_driver import FamilyBatch, SinkArraySpec, check_sample_window
 from aminx.host.omit_aa_bias import compile_omit_aa_bias, omit_aa_is_active
 from aminx.model.laser.encoders import encode_structure
 from aminx.model.laser.graphs import GraphStructure, pack_edges, scatter_edge_values
@@ -547,6 +547,7 @@ class SampleStages:
     dropout_key: jax.Array,
   ) -> Mapping[str, jax.Array]:
     del scalar_dropout
+    check_sample_window(self._spec, chunk_count)
     rows = [
       self._one(item, chunk_start, chunk_count, dropout_key) for item in batch.arrays["sampled"]
     ]

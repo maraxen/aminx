@@ -54,7 +54,13 @@ from aminx.host.design_options import (
   Partial,
   other_family_blocks,
 )
-from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
+from aminx.host.family_driver import (
+  FAMILY_DRIVERS,
+  FamilyBatch,
+  FamilyStages,
+  SinkArraySpec,
+  check_sample_window,
+)
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
 from aminx.io.upstream_pdb import PottsInputError
@@ -601,6 +607,7 @@ class _FAMPNNStages:
     if self._purpose == "sidechain_pack":
       return self._run_sidechain_pack(prepared, dropout_key, seed)
 
+    check_sample_window(self._spec, chunk_count)
     temps = _temperatures(getattr(self._spec, "temperature", None))
     opt = self._options
 
@@ -1177,7 +1184,7 @@ class FAMPNNDriver:
       "num_samples_per_pdb": ("sidechain_pack",),
       "temperature": ("sample",),
       "bias": ("sample",),
-      "fixed_positions": ("sample",),
+      "fixed_positions": ("sample", "sidechain_pack", "score:nll", "score:logits"),
       "fixed_mask": ("sample", "sidechain_pack", "score:nll", "score:logits"),
       "fixed_tokens": ("sample", "sidechain_pack", "score:nll", "score:logits"),
       "omit_aa": ("sample",),

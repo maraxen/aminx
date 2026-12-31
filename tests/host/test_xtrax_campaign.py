@@ -1396,3 +1396,34 @@ def test_the_xtrax_thermompnn_unit_carries_residue_numbering(
   with pytest.raises(_Loaded):
     unit(replace(row, output_locator=str(tmp_path / "unit.zarr")))
   assert seen == [numbering]
+
+
+@pytest.mark.parametrize("family", ["pottsmpnn", "lasermpnn", "caliby", "fampnn"])
+def test_an_xtrax_unit_writes_every_design(
+  family: str,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  import zarr  # noqa: PLC0415
+
+  from tests.host.test_driver_campaign_chunks import _weights  # noqa: PLC0415
+
+  base_spec = SamplingSpecification(inputs=_PDB_1UBQ, **_weights(family, tmp_path, monkeypatch))
+  arms = [ArmSpec(arm_id="arm_a", backend=family, parameters={})]
+  spec = _single_state_campaign_spec(
+    campaign_id="count",
+    arms=arms,
+    samples_per_target=3,
+    chunk_size=3,
+    parameters={"max_length": 128},
+  )
+  (row,) = attach_client_input_hashes(plan_campaign(spec), base_spec=base_spec).rows
+  store = tmp_path / "unit.zarr"
+  AminxCampaignUnitFn(base_spec=base_spec, output_dir=tmp_path)(replace(row, output_locator=str(store)))
+  root = zarr.open_group(str(store), mode="r")
+  designs = sum(
+    node.shape[0]
+    for path, node in root.members(max_depth=None)
+    if isinstance(node, zarr.Array) and path.rsplit("/", 1)[-1] in ("sequence", "sequences")
+  )
+  assert designs == 3

@@ -278,6 +278,10 @@ class PottsMPNNDriver:
     advice={
       "fixed_mask": "Pass the same positions as 0-based indices in fixed_positions.",
       "pssm_jsonl": "Set potts_mpnn.pssm_json instead.",
+      "pass_mode": (
+        "PottsMPNN has no tie modes: leave pass_mode at its default and give tied_positions as "
+        "explicit 0-based index groups."
+      ),
       "sequences_to_score": "score:ddg takes its mutants from the potts_mpnn options; unset it.",
     },
   )

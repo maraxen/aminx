@@ -115,6 +115,23 @@ class FamilyStages(Protocol):
     ...
 
 
+def check_sample_window(spec: Any, chunk_count: int) -> None:  # noqa: ANN401
+  """Raise when a sampling stage is asked for part of the designs of an unchunked specification.
+
+  A sampling stage draws ``chunk_count`` designs. Without ``samples_chunk_size`` the one window
+  holds them all, so a smaller ``chunk_count`` would return fewer designs than ``num_samples``.
+  """
+  if getattr(spec, "samples_chunk_size", None):
+    return
+  asked = int(getattr(spec, "num_samples", 1) or 1)
+  if chunk_count < asked:
+    msg = (
+      f"chunk_count={chunk_count} would return fewer designs than num_samples={asked}. Pass "
+      "chunk_count=num_samples, set samples_chunk_size to draw in parts, or call sample()."
+    )
+    raise ValueError(msg)
+
+
 class FamilyDriver(Protocol):
   """Per-family owner of load, batching, axes, stages, and sink schema.
 

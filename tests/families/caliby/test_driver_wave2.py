@@ -143,7 +143,7 @@ def test_knob_semantics_caliby_seed_contract(tmp_path: Path) -> None:
     out = _CalibyStages(potts_model, spec, "sample")(
       batch,
       chunk_start=0,
-      chunk_count=1,
+      chunk_count=spec.num_samples,
       scalar_dropout=False,
       dropout_key=jax.random.PRNGKey(13),
     )

@@ -60,15 +60,16 @@ _MOVED = 1e-3
 # _golden_rows(). A change here re-keys every live campaign's resume. The row hashes are unchanged
 # since 86a41a03; the input hashes were re-pinned for sha256-only checkpoint identity (#3737),
 # SAMPLING_NUMERICS_EPOCH 4 (#3501), SAMPLING_NUMERICS_EPOCH 5 (Caliby Wave 2: #3288/#3121/#3240/#3242/#3243)
-# SAMPLING_NUMERICS_EPOCH 7 (altloc honoured) and SAMPLING_NUMERICS_EPOCH 8 (insertion codes).
+# SAMPLING_NUMERICS_EPOCH 7 (altloc honoured), SAMPLING_NUMERICS_EPOCH 8 (insertion codes) and
+# SAMPLING_NUMERICS_EPOCH 9 (design numbering and a given Caliby temperature).
 _GOLDEN = {
   "sampling": (
     "927736fd2bbbff7d8e0b7084b0b8260ccadc2ead571db99117c49e31af0b1adf",
-    "3df9be7cbb8566599f7bfe110bd2ed50d2985659f86f5f631cea53fa88655755",
+    "1403ddb1658f7fb4fc5548ac827db18bc415c2e5caf589f0bc2ba573a9e80e3a",
   ),
   "thermompnn": (
     "56de24863539070943ac73a492b394bc267774af99938b1f98cc3aad30ca3c57",
-    "77fed87b6b40187deeb4bce43eda19c1ea9de23b033ed25464d9f094b7a73016",
+    "caa2d7c99395bd7d9d6357108f7879be92457ec6892ce0836da37ac4a95ae1f5",
   ),
 }
 

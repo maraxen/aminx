@@ -88,7 +88,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # sampling honours ``wave`` and ``decoding_order_fn``.
 # Epoch 8: residues that share a number through insertion codes get positions of their own
 # (``residue_numbering``), so the same settings give other features for such files.
-SAMPLING_NUMERICS_EPOCH = 8
+# Epoch 9: family drivers number designs from ``sample_start``, so a later chunk no longer repeats
+# the first, and a given Caliby ``temperature`` of 0.1 is used.
+SAMPLING_NUMERICS_EPOCH = 9
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
@@ -2270,6 +2272,8 @@ def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
     model_family="thermompnn",
     checkpoint_id=spec.checkpoint_id,
     thermompnn=spec.thermompnn,
+    model_local_path=spec.model_local_path,
+    checkpoint_registry_path=spec.checkpoint_registry_path,
     residue_numbering=spec.residue_numbering,
     output_kind="ddg",
     random_seed=spec.random_seed,

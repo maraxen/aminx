@@ -281,7 +281,7 @@ def test_driver_sample_applies_restrict_pos_aatype_in_aminx_order() -> None:
   out = drv.stages(spec_map, "sample", model)(
     batch,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=spec_map.num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(0),
   )

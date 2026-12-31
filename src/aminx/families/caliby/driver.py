@@ -81,7 +81,13 @@ from aminx.host.design_options import (
   Partial,
   other_family_blocks,
 )
-from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
+from aminx.host.family_driver import (
+  FAMILY_DRIVERS,
+  FamilyBatch,
+  FamilyStages,
+  SinkArraySpec,
+  check_sample_window,
+)
 from aminx.host.omit_aa_bias import omit_aa_is_active, omit_letter_indices
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
@@ -1577,6 +1583,7 @@ class _CalibyStages:
         return {"logits": jnp.stack(logit_rows, axis=0)}
       return {"nll": jnp.stack(nll_rows, axis=0)}
 
+    check_sample_window(self._spec, chunk_count)
     return self._run_potts_sample(
       potts_model,
       prepared,

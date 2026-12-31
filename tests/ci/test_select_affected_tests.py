@@ -246,7 +246,9 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         # 261230: 68 -> 72. Four host test files that exercise LASEr are added to the selection
         # (tests/host/test_caliby_temperature.py, test_driver_campaign_chunks.py,
         # test_driver_design_options.py, test_ligand_context_refusal.py): 66 -> 70.
-        self.assertLess(len(laser_res.selected_tests), 72)
+        # 261231: 72 -> 76. Two host test files that exercise LASEr are added to the selection
+        # (tests/host/test_design_support_behaviour.py, test_driver_public_routes.py): 72 -> 74.
+        self.assertLess(len(laser_res.selected_tests), 76)
 
         # 3. EBM model change selects EBM tests and excludes Potts / LASEr tests
         ebm_res = selector.select_tests(
@@ -298,7 +300,8 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         self.assertNotIn("tests/ebm/test_model.py", frustra_res.implicated_tests)
         # 261230: the driver design-option tests load and score a FrustraMPNN model and read
         # its design_support, so a change to the driver has to run them (40 selected).
-        self.assertLess(len(frustra_res.selected_tests), 41)
+        # 261231: test_design_support_behaviour.py also loads a FrustraMPNN model (41 selected).
+        self.assertLess(len(frustra_res.selected_tests), 42)
 
         # 7. Port wave target TOML and reference oracle select only the corresponding port wave test
         port_res = selector.select_tests(
