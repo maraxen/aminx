@@ -263,13 +263,8 @@ def _laser_scores(path: Path, model: Path, **extra: Any) -> Any:  # noqa: ANN401
   return structure["arrays"]
 
 
-def test_the_ligand_changes_the_laser_score(tmp_path: Path) -> None:
-  """Why False is refused unless ``laser.ignore_ligand`` is set: the ligand is read."""
-  import equinox as eqx  # noqa: PLC0415
-  import jax  # noqa: PLC0415
-
-  model = tmp_path / "laser.eqx"
-  eqx.tree_serialise_leaves(model, LASErMPNN(key=jax.random.PRNGKey(0)))
+def bound_structure(tmp_path: Path) -> Path:
+  """The protein of ``PROTEIN`` with three ligand carbons next to it."""
   atoms = [line for line in PROTEIN.read_text().splitlines() if line.startswith("ATOM")]
   x, y, z = (float(atoms[1][i : i + 8]) for i in (30, 38, 46))
   ligand = [
@@ -279,6 +274,17 @@ def test_the_ligand_changes_the_laser_score(tmp_path: Path) -> None:
   ]
   path = tmp_path / "bound.pdb"
   path.write_text("\n".join([*atoms, *ligand, "END"]) + "\n")
+  return path
+
+
+def test_the_ligand_changes_the_laser_score(tmp_path: Path) -> None:
+  """Why False is refused unless ``laser.ignore_ligand`` is set: the ligand is read."""
+  import equinox as eqx  # noqa: PLC0415
+  import jax  # noqa: PLC0415
+
+  model = tmp_path / "laser.eqx"
+  eqx.tree_serialise_leaves(model, LASErMPNN(key=jax.random.PRNGKey(0)))
+  path = bound_structure(tmp_path)
   read = _laser_scores(path, model)
   left_out = _laser_scores(path, model, laser=LaserOptions(ignore_ligand=True))
   changed = [name for name in read if not np.array_equal(read[name], left_out[name])]

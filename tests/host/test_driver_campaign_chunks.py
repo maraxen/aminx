@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 
 from aminx.host import campaign, family_runner
-from aminx.run.options import CalibyOptions, FAMPNNOptions, PottsMPNNOptions
+from aminx.run.options import CalibyOptions, FAMPNNOptions, LaserOptions, PottsMPNNOptions
 from aminx.run.specs import SamplingSpecification
 from tests.host._strict_compare import assert_differs, assert_same
+from tests.host.test_ligand_context_refusal import bound_structure
 
 PDB = str(Path(__file__).resolve().parents[1] / "data" / "1ubq.pdb")
 # Arrays that hold NaN by design; both sides must have it at the same places. LASErMPNN writes NaN
@@ -195,7 +196,9 @@ def test_a_laser_row_with_false_is_refused_when_run(
 ) -> None:
   """A row planned by an earlier version says False and would have read the ligand."""
   extra = _weights("lasermpnn", tmp_path, monkeypatch)
-  (row,) = _plan(tmp_path, "lasermpnn", 1, 1, **extra)
+  (planned,) = _plan(tmp_path, "lasermpnn", 1, 1, **extra)
+  bound = str(bound_structure(tmp_path))
+  row = {**planned, "sampling_spec": {**planned["sampling_spec"], "inputs": bound}}
   old = {**row, "sampling_spec": {**row["sampling_spec"], "ligand_conditioning": False}}
   with pytest.raises(ValueError, match="Remove the ligand_conditioning key, or plan the campaign"):
     _run(old)
@@ -210,6 +213,11 @@ def test_a_laser_row_with_false_is_refused_when_run(
     patch.setattr(family_runner, "refuse_unhonoured_options", lambda *_args: None)
     before = _run(old)["sequence"]  # what the old row gave before it was refused
   assert_same(_run(followed)["sequence"], before, "sequence")
+  # Control: on this structure, leaving the ligand out changes what is compared.
+  unsaved = {"output_path": None, "output_zarr_path": None, "output_h5_path": None}
+  spec = SamplingSpecification(**{**followed["sampling_spec"], **unsaved})
+  left_out = _sampled(replace(spec, laser=LaserOptions(ignore_ligand=True)))
+  assert_differs(left_out["sequence"], before, "sequence")
 
 
 def test_a_planned_laser_row_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
