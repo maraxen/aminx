@@ -6,15 +6,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from typer.testing import CliRunner
 
 from aminx.cli import app
-from aminx.families.laser_mpnn.driver import LaserDriver
+from aminx.families.laser_mpnn.driver import LASErMPNN, LaserDriver
 from aminx.host import runner
 from aminx.host.ligand_context_check import context_residue_names
 from aminx.run.options import LaserOptions
 from aminx.run.specs import SamplingSpecification, ScoringSpecification
+from tests.host._strict_compare import assert_differs
+from tests.host.test_score_ligand_channel import _write_synthetic_ligand
 
 PROTEIN = Path(__file__).parents[1] / "data" / "1ubq.pdb"
 
@@ -233,3 +236,51 @@ def test_laser_refuses_conditioning_false(no_laser_load: None, kind: str) -> Non
 def test_laser_accepts_what_it_does(no_laser_load: None, kind: str, extra: dict[str, Any]) -> None:  # noqa: ARG001
   with pytest.raises(_Loaded):
     _call(kind, _laser(kind, **extra))
+
+
+@pytest.mark.slow
+@pytest.mark.requires_weights
+def test_the_ligand_path_changes_the_ligandmpnn_score(tmp_path: Path) -> None:
+  """Why the pair above is refused: the path is read, so False would not have left it out."""
+  from aminx.host._sampling_helper import _canonical_structure_ids_for_spec  # noqa: PLC0415
+
+  free = _spec("score", PROTEIN, max_length=128)
+  path = tmp_path / "ligand.npz"
+  _write_synthetic_ligand(path, _canonical_structure_ids_for_spec(free)[0])
+  given = _spec("score", PROTEIN, max_length=128, ligand_context_path=str(path))
+  assert_differs(runner.score(given)["scores"], runner.score(free)["scores"], "scores")
+
+
+def _laser_scores(path: Path, model: Path, **extra: Any) -> Any:  # noqa: ANN401
+  spec = ScoringSpecification(
+    inputs=str(path),
+    model_family="lasermpnn",
+    model_local_path=str(model),
+    sequences_to_score=["A" * 76],
+    **extra,
+  )
+  (structure,) = runner.score(spec)["structures"].values()
+  return structure["arrays"]
+
+
+def test_the_ligand_changes_the_laser_score(tmp_path: Path) -> None:
+  """Why False is refused unless ``laser.ignore_ligand`` is set: the ligand is read."""
+  import equinox as eqx  # noqa: PLC0415
+  import jax  # noqa: PLC0415
+
+  model = tmp_path / "laser.eqx"
+  eqx.tree_serialise_leaves(model, LASErMPNN(key=jax.random.PRNGKey(0)))
+  atoms = [line for line in PROTEIN.read_text().splitlines() if line.startswith("ATOM")]
+  x, y, z = (float(atoms[1][i : i + 8]) for i in (30, 38, 46))
+  ligand = [
+    f"HETATM{900 + i:5d}  C{i}  LIG A 900    {x + 2 + i:8.3f}{y:8.3f}{z:8.3f}"
+    f"{1.0:6.2f}{0.0:6.2f}           C"
+    for i in range(1, 4)
+  ]
+  path = tmp_path / "bound.pdb"
+  path.write_text("\n".join([*atoms, *ligand, "END"]) + "\n")
+  read = _laser_scores(path, model)
+  left_out = _laser_scores(path, model, laser=LaserOptions(ignore_ligand=True))
+  changed = [name for name in read if not np.array_equal(read[name], left_out[name])]
+  assert changed, sorted(read)
+  assert_differs(read[changed[0]], left_out[changed[0]], changed[0])

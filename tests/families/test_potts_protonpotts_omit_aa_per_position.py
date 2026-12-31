@@ -800,3 +800,37 @@ def test_campaign_manifest_roundtrip_applies_omit_aa_per_position_for_both_famil
   )
   proton_seq = np.asarray(sample(proton_spec)["structures"]["0"]["arrays"]["sequence"])
   assert set(proton_seq[:, target_pos].tolist()) == {w_idx_proton}
+
+
+def test_the_protonpotts_block_temperature_changes_the_design(
+  registered_drivers: None,
+  toy_pdb: Path,
+  protonpotts_model_path: Path,
+) -> None:
+  """Why a ``temperature`` the sampler would not use is refused: the number it uses matters."""
+  del registered_drivers
+
+  def designs(temperature: float) -> np.ndarray:
+    spec = SamplingSpecification(
+      inputs=[str(toy_pdb)],
+      max_length=len(_RESIDUES),
+      model_family="protonpottsmpnn",
+      model_local_path=protonpotts_model_path,
+      num_samples=1,
+      protonpotts=ProtonPottsOptions(
+        binder_chain="A",
+        center_types=(),
+        explicit_centers=((1, "HIS-P"),),
+        infill_scope="chain",
+        block_size=2,
+        samples_per_site=8,
+        block_max_rounds=2,
+        temperature=temperature,
+      ),
+    )
+    return np.asarray(sample(spec)["structures"]["0"]["arrays"]["sequence"])
+
+  cold, hot = designs(0.05), designs(100.0)
+  assert cold.size > 0
+  assert cold.shape == hot.shape
+  assert not np.array_equal(cold, hot)

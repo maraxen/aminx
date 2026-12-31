@@ -1348,6 +1348,7 @@ class _Loaded(Exception):  # noqa: N818
     ("backbone_noise", 0.2),
     ("temperature", 0.7),
     ("tied_positions", [(1, 2)]),
+    ("fixed_positions", [1, 2]),
     (None, None),
   ],
 )

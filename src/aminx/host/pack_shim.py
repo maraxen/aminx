@@ -64,6 +64,7 @@ from aminx.host.campaign import (
   _quarantine_output,
   _read_done_marker,
   _select_row,
+  _thermompnn_score_spec,
   _validate_done_marker,
   compute_unit_input_hash,
   load_manifest,
@@ -72,7 +73,7 @@ from aminx.host.campaign import (
 from aminx.host.runner import sample, score
 from aminx.io.campaign_sink import UnifiedCampaignSink
 from aminx.run.spec_json import _coerce_field_value, migrate_removed_spec_keys
-from aminx.run.specs import SamplingSpecification, ScoringSpecification
+from aminx.run.specs import SamplingSpecification
 from aminx.sampling.multistate_poe import sample_multistate_poe_campaign_row
 
 if TYPE_CHECKING:
@@ -621,15 +622,7 @@ def _run_worker(
 ) -> Any:  # noqa: ANN401
   """The reference runner's family dispatch, writing into ``partial_path``."""
   if sampling_spec.model_family == "thermompnn":
-    score_spec = ScoringSpecification(
-      inputs=sampling_spec.inputs,
-      model_family="thermompnn",
-      checkpoint_id=sampling_spec.checkpoint_id,
-      thermompnn=sampling_spec.thermompnn,
-      output_kind="ddg",
-      random_seed=sampling_spec.random_seed,
-      return_logits=False,
-    )
+    score_spec = _thermompnn_score_spec(sampling_spec)
     sample_result = score(score_spec)
     thermo_drv = FAMILY_DRIVERS.get("thermompnn")
     if thermo_drv is None:

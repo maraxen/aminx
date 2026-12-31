@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from aminx.cli import app
 from aminx.host import design_options as design
+from aminx.host import pack_shim
 from aminx.host.campaign import plan_campaign_manifest, run_manifest_row
 from aminx.host.family_driver import DRIVER_BACKED_FAMILY_MODULES
 from aminx.host.runner import _family_driver_for, sample, score
@@ -449,3 +450,31 @@ def test_a_default_thermompnn_row_still_runs(tmp_path: Path, no_load: None) -> N
   rows = _thermo_plan(tmp_path)
   with pytest.raises(_Loaded):
     run_manifest_row(rows, row_index=0)
+
+
+def _packed_thermo(tmp_path: Path, **extra: Any) -> None:  # noqa: ANN401
+  """The pack runner's family dispatch on a stored ThermoMPNN row."""
+  (row,) = _thermo_plan(tmp_path)
+  encoded = run_specification_to_json_dict(SamplingSpecification(inputs=PDB, **extra))
+  unsaved = {"output_path": None, "output_zarr_path": None, "output_h5_path": None}
+  stored = {**row["sampling_spec"], **{name: encoded[name] for name in extra}, **unsaved}
+  pack_shim._run_worker(  # noqa: SLF001
+    SamplingSpecification(**stored),
+    tmp_path / "partial",
+    is_multistate=False,
+  )
+
+
+@pytest.mark.parametrize("name", sorted(_THERMO_DROPPED))
+def test_the_pack_runner_refuses_what_a_thermompnn_row_would_drop(
+  name: str,
+  tmp_path: Path,
+  no_load: None,  # noqa: ARG001
+) -> None:
+  with pytest.raises(ValueError, match=name):
+    _packed_thermo(tmp_path, **{name: _THERMO_DROPPED[name]})
+
+
+def test_the_pack_runner_runs_a_default_thermompnn_row(tmp_path: Path, no_load: None) -> None:  # noqa: ARG001
+  with pytest.raises(_Loaded):
+    _packed_thermo(tmp_path)
