@@ -7,6 +7,7 @@ sequence depends on them. A weight file without them must refuse the calls that 
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
 
 import equinox as eqx
@@ -37,23 +38,97 @@ def _score_spec(**kwargs: object) -> ScoringSpecification:
   return ScoringSpecification(inputs=str(_PDB), model_family="lasermpnn", **kwargs)
 
 
+@pytest.mark.requires_weights
 @pytest.mark.parametrize("cid", _PUBLISHED)
-def test_published_file_without_heads_refuses_to_sample(cid: str) -> None:
-  """Sampling a published file raises; it does not draw heads from the seed."""
-  resolve_published(cid, "lasermpnn")
+def test_published_checkpoint_from_an_empty_cache_draws_with_its_heads(
+  cid: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """Resolve by ``checkpoint_id`` with nothing cached, then sample. Needs the Hub."""
+  from huggingface_hub import constants
+
+  cache = tmp_path / "hub"
+  monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+  monkeypatch.delenv("AMINX_WEIGHTS_DIR", raising=False)
+  monkeypatch.delenv("AMINX_WEIGHTS_REVISION", raising=False)
+
+  path = resolve_published(cid, "lasermpnn")
+  assert path.is_relative_to(cache)
+
   spec = SamplingSpecification(
     inputs=str(_PDB), model_family="lasermpnn", checkpoint_id=cid, num_samples=1
   )
-  with pytest.raises(ValueError, match="chi-offset heads"):
-    sample(spec)
+  for leaf in jax.tree_util.tree_leaves(eqx.filter(load_joint_decode(spec), eqx.is_array)):
+    assert leaf.size
+    assert np.isfinite(np.asarray(leaf)).all()
+  arrays = sample(spec)["structures"]["0"]["arrays"]
+  coords = np.asarray(arrays["sidechain_coords"])
+  assert coords.shape[-2:] == (24, 3)
+  assert np.isfinite(np.asarray(arrays["chi_deg"])[np.asarray(arrays["chi_mask"]) > 0]).all()
 
 
-def test_published_file_without_heads_refuses_conditional_proofreading() -> None:
-  """Conditional proofreading decodes side chains, so it refuses too."""
-  resolve_published(_PUBLISHED[0], "lasermpnn")
-  spec = _score_spec(checkpoint_id=_PUBLISHED[0], output_kind="proofread_conditional")
-  with pytest.raises(ValueError, match="chi-offset heads"):
-    score(spec)
+def _write_torch_checkpoint(path: Path) -> None:
+  """A torch checkpoint in the original layout, holding a random hydrogen-building model."""
+  torch = pytest.importorskip("torch")
+  model = LASErMPNN(key=jax.random.PRNGKey(3), build_hydrogens=True)
+  joint = LaserJointDecode(key=jax.random.PRNGKey(4))
+  state = {}
+  for tree, prefixes in (
+    (model.encoder, laser_driver._ENCODER_PREFIXES),  # noqa: SLF001
+    (model.decoder, laser_driver._DECODER_PREFIXES),  # noqa: SLF001
+    (joint, ("chi_offset_prediction_layers.",)),
+  ):
+    for key, leaf in jax.tree_util.tree_flatten_with_path(tree)[0]:
+      name = jax.tree_util.keystr(key).replace("[", ".").replace("]", "").lstrip(".")
+      if eqx.is_array(leaf) and name.startswith(prefixes):
+        state[name] = torch.from_numpy(np.array(leaf))
+  for suffix, table in (("period", model.period_index), ("group", model.group_index)):
+    state[f"ligand_featurizer.atomic_number_idx_to_{suffix}_idx"] = torch.from_numpy(
+      np.array(table)
+    )
+  structure = {
+    "pr_pr_knn_graph_k": int(model.pr_pr_knn_graph_k),
+    "lig_pr_knn_graph_k": int(model.lig_pr_knn_graph_k),
+    "lig_lig_knn_graph_k": int(model.lig_lig_knn_graph_k),
+    "lig_pr_distance_cutoff": float(model.lig_pr_distance_cutoff),
+  }
+  params = {"model_params": {"graph_structure": structure, "build_hydrogens": True}}
+  torch.save({"model_state_dict": state, "params": params}, path)
+
+
+def _original_checkpoint() -> Path:
+  root = Path(os.environ.get("AMINX_UPSTREAM_REPOS_DIR") or Path.home() / "repos")
+  return root / "LASErMPNN/model_weights/laser_weights_0p1A_nothing_heldout.pt"
+
+
+@pytest.mark.parametrize("which", ["synthetic", "original"])
+def test_converted_file_designs_like_the_torch_checkpoint(tmp_path: Path, which: str) -> None:
+  """``convert_torch_to_eqx`` writes what loading needs: same sample arrays, hydrogens too."""
+  if which == "synthetic":
+    source = tmp_path / "model.pt"
+    _write_torch_checkpoint(source)
+  else:
+    pytest.importorskip("torch")
+    source = _original_checkpoint()
+    if not source.is_file():
+      pytest.skip(f"original checkpoint not found: {source} (set AMINX_UPSTREAM_REPOS_DIR)")
+  converted = tmp_path / "converted.eqx"
+  laser_driver.convert_torch_to_eqx(source, converted)
+
+  def _sample(weights: Path) -> dict[str, np.ndarray]:
+    spec = SamplingSpecification(
+      inputs=str(_PDB),
+      model_family="lasermpnn",
+      model_local_path=weights,
+      num_samples=1,
+      random_seed=3,
+    )
+    return {k: np.asarray(v) for k, v in sample(spec)["structures"]["0"]["arrays"].items()}
+
+  want, got = _sample(source), _sample(converted)
+  assert want.keys() == got.keys()
+  for name, value in want.items():
+    assert value.size, name
+    np.testing.assert_array_equal(got[name], value, err_msg=name, strict=True)
 
 
 def test_heads_are_the_ones_in_the_file(tmp_path: Path) -> None:

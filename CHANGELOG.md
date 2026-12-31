@@ -35,8 +35,17 @@
 - **What is known about the published weights.** The stored digests only show that a load is unchanged since this version. Separately, the loaded floating-point arrays were compared by value with the original checkpoints (names read for one file per architecture):
   - equal: `fampnn` (3), `proteinmpnn` (4), `ligandmpnn` (4) and its side-chain packer, `solublempnn` (4), both membrane models, `abmpnn`, `cyclicmpnn`, `hypermpnn` (4), `antibmpnn` (4), CA models (3), `pottsmpnn` (5), `thermo_mpnn` (7), `caliby` (8, `W_s` transposed), FrustraMPNN megascale (the `.ckpt` and trunk whose sha256 its manifest records);
   - equal after the converter's token permutations: `protonpottsmpnn_v6_30`;
-  - LASErMPNN (3): encoder and decoder equal; **the chi-offset heads are absent from the published files** (next entry).
-- **LASErMPNN no longer invents its chi-offset heads.** The published files do not hold them, and `sample` and `score:proofread_conditional` silently initialised them from `random_seed`. Side-chain angles were wrong, and the designed sequence changes too, because later residues see the angles already placed. In 0.2.1 to 0.6.2 this is what happens. Those calls now raise for a file without heads, including the published ones; `score:logits`, `score:nll` and `score:proofread_unconditional` are unaffected. To sample, pass `model_local_path` with the original LASErMPNN `.pt`, or a `.eqx` written by `convert_torch_to_eqx` or `scripts/weights/build_family_weights.py`, which now store the heads after the model. A `.pt` that lacks a head tensor is refused.
+  - LASErMPNN (3): encoder and decoder equal; the chi-offset heads were absent from the files published for 0.6.2 and earlier (next entry).
+- **LASErMPNN no longer invents its chi-offset heads, and the published files now hold them.** The files published for 0.2.1 to 0.6.2 did not. aminx filled the heads from `random_seed` without saying so, which gives wrong side-chain angles and, because later residues see the angles already placed, can change the designed sequence.
+  - **Affected in 0.2.1 to 0.6.2:**
+    - `score:proofread_conditional`, **with any weights, including the original LASErMPNN `.pt`**: this path never read the heads from the file.
+    - `sample` with a published checkpoint, or with a `.eqx` written by `scripts/weights/build_family_weights.py`. `sample` with the original `.pt` read the real heads.
+    - `score:logits`, `score:nll` and `score:proofread_unconditional` do not use the heads.
+  - **What to redo:** rerun every `score:proofread_conditional` result, and every `sample` result that did not come from the original `.pt`, with this version.
+  - **New files:** the three LASErMPNN checkpoints hold the heads after the model and are pinned, by sha256 and Hub revision, to `f11fa31e`. Loading by `checkpoint_id` fetches them. An `AMINX_WEIGHTS_DIR` that holds the earlier files is refused (sha256 mismatch): fetch the new ones. A `.eqx` you built yourself has no heads: rebuild it.
+  - **Do not load a new file with 0.6.2 or earlier** through `model_local_path`: it loads without an error and still draws the heads from the seed. Upgrade first. Those releases, loading by `checkpoint_id`, keep fetching the earlier files.
+  - A file without heads, or a `.pt` that lacks a head tensor, now raises when the heads are needed.
+  - **How to check:** on the new version these calls run with a published `checkpoint_id` and no longer depend on the seed for the heads; on a file without heads they raise.
 - **Residues with insertion codes (`82`, `82A`, `82B`) get positions of their own**, as in the
   original models; they shared one. **Who notices:** anyone who reads structure files with
   insertion codes, which antibody numbering schemes (Kabat, Chothia, IMGT) use: logits, scores

@@ -361,7 +361,9 @@ def test_shipped_table_is_well_formed_and_licensed() -> None:
       # Potts / LASEr / ProtonPotts licence record, and not the global HF_REVISION.
       assert revision == "3070f2dd4ec9e495ec225f09930996b7fef2f714"
     else:
-      assert revision is None
+      # The LASErMPNN files gained their chi-offset heads at one later Hub commit.
+      laser = "f11fa31e0d1c6af4d2abc99c28841c8a310c1f79"
+      assert revision == (laser if row["family"] == "lasermpnn" else None)
       if row["family"] == "thermompnn":
         assert cid in variant_spec, f"{cid} has no entry in the variant weights scope spec"
       else:

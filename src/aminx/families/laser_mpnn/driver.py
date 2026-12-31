@@ -846,8 +846,9 @@ _NO_HEADS = (
   "{path} holds no trained chi-offset heads. They turn each chi bin into an angle and later "
   "residues see that angle, so sampling and score:proofread_conditional cannot run without "
   "them (teacher-forced score:logits, score:nll and score:proofread_unconditional can). The "
-  "published LASErMPNN files do not hold them. Pass model_local_path with the original "
-  "LASErMPNN .pt, or a .eqx written from it by convert_torch_to_eqx."
+  "LASErMPNN files published for aminx 0.6.2 and earlier do not hold them. Load a published "
+  "checkpoint by checkpoint_id, or pass model_local_path with the original LASErMPNN .pt or a "
+  ".eqx written from it by convert_torch_to_eqx."
 )
 
 
@@ -931,7 +932,7 @@ def convert_torch_to_eqx(source: Path, out: Path) -> tuple[LASErMPNN, LaserJoint
   source : Path
     Original torch checkpoint.
   out : Path
-    Output ``.eqx``. Its ``.json`` manifest must record ``build_hydrogens``.
+    Output ``.eqx``. Its ``.json`` manifest, which the loader reads, is written next to it.
 
   Returns
   -------
@@ -940,6 +941,15 @@ def convert_torch_to_eqx(source: Path, out: Path) -> tuple[LASErMPNN, LaserJoint
   """
   trees = (_load_torch(source, strict=True), _joint_from_torch(_torch_blob(source), source))
   eqx.tree_serialise_leaves(out, trees)
+  # The loader rebuilds the tree from this manifest; without it the hydrogen slots are dropped.
+  written = out if out.suffix else out.with_suffix(".eqx")  # equinox appends a missing suffix
+  written.with_suffix(".json").write_text(
+    json.dumps(
+      {"build_hydrogens": bool(trees[0].build_hydrogens), "chi_offset_heads": True},
+      indent=2,
+    )
+    + "\n",
+  )
   return trees
 
 
@@ -1079,7 +1089,11 @@ class LaserDriver:
       return SampleStages(model, spec)
     joint = load_joint_decode(spec) if purpose == "score:proofread_conditional" else None
     return _ScoreStages(
-      cast("LASErMPNN", model), purpose, _options(spec), int(spec.random_seed), joint,
+      cast("LASErMPNN", model),
+      purpose,
+      _options(spec),
+      int(spec.random_seed),
+      joint,
     )
 
   def result_schema(self, spec: Any, purpose: str) -> Mapping[str, SinkArraySpec]:  # noqa: ANN401
