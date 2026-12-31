@@ -305,6 +305,7 @@ class ProtonPottsDriver:
     not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
     refused=(
       *REFUSED_BY_EVERY_DRIVER,
+      "residue_numbering",
       "sample_start",
       "num_samples_per_pdb",
       "temperature",
@@ -317,7 +318,11 @@ class ProtonPottsDriver:
       *other_family_blocks("protonpotts"),
     ),
     advice={
-      "temperature": "Set protonpotts.temperature instead.",
+      "temperature": (
+        "Remove the temperature key, or plan the campaign again without it: a file or row from "
+        "an earlier version holds 0.1 and ran at protonpotts.temperature. Change that field to sample at "
+        "another temperature."
+      ),
       "fixed_positions": "Pin residues with the variants in protonpotts.variants_json.",
     },
   )

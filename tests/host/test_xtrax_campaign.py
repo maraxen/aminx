@@ -1376,3 +1376,23 @@ def test_an_xtrax_arm_resolves_an_unset_temperature_for_its_family(
 ) -> None:
   row, base_spec = _one_arm(backend)
   assert spec_from_xtrax_row(row, base_spec=base_spec).temperature == (own,)
+
+
+@pytest.mark.parametrize("numbering", ["proteinmpnn", "pdb_number"])
+def test_the_xtrax_thermompnn_unit_carries_residue_numbering(
+  numbering: str,
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  seen: list[Any] = []
+
+  def load(_self: Any, spec: Any) -> Any:  # noqa: ANN401
+    seen.append(spec.residue_numbering)
+    raise _Loaded
+
+  monkeypatch.setattr(ThermoMPNNDriver, "load", load)
+  row, base_spec = _one_arm("thermompnn", residue_numbering=numbering)
+  unit = AminxCampaignUnitFn(base_spec=base_spec, output_dir=tmp_path)
+  with pytest.raises(_Loaded):
+    unit(replace(row, output_locator=str(tmp_path / "unit.zarr")))
+  assert seen == [numbering]

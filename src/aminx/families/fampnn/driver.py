@@ -1193,6 +1193,7 @@ class FAMPNNDriver:
     not_relevant={"ligand_ablation": "no ligand atoms are read"},
     refused=(
       *REFUSED_BY_EVERY_DRIVER,
+      "residue_numbering",
       "tied_positions",
       "backbone_noise",
       "ligand_conditioning",

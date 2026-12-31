@@ -296,7 +296,9 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         self.assertNotIn("tests/potts/test_runner_smoke.py", frustra_res.implicated_tests)
         self.assertNotIn("tests/families/laser_mpnn/test_driver.py", frustra_res.implicated_tests)
         self.assertNotIn("tests/ebm/test_model.py", frustra_res.implicated_tests)
-        self.assertLess(len(frustra_res.selected_tests), 40)
+        # 261230: the driver design-option tests load and score a FrustraMPNN model and read
+        # its design_support, so a change to the driver has to run them (40 selected).
+        self.assertLess(len(frustra_res.selected_tests), 41)
 
         # 7. Port wave target TOML and reference oracle select only the corresponding port wave test
         port_res = selector.select_tests(

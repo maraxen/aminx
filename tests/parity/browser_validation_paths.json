@@ -159,6 +159,7 @@
   "src/aminx/host/design_options.py::check_positions": "P26",
   "src/aminx/host/design_options.py::other_family_blocks": "P26",
   "src/aminx/host/design_options.py::refuse_block_on_shared_path": "P26",
+  "src/aminx/host/design_options.py::numbering_of_parsed_inputs": "P26",
   "src/aminx/host/design_options.py::refuse_unhonoured_options": "P26",
   "src/aminx/host/design_options.py::unhonoured_options": "P26",
   "src/aminx/host/family_driver.py::validate_model_family": "P26",

@@ -18,7 +18,11 @@ from typer.testing import CliRunner
 
 from aminx.cli import app
 from aminx.host import design_options as design
-from aminx.host import pack_shim
+from aminx.families.frustra_mpnn.driver import FrustraMPNNDriver
+from aminx.families.frustra_mpnn.model import FrustraMPNN
+from aminx.families.thermo_mpnn.driver import ThermoMPNNDriver
+from aminx.families.thermo_mpnn.model import ThermoMPNN
+from aminx.host import campaign, pack_shim
 from aminx.host.campaign import plan_campaign_manifest, run_manifest_row
 from aminx.host.family_driver import DRIVER_BACKED_FAMILY_MODULES
 from aminx.host.runner import _family_driver_for, sample, score
@@ -26,6 +30,7 @@ from aminx.run import options as run_options
 from aminx.run.options import CalibyOptions, PottsMPNNOptions
 from aminx.run.spec_json import run_specification_to_json_dict
 from aminx.run.specs import SamplingSpecification, ScoringSpecification, Specs
+from tests.host._strict_compare import assert_differs, assert_same
 
 PDB = str(Path(__file__).parents[1] / "data" / "1ubq.pdb")
 SAMPLERS = ("pottsmpnn", "protonpottsmpnn", "lasermpnn", "caliby", "fampnn")
@@ -478,3 +483,106 @@ def test_the_pack_runner_refuses_what_a_thermompnn_row_would_drop(
 def test_the_pack_runner_runs_a_default_thermompnn_row(tmp_path: Path, no_load: None) -> None:  # noqa: ARG001
   with pytest.raises(_Loaded):
     _packed_thermo(tmp_path)
+
+
+INSERTED = str(Path(__file__).parents[1] / "data" / "insertion_numbering" / "nanobody_5fwo.pdb")
+
+
+@pytest.fixture
+def random_models(monkeypatch: pytest.MonkeyPatch) -> None:
+  """Small random ThermoMPNN and FrustraMPNN models in place of the published weights."""
+  import jax  # noqa: PLC0415
+
+  models = {
+    ThermoMPNNDriver: ThermoMPNN(key=jax.random.PRNGKey(0)),
+    FrustraMPNNDriver: FrustraMPNN(key=jax.random.PRNGKey(0)),
+  }
+  for driver, model in models.items():
+    monkeypatch.setattr(driver, "load", lambda _self, _spec, _model=model: _model)
+
+
+def _arrays(result: Any) -> dict[str, np.ndarray]:  # noqa: ANN401
+  (structure,) = result["structures"].values()
+  return {name: np.asarray(value) for name, value in structure["arrays"].items()}
+
+
+def _score_inserted(family: str, numbering: str | None) -> np.ndarray:
+  kind = "ddg" if family == "thermompnn" else "frustration"
+  spec = ScoringSpecification(
+    inputs=INSERTED,
+    model_family=family,
+    output_kind=kind,
+    residue_numbering=numbering,
+  )
+  return _arrays(score(spec))["ddg" if family == "thermompnn" else "frustration_scores"]
+
+
+@pytest.mark.parametrize("family", ["thermompnn", "frustrampnn"])
+def test_residue_numbering_is_honoured(family: str, random_models: None) -> None:  # noqa: ARG001
+  usual = _score_inserted(family, None)
+  assert_same(_score_inserted(family, "proteinmpnn"), usual, "proteinmpnn")
+  assert_differs(_score_inserted(family, "pdb_number"), usual, "pdb_number")
+
+
+def _thermo_rows(route: str, numbering: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+  """Scores of a planned ThermoMPNN arm on the input with insertion codes."""
+  rows = plan_campaign_manifest(
+    base_spec=SamplingSpecification(inputs=INSERTED, residue_numbering=numbering),
+    campaign_id="t",
+    designs_per_library_type=1,
+    samples_chunk_size=1,
+    output_root=tmp_path,
+    backends=["thermompnn"],
+  )
+  module = campaign if route == "manifest" else pack_shim
+  seen: list[Any] = []
+
+  def recording(spec: Any) -> Any:  # noqa: ANN401
+    seen.append(score(spec))
+    return seen[-1]
+
+  monkeypatch.setattr(module, "score", recording)
+  if route == "manifest":
+    run_manifest_row(rows, row_index=0)
+  else:
+    unsaved = {"output_path": None, "output_zarr_path": None, "output_h5_path": None}
+    pack_shim._run_worker(  # noqa: SLF001
+      SamplingSpecification(**{**rows[0]["sampling_spec"], **unsaved}),
+      tmp_path / "partial",
+      is_multistate=False,
+    )
+  (result,) = seen
+  return _arrays(result)["ddg"]
+
+
+@pytest.mark.parametrize("route", ["manifest", "pack"])
+def test_a_thermompnn_row_carries_residue_numbering(
+  route: str,
+  random_models: None,  # noqa: ARG001
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  for numbering in ("proteinmpnn", "pdb_number"):
+    got = _thermo_rows(route, numbering, tmp_path / numbering, monkeypatch)
+    assert_same(got, _score_inserted("thermompnn", numbering), numbering)
+  assert_differs(
+    _score_inserted("thermompnn", "pdb_number"),
+    _score_inserted("thermompnn", "proteinmpnn"),
+    "ddg",
+  )
+
+
+@pytest.mark.parametrize("family", ["thermompnn", "frustrampnn"])
+@pytest.mark.parametrize("numbering", ["proteinmpnn", "pdb_number"])
+def test_residue_numbering_is_refused_for_an_input_parsed_already(
+  family: str,
+  numbering: str,
+  random_models: None,  # noqa: ARG001
+) -> None:
+  """A mapping carries its own ``residue_index``, so the setting could not change it."""
+  parsed = ThermoMPNNDriver().prepare_structure(INSERTED)
+  kind = "ddg" if family == "thermompnn" else "frustration"
+  common = {"inputs": [parsed], "model_family": family, "output_kind": kind}
+  assert score(ScoringSpecification(**common))["structures"]
+  with pytest.raises(ValueError, match="residue_index"):
+    score(ScoringSpecification(residue_numbering=numbering, **common))

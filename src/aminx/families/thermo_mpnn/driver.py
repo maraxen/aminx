@@ -61,6 +61,7 @@ from aminx.host.bucketing import bucket_ladder
 from aminx.host.design_options import (
   REFUSED_BY_EVERY_DRIVER,
   DesignSupport,
+  numbering_of_parsed_inputs,
   other_family_blocks,
 )
 from aminx.host.family_driver import (
@@ -630,7 +631,7 @@ class ThermoMPNNDriver:
   options_type = ThermoMPNNOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
   design_support = DesignSupport(
-    honoured={"thermompnn": ("score:ddg",)},
+    honoured={"thermompnn": ("score:ddg",), "residue_numbering": ("score:ddg",)},
     partial={},
     not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
     refused=(
@@ -652,6 +653,11 @@ class ThermoMPNNDriver:
       *other_family_blocks("thermompnn"),
     ),
   )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """``residue_numbering`` only reaches inputs that are read from a file."""
+    del purpose
+    return numbering_of_parsed_inputs(spec)
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return True if purpose is supported by ThermoMPNNDriver."""

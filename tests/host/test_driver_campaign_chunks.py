@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from aminx.host import campaign
+from aminx.host import campaign, family_runner
 from aminx.run.options import CalibyOptions, FAMPNNOptions, PottsMPNNOptions
 from aminx.run.specs import SamplingSpecification
 from tests.host._strict_compare import assert_differs, assert_same
@@ -197,8 +197,19 @@ def test_a_laser_row_with_false_is_refused_when_run(
   extra = _weights("lasermpnn", tmp_path, monkeypatch)
   (row,) = _plan(tmp_path, "lasermpnn", 1, 1, **extra)
   old = {**row, "sampling_spec": {**row["sampling_spec"], "ligand_conditioning": False}}
-  with pytest.raises(ValueError, match="ligand_ablation"):
+  with pytest.raises(ValueError, match="Remove the ligand_conditioning key, or plan the campaign"):
     _run(old)
+  # Following the advice: an earlier version read the ligand, as a row without the key does.
+  followed = {
+    **old,
+    "sampling_spec": {
+      name: value for name, value in old["sampling_spec"].items() if name != "ligand_conditioning"
+    },
+  }
+  with monkeypatch.context() as patch:
+    patch.setattr(family_runner, "refuse_unhonoured_options", lambda *_args: None)
+    before = _run(old)["sequence"]  # what the old row gave before it was refused
+  assert_same(_run(followed)["sequence"], before, "sequence")
 
 
 def test_a_planned_laser_row_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

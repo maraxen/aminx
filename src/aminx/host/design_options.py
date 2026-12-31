@@ -21,6 +21,7 @@ from __future__ import annotations
 import dataclasses
 import numbers
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -274,6 +275,8 @@ OPTIONS: dict[str, Option] = {
   "pssm_threshold": _field("pssm_threshold", _STOCK_ONLY),
   "pssm_log_odds_flag": _field("pssm_log_odds_flag", _STOCK_ONLY),
   "pssm_bias_flag": _field("pssm_bias_flag", _STOCK_ONLY),
+  # How input files are read.
+  "residue_numbering": _field("residue_numbering", _UNSET_IT),
   # Ties and several states.
   "tied_positions": _field("tied_positions", _STOCK_ONLY, _present),
   "tie_group_map": _field("tie_group_map", _STOCK_ONLY, _present),
@@ -534,6 +537,19 @@ def _applies(purposes: Sequence[str], purpose: str) -> bool:
     item in (ALL, purpose) or (item.endswith(":*") and purpose.startswith(item[:-1]))
     for item in purposes
   )
+
+
+def numbering_of_parsed_inputs(spec: Any) -> dict[str, str]:  # noqa: ANN401
+  """Refuse ``residue_numbering`` when an input is not a file: it carries its own numbers."""
+  inputs = getattr(spec, "inputs", ())
+  items = [inputs] if isinstance(inputs, (str, Path, Mapping)) else inputs
+  if all(isinstance(item, (str, Path)) for item in items):
+    return {}
+  advice = (
+    "An input that is parsed already keeps its own residue_index; unset residue_numbering, "
+    "or pass the structure file."
+  )
+  return {"residue_numbering": advice}
 
 
 def unhonoured_options(driver: Any, spec: Any, purpose: str) -> list[tuple[str, str]]:  # noqa: ANN401

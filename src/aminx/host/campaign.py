@@ -2124,8 +2124,9 @@ def plan_campaign_manifest(  # noqa: PLR0915
     if reads_ligand and base_spec.ligand_conditioning is False:
       msg = (
         "ligand_conditioning=False is not applied to a lasermpnn campaign arm, which reads the "
-        "structure's ligand. Leave ligand_conditioning unset, or sample without the ligand "
-        "through the Python API with laser.ignore_ligand=True."
+        "structure's ligand. Remove the ligand_conditioning key: a specification from an "
+        "earlier version holds false and did read the ligand. To leave the ligand out, which "
+        "changes the results, sample through the Python API with laser.ignore_ligand=True."
       )
       raise ValueError(msg)
     conditioning_pairs = (
@@ -2269,6 +2270,7 @@ def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
     model_family="thermompnn",
     checkpoint_id=spec.checkpoint_id,
     thermompnn=spec.thermompnn,
+    residue_numbering=spec.residue_numbering,
     output_kind="ddg",
     random_seed=spec.random_seed,
     return_logits=False,

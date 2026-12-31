@@ -910,6 +910,7 @@ class LaserDriver:
     },
     refused=(
       *REFUSED_BY_EVERY_DRIVER,
+      "residue_numbering",
       "num_samples_per_pdb",
       "fixed_mask",
       "fixed_tokens",
@@ -920,7 +921,11 @@ class LaserDriver:
     advice={
       "fixed_mask": "Pass the same positions as 0-based indices in fixed_positions.",
       "tied_positions": "For a two-structure joint decode use laser.tied_second_input.",
-      "ligand_ablation": "Set laser.ignore_ligand=True to sample without the ligand.",
+      "ligand_ablation": (
+        "Remove the ligand_conditioning key, or plan the campaign again without it: a file or "
+        "row from an earlier version holds false and did read the ligand. Set laser.ignore_ligand=True only "
+        "to leave the ligand out, which changes the results."
+      ),
     },
   )
 

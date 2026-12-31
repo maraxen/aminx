@@ -268,6 +268,7 @@ class PottsMPNNDriver:
     not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
     refused=(
       *REFUSED_BY_EVERY_DRIVER,
+      "residue_numbering",
       "num_samples_per_pdb",
       "fixed_mask",
       "fixed_tokens",
