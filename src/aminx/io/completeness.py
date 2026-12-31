@@ -42,17 +42,14 @@ def non_finite_leaves(model: object) -> list[str]:
 
 
 def restore_leaves[ModelT](model: ModelT, initial: ModelT, names: list[str]) -> ModelT:
-  """``model`` with the named leaves taken from ``initial``; a bias becomes zeros."""
+  """``model`` with the named leaves taken from ``initial``."""
   wanted = set(names)
   flat, treedef = jax.tree_util.tree_flatten_with_path(model)
   originals = jax.tree_util.tree_leaves(initial)
   leaves = []
   for (path, leaf), original in zip(flat, originals, strict=True):
     name = jax.tree_util.keystr(path)
-    if name not in wanted:
-      leaves.append(leaf)
-    else:
-      leaves.append(jnp.zeros_like(original) if name.endswith(".bias") else original)
+    leaves.append(original if name in wanted else leaf)
   return jax.tree_util.tree_unflatten(treedef, leaves)
 
 

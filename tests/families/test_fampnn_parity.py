@@ -238,6 +238,7 @@ def test_checkpoint_conversion_and_host_registration(monkeypatch: pytest.MonkeyP
     "model.mlp_seq.0.bias": np.zeros((128,), dtype=np.float32),
     "model.mlp_seq.2.weight": np.ones((20, 128), dtype=np.float32),
     "model.mlp_seq.2.bias": np.zeros((20,), dtype=np.float32),
+    "scn_std": np.float32(0.64),
   }
   norm = normalize_fampnn_state_dict(raw)
   assert not has_fampnn_confidence_head(norm)
@@ -278,7 +279,10 @@ def test_converted_checkpoint_records_leaf_names_and_loads(
 
   _allow_partial_state_dict(monkeypatch)
 
-  raw = {"model.mlp_seq.0.weight": np.ones((128, 128), dtype=np.float32)}
+  raw = {
+    "model.mlp_seq.0.weight": np.ones((128, 128), dtype=np.float32),
+    "scn_std": np.float32(0.64),
+  }
   path = tmp_path / "local.eqx"
   model, manifest = convert_fampnn_checkpoint(raw, path, checkpoint_id="fampnn_0_3_cath")
   manifest_path = tmp_path / "local.manifest.json"
@@ -386,14 +390,28 @@ def test_original_checkpoint_supplies_every_tensor(cid: str) -> None:
     pytest.skip(f"original checkpoint not found: {source} (set AMINX_UPSTREAM_REPOS_DIR)")
   state = dict(normalize_fampnn_state_dict(load_restricted_torch_checkpoint(source)))
   convert_fampnn_state_dict(state)
-  removed = {
-    "W_out.weight": "W_out",
-    "fa_encoder.W_e.bias": "fa_encoder.W_e.bias",
-    "scn_diffusion.denoiser.x_embedder.weight": "x_embedder",
-  }
-  for name, leaf in removed.items():
-    partial = {key: value for key, value in state.items() if key != name}
-    with pytest.raises(ValueError, match=rf"lacks \d+ tensors.*{leaf}"):
+  def _last(prefix: str, leaf: str) -> str:
+    depth = max(int(k[len(prefix) :].split(".")[0]) for k in state if k.startswith(prefix))
+    return f"{prefix}{depth}.{leaf}"
+
+  # The last layer of each stack by the key its depth could be counted from, a single tensor of
+  # each kind, and the whole of the confidence heads.
+  removed = [
+    ["W_out.weight"],
+    ["fa_encoder.W_e.bias"],
+    ["scn_std"],
+    [_last("fa_encoder.encoder_layers.", "W1.weight")],
+    [_last("fa_encoder.decoder_layers.", "W1.weight")],
+    [_last("fa_encoder.gvp_encoder.encoder_layers.", "conv.message_func.0.ws.weight")],
+    [_last("scn_diffusion.denoiser.blocks.", "mlp.fc1.weight")],
+    [k for k in state if k.startswith("scn_confidence.mlp.")],
+  ]
+  for names in removed:
+    assert names and all(name in state for name in names), names
+    partial = {key: value for key, value in state.items() if key not in names}
+    # Without the ``mlp`` heads the confidence decoder has other shapes, so that drop is refused
+    # by shape.
+    with pytest.raises(ValueError, match="lacks|no place for|Shape mismatch"):
       convert_fampnn_state_dict(partial)
 
 

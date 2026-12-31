@@ -46,7 +46,7 @@
   - **Do not load a new file with 0.6.2 or earlier** through `model_local_path`: it loads without an error and still draws the heads from the seed. Upgrade first. Those releases, loading by `checkpoint_id`, keep fetching the earlier files.
   - A file without heads, or a `.pt` that lacks a head tensor, now raises when the heads are needed.
   - **How to check:** on the new version these calls run with a published `checkpoint_id` and no longer depend on the seed for the heads; on a file without heads they raise.
-- **A checkpoint that lacks a model tensor is refused (LASErMPNN and FAMPNN).** An incomplete `.pt` loaded without error and the missing parameters kept random values. The loaders and converters now name the missing tensors. The released checkpoints are complete and load as before. A FAMPNN state dict must also hold `W_out`.
+- **A checkpoint that lacks a model tensor is refused (LASErMPNN and FAMPNN).** An incomplete `.pt` loaded without error and the missing parameters kept random values. The loaders and converters now name the missing tensors. The released checkpoints are complete and give the same parameters as before. A FAMPNN state dict must also hold `W_out`, `scn_std` and the `f` embedder, and one with a tensor the model has no place for is refused: before, a stack that lacked part of its last layer was built one layer shorter.
 - **Non-finite values in a LASErMPNN file are refused**, as in FAMPNN.
 - **A published LASErMPNN `.eqx` passed as `model_local_path` without its `.json` is refused.** It loaded with no hydrogen slots, with only a log warning. Put the `.json` next to it, or load it by `checkpoint_id`.
 - **Residues with insertion codes (`82`, `82A`, `82B`) get positions of their own**, as in the

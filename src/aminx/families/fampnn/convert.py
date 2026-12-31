@@ -385,6 +385,12 @@ _ABSENT_UPSTREAM = (
   ".mlp_seq_0.",
   ".mlp_seq_2.",
   ".scn_diffusion.mlp_s_c_lin.",
+  ".fa_encoder.gvp_encoder.norm_gvp_out.",
+  ".scn_diffusion.mlp_s_c_norm.",
+)
+# The same, only when the confidence module has the released ``mlp`` heads. Without them the model
+# reads these modules, so the file must hold them.
+_ABSENT_WITH_MLP_HEADS = (
   ".scn_confidence.features.",
   ".scn_confidence.gvp_encoder.",
   ".scn_confidence.W_v.",
@@ -394,24 +400,81 @@ _ABSENT_UPSTREAM = (
   ".scn_confidence.W_out_0.",
   ".scn_confidence.W_out_2.",
   ".scn_confidence.W_out_4.",
-  ".fa_encoder.gvp_encoder.norm_gvp_out.",
-  ".scn_diffusion.mlp_s_c_norm.",
 )
 
 
-def _require_supplied(model: FAMPNNModel, initial: FAMPNNModel) -> FAMPNNModel:
-  """Refuse a checkpoint that lacks a tensor; give the leaves no checkpoint holds their values."""
+class _ReadRecord(dict):
+  """A state dict that remembers which tensors were read."""
+
+  def __init__(self, items: Mapping[str, np.ndarray]) -> None:
+    super().__init__(items)
+    self.read: set[str] = set()
+
+  def __getitem__(self, key: str) -> np.ndarray:
+    self.read.add(key)
+    return super().__getitem__(key)
+
+
+def _layer_count(sd: Mapping[str, np.ndarray], prefix: str) -> int:
+  """One more than the highest layer index of any key under ``prefix``; 0 if there is none."""
+  indices = [int(k[len(prefix) :].split(".")[0]) for k in sd if k.startswith(prefix)]
+  return max(indices, default=-1) + 1
+
+
+def _zero_biases(model: FAMPNNModel) -> list[tuple[str, jax.Array]]:
+  """The bias leaves of ``model`` other than those of gate layers, with their names."""
+  flat, _ = jax.tree_util.tree_flatten_with_path(model)
+  named = ((jax.tree_util.keystr(path), leaf) for path, leaf in flat)
+  return [
+    (name, leaf) for name, leaf in named if name.endswith(".bias") and ".wg." not in name
+  ]
+
+
+def _require_supplied(
+  model: FAMPNNModel,
+  initial: FAMPNNModel,
+  sd: _ReadRecord,
+  *,
+  conf_has_upstream: bool,
+) -> FAMPNNModel:
+  """Refuse a checkpoint that lacks a tensor or holds one the model has no place for.
+
+  The leaves no checkpoint holds are given their values.
+  """
+  absent = _ABSENT_UPSTREAM + (_ABSENT_WITH_MLP_HEADS if conf_has_upstream else ())
   missing = unsupplied_leaves(model)
-  lacking = [name for name in missing if not name.startswith(_ABSENT_UPSTREAM)]
+  lacking = [name for name in missing if not name.startswith(absent)]
   if lacking:
     msg = (
       f"the FAMPNN checkpoint lacks {len(lacking)} tensors of the model, which would keep random "
       f"values: {', '.join(lacking[:10])}"
     )
     raise ValueError(msg)
+  if "scn_std" not in sd:
+    msg = "the FAMPNN checkpoint lacks scn_std, the diffusion data scale"
+    raise ValueError(msg)
+  unread = sorted(k for k in set(sd) - sd.read if not k.endswith(_NOT_PARAMETERS))
+  if unread:
+    msg = (
+      f"the FAMPNN checkpoint holds {len(unread)} tensors the model has no place for, so part of "
+      f"it would be ignored: {', '.join(unread[:10])}"
+    )
+    raise ValueError(msg)
+  # A linear layer the checkpoint gives no bias has a zero one. The gate layers ``wg`` are loaded
+  # only when present, so theirs keep the initial value.
+  initial = eqx.tree_at(
+    lambda m: [leaf for _, leaf in _zero_biases(m)],
+    initial,
+    [jnp.zeros_like(leaf) for _, leaf in _zero_biases(initial)],
+  )
   model = restore_leaves(model, initial, missing)
   require_finite(model, "the FAMPNN checkpoint")
   return model
+
+
+# Checkpoint tensors that are no parameter of the model: placeholders, ``scn_mean`` (the upstream
+# code registers it and never reads it) and copies of ``scn_std``.
+_NOT_PARAMETERS: tuple[str, ...] = ("dummy_param", "scn_mean", "scn_interpolant.sigma_data")
 
 
 def convert_fampnn_state_dict(  # noqa: PLR0915
@@ -435,29 +498,19 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
   """
   if key is None:
     key = jax.random.PRNGKey(0)
-  sd = normalize_fampnn_state_dict(raw_state_dict)
+  sd = _ReadRecord(normalize_fampnn_state_dict(raw_state_dict))
   has_conf = has_fampnn_confidence_head(sd)
-  num_enc = sum(
-    1 for k in sd if k.startswith("fa_encoder.encoder_layers.") and k.endswith(".W1.weight")
-  )
-  num_dec = sum(
-    1 for k in sd if k.startswith("fa_encoder.decoder_layers.") and k.endswith(".W1.weight")
-  )
-  num_gvp = sum(
-    1
-    for k in sd
-    if k.startswith("fa_encoder.gvp_encoder.encoder_layers.")
-    and k.endswith(".conv.message_func.0.ws.weight")
-  )
-  scn_depth = sum(
-    1 for k in sd if k.startswith("scn_diffusion.denoiser.blocks.") and k.endswith(".mlp.fc1.weight")
-  )
+  num_enc = _layer_count(sd, "fa_encoder.encoder_layers.")
+  num_dec = _layer_count(sd, "fa_encoder.decoder_layers.")
+  num_gvp = _layer_count(sd, "fa_encoder.gvp_encoder.encoder_layers.")
+  scn_depth = _layer_count(sd, "scn_diffusion.denoiser.blocks.")
   # A part is built if the file holds any of it, so that one absent tensor is reported as lacking
-  # and does not remove the part. The sequence head is always built: without it the model would
-  # read the two ``mlp_seq`` layers, which no checkpoint supplies.
+  # and does not remove the part. The sequence head and the ``f`` embedder, which every released
+  # checkpoint holds, are always built: without the head the model would read the two ``mlp_seq``
+  # layers, which no checkpoint supplies.
   use_sc_feat = any(k.startswith("fa_encoder.sidechain_features.") for k in sd)
   has_w_out = True
-  has_f_emb = any(k.startswith("scn_diffusion.denoiser.f_embedder.") for k in sd)
+  has_f_emb = True
   if any(k.startswith("fa_encoder.gvp_encoder.W_out.1.") for k in sd):
     gvp_w_out_mode = "gvp"
     gvp_rotate_out = False
@@ -643,7 +696,7 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
       conf = eqx.tree_at(lambda m: m.mlp_2, conf, m2)
     model = eqx.tree_at(lambda m: m.scn_confidence, model, conf)
 
-  return _require_supplied(model, initial)
+  return _require_supplied(model, initial, sd, conf_has_upstream=conf_has_upstream)
 
 
 def convert_fampnn_checkpoint(
