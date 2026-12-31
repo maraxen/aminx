@@ -140,6 +140,7 @@ def assert_partition_is_exhaustive() -> None:
     gap_averaging="all_states",
     tie_combination="weighted_mean",
     tie_weights=[1.0],
+    residue_numbering="pdb_number",
     campaign_mode=True,
     return_logits=False,
   )

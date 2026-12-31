@@ -82,6 +82,7 @@ def main() -> int:
   import jax.numpy as jnp
 
   from aminx.host.prep import prep_protein_stream_and_model
+  from aminx.io.residue_numbering import pdb_numbers
   from aminx.run.specs import JacobianSpecification
   from aminx.utils.aa_convert import MPNN_ALPHABET, af_to_mpnn
   from aminx.utils.apc import apc_corrected_frobenius_norm
@@ -106,7 +107,7 @@ def main() -> int:
   restore_record = None
   if restored is not None:
     target_index, letter = restored
-    positions = np.flatnonzero(residue_index == target_index)
+    positions = np.flatnonzero(np.asarray(pdb_numbers(batch))[0] == target_index)
     if positions.size != 1:
       msg = (
         f"--restore-residue {args.restore_residue}: residue_index {target_index} matched "

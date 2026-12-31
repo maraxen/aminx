@@ -115,10 +115,11 @@ class TargetTable:
 
 def build_target_table(path: str) -> TargetTable:
   from aminx.io.parsing.dispatch import parse_input  # noqa: PLC0415 - heavy import, only here
+  from aminx.io.residue_numbering import pdb_numbers  # noqa: PLC0415
 
   protein = next(iter(parse_input(path)))
   aa = np.asarray(protein.aatype).astype(int)
-  resnum = np.asarray(protein.residue_index)
+  resnum = np.asarray(pdb_numbers(protein))
   chain = np.asarray(protein.chain_index)
   labels = [f"{AF2_ORDER[a]}{n}/c{c}" for a, n, c in zip(aa, resnum, chain, strict=True)]
   digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()

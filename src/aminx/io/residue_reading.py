@@ -19,8 +19,9 @@ Two readings, chosen by ``residue_reading``:
 
   The original also keeps the first position of each atom: that is ``altloc="first"``, a separate
   setting. Matching the original needs both. What still differs: the original adds a masked ``X``
-  row for every gap in the numbering, counts a residue with an insertion code as a row of its own
-  in the positional index, and puts the designed chains first.
+  row for every gap in the numbering and puts the designed chains first. The positions of residues
+  with insertion codes are another setting, ``residue_numbering``
+  (:mod:`aminx.io.residue_numbering`), whose default already follows the original.
 
   Only PDB text can be read this way (the original reads nothing else). The rules are those of
   the full-backbone model. Its CA-only model reads and masks on ``CA`` alone, so the run
@@ -39,6 +40,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 import numpy as np
+
+from aminx.io.residue_numbering import renumber_protein
 
 if TYPE_CHECKING:
   from collections.abc import Iterator
@@ -168,11 +171,18 @@ def finish_protein(protein: Any, reading: str, sources: dict[str, str]) -> Any: 
   return _finish_protein(protein, check_residue_reading(reading), sources)
 
 
-def finish_dataset(dataset: Any, reading: str, sources: dict[str, str]) -> Any:  # noqa: ANN401
-  """:func:`finish_protein` over every batch of a ``create_protein_dataset`` result."""
-  if reading == "unknown" and not sources:
+def finish_dataset(
+  dataset: Any,  # noqa: ANN401
+  reading: str,
+  sources: dict[str, str],
+  numbering: str,
+) -> Any:  # noqa: ANN401
+  """:func:`finish_protein` and the numbering rule over every batch of a protein dataset."""
+  if reading == "unknown" and not sources and numbering == "pdb_number":
     return dataset
-  finished = dataset.map(lambda protein: finish_protein(protein, reading, sources))
+  finished = dataset.map(
+    lambda protein: renumber_protein(finish_protein(protein, reading, sources), numbering),
+  )
   skipped: Sequence[dict[str, Any]] | None = getattr(dataset, "skipped_frames", None)
   if skipped is not None:
     finished.skipped_frames = [
