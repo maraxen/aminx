@@ -263,9 +263,16 @@ def test_fallback_purpose_loads_mpnn_core(monkeypatch: pytest.MonkeyPatch) -> No
     driver = _FallbackDriver(wrapped)
     _register(driver)
 
-    def _no_dataset(*args: object, **kwargs: object) -> Iterator[object]:
+    class _Empty:
+        def map(self, _fn: object) -> "_Empty":
+            return self
+
+        def __iter__(self) -> Iterator[object]:
+            return iter(())
+
+    def _no_dataset(*args: object, **kwargs: object) -> _Empty:
         del args, kwargs
-        return iter(())
+        return _Empty()
 
     def _stop(model: eqx.Module) -> eqx.Module:
         raise RuntimeError(f"score-fn:{model.tag}")

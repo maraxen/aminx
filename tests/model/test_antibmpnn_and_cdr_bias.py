@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import warnings
 
 from pathlib import Path
 from typing import get_args
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from aminx.inference.logits import ArithmeticMeanLogits
@@ -830,3 +832,128 @@ def test_cdr_logit_transform_three_arg_and_masks_dataclass() -> None:
   assert jnp.allclose(desc_from_dataclass.pd1_volume, desc_from_array.pd1_volume, atol=1e-6)
   assert jnp.allclose(desc_from_dataclass.pd2_hydro, desc_from_array.pd2_hydro, atol=1e-6)
   assert jnp.allclose(desc_from_dataclass.pd3_charge, desc_from_array.pd3_charge, atol=1e-6)
+
+
+# Helpers that compare residue numbers with number ranges or lists must get the file's numbers,
+# which residue_index no longer is for a file with insertion codes.
+_DATA = Path(__file__).resolve().parents[1] / "data"
+_CODED = str(_DATA / "insertion_numbering" / "nanobody_5fwo.pdb")
+_PLAIN = str(_DATA / "1ubq.pdb")
+_RANGES = {"h1": (5, 9), "h2": (20, 24), "h3": (40, 48)}
+
+
+def _same(got: object, want: object) -> None:
+  """Equal arrays; NaN, an empty array and a different shape all fail."""
+  a, b = np.asarray(got), np.asarray(want)
+  assert a.shape == b.shape, (a.shape, b.shape)
+  assert a.size > 0
+  assert np.isfinite(a.astype(float)).all()
+  assert np.isfinite(b.astype(float)).all()
+  assert np.array_equal(a, b)
+
+
+@pytest.mark.parametrize(
+  ("got", "want"),
+  [([1.0, np.nan], [1.0, np.nan]), ([], []), ([1, 2], [[1, 2]]), ([1, 2], [1, 3])],
+)
+def test_the_array_comparison_refuses_what_it_should(got: list, want: list) -> None:
+  with pytest.raises(AssertionError):
+    _same(got, want)
+
+
+def test_cdr_masks_of_a_coded_structure_use_the_printed_numbers() -> None:
+  from aminx.io.parsing import parse_structure
+  from aminx.io.residue_numbering import pdb_numbers
+
+  protein = parse_structure(_CODED)
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", UserWarning)
+    by_structure = build_cdr_region_mask(protein)
+    declared = build_cdr_region_mask(
+      pdb_numbers(protein), protein.chain_index, residue_numbers="pdb",
+    )
+  assert np.flatnonzero(by_structure.h3).tolist() == list(range(98, 119))
+  for got, want in zip(by_structure, declared, strict=True):
+    assert got.shape == want.shape
+    assert np.array_equal(got, want)
+  # The positions give another answer, which is why the structure has to be accepted.
+  by_position = build_cdr_region_mask(
+    protein.residue_index, protein.chain_index, residue_numbers="pdb",
+  )
+  assert np.flatnonzero(by_position.h3).tolist() != list(range(98, 119))
+
+
+def test_cdr_masks_of_an_ordinary_structure_match_the_numbers_call() -> None:
+  from aminx.io.parsing import parse_structure
+
+  protein = parse_structure(_PLAIN)
+  by_structure = build_cdr_region_mask(protein, cdr_ranges=_RANGES)
+  by_numbers = build_cdr_region_mask(
+    protein.residue_index, protein.chain_index, cdr_ranges=_RANGES, residue_numbers="pdb",
+  )
+  assert int(by_structure.any_cdr.sum()) == 5 + 5 + 9
+  for name in ("h1", "h2", "h3", "heavy_cdr", "any_cdr"):
+    _same(getattr(by_structure, name), getattr(by_numbers, name))
+
+
+def test_an_old_call_with_bare_numbers_keeps_its_result_and_is_told() -> None:
+  numbers = jnp.array([25, 26, 32, 95, 103])
+  chains = jnp.zeros(5, dtype=jnp.int32)
+  with pytest.warns(UserWarning, match="printed in the structure file"):
+    old = build_cdr_region_mask(numbers, chains)
+  _same(old.h1, [False, True, True, False, False])
+  _same(old.h3, [False, False, False, True, False])
+
+
+def test_cdr_mask_refuses_ambiguous_calls() -> None:
+  from types import SimpleNamespace
+
+  from aminx.io.parsing import parse_structure
+
+  protein = parse_structure(_CODED)
+  with pytest.raises(ValueError, match="chain_index"):
+    build_cdr_region_mask(protein, protein.chain_index)
+  with pytest.raises(ValueError, match="chain_index"):
+    build_cdr_region_mask(jnp.arange(4))
+  partial = SimpleNamespace(residue_index=protein.residue_index, chain_index=protein.chain_index)
+  with pytest.raises(TypeError, match="pdb_residue_index"):
+    build_cdr_region_mask(partial)
+
+
+def test_membrane_labels_of_a_coded_structure_use_the_printed_numbers() -> None:
+  from aminx.io.membrane import construct_membrane_labels
+  from aminx.io.parsing import parse_structure
+  from aminx.io.residue_numbering import pdb_numbers
+
+  protein = parse_structure(_CODED)
+  numbers = pdb_numbers(protein)
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", UserWarning)
+    labels = construct_membrane_labels(protein, buried_residues=[90])
+    construct_membrane_labels(["A1", "A2"], buried_residues=["A1"])
+    construct_membrane_labels(numbers, buried_residues=[90], residue_numbers="pdb")
+  _same(labels, np.where(numbers == 90, 2, 0))
+  with pytest.warns(UserWarning, match="printed in the structure file"):
+    old = construct_membrane_labels(numbers, buried_residues=[90])
+  _same(old, labels)
+
+
+def test_state_alignment_reads_the_printed_numbers_from_structures() -> None:
+  from aminx.ebm.conformational_biasing import align_conformational_states
+  from aminx.io.parsing import parse_structure
+  from aminx.io.residue_numbering import pdb_numbers
+
+  protein = parse_structure(_PLAIN)
+  ca = np.asarray(protein.coordinates)[:, 1]
+  aatype = np.asarray(protein.aatype)
+  numbers = pdb_numbers(protein)
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", UserWarning)
+    by_structure = align_conformational_states([ca, ca], [protein, protein], [aatype, aatype])
+    declared = align_conformational_states(
+      [ca, ca], [numbers, numbers], [aatype, aatype], residue_numbers="pdb",
+    )
+  _same(by_structure.coords_states, declared.coords_states)
+  _same(by_structure.residue_numbers, declared.residue_numbers)
+  with pytest.warns(UserWarning, match="printed in the structure file"):
+    align_conformational_states([ca, ca], [numbers, numbers], [aatype, aatype])

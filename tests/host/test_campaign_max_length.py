@@ -447,7 +447,7 @@ def test_omitting_max_length_preserves_golden_manifest_row_hash_and_512_lengths(
   tmp_path: Path,
 ) -> None:
   """Omitting --max-length keeps 512 lengths, golden manifest_row_hash, and epoch=6."""
-  assert SAMPLING_NUMERICS_EPOCH == 7
+  assert SAMPLING_NUMERICS_EPOCH == 8
 
   manifest_default = tmp_path / "default.manifest.json"
   manifest_256 = tmp_path / "m256.manifest.json"

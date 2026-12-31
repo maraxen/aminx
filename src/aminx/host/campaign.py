@@ -44,6 +44,11 @@ from aminx.host.schema_versions import GRID_SCHEMA_VERSION, SAMPLING_SCHEMA_VERS
 from aminx.host.spec_partition import CAMPAIGN_OWNED_KEYS, campaign_sampling_spec_payload
 from aminx.io.altloc import ALTLOC_MODES, altloc_leaves_unchanged
 from aminx.io.campaign_sink import UnifiedCampaignSink
+from aminx.io.residue_numbering import (
+  RESIDUE_NUMBERINGS,
+  numbering_leaves_unchanged,
+  resolve_residue_numbering,
+)
 from aminx.io.residue_reading import RESIDUE_READINGS
 from aminx.io.sink_provenance import resolve_aminx_version
 from aminx.io.weights import REVISION_ENV, WEIGHTS_DIR_ENV, family_checkpoints, weight_provenance
@@ -81,7 +86,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # residue reaches each state's decoder, means skip states that lack a position, the score and integer ties use the
 # reference order, bucket padding no longer joins padded positions to a tie group, and fused
 # sampling honours ``wave`` and ``decoding_order_fn``.
-SAMPLING_NUMERICS_EPOCH = 7
+# Epoch 8: residues that share a number through insertion codes get positions of their own
+# (``residue_numbering``), so the same settings give other features for such files.
+SAMPLING_NUMERICS_EPOCH = 8
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
@@ -322,6 +329,8 @@ def build_manifest_row(
   }
   if getattr(spec, "gap_averaging", None) is not None:
     hash_payload["gap_averaging"] = spec.gap_averaging
+  if getattr(spec, "residue_numbering", None) is not None:
+    hash_payload["residue_numbering"] = spec.residue_numbering
   if getattr(spec, "tie_combination", None) is not None:
     hash_payload["tie_combination"] = spec.tie_combination
     if spec.tie_weights is not None:
@@ -1429,7 +1438,9 @@ def compute_unit_input_hash(sampling_spec_payload: Mapping[str, Any]) -> tuple[s
     and not _is_inactive_pssm_default(k, v)
     and not (k == "residue_reading" and v == "unknown")
     and not (
-      k in ("seed_scope_key", "gap_averaging", "tie_combination", "tie_weights") and v is None
+      k
+      in ("seed_scope_key", "gap_averaging", "tie_combination", "tie_weights", "residue_numbering")
+      and v is None
     )
   }
   seed_scope_key = sampling_spec_payload.get("seed_scope_key")
@@ -3167,6 +3178,14 @@ def adopt_legacy_done_markers(
     elif (spec_payload.get("residue_reading") or "unknown") != "unknown":
       # A v2 marker predates the setting: its output kept every residue.
       entry["skipped"] = "residue_reading_output"
+    elif not numbering_leaves_unchanged(
+      _normalize_inputs(spec_payload.get("inputs") or []),
+      resolve_residue_numbering(
+        spec_payload.get("residue_numbering"), spec_payload.get("model_family"),
+      ),
+    ):
+      # A v2 marker predates the setting: its output used the printed numbers.
+      entry["skipped"] = "pdb_number_output"
     else:
       try:
         input_hash, components = compute_unit_input_hash(spec_payload)
@@ -4027,6 +4046,7 @@ def _add_plan_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
   _add_omit_aa_arguments(parser)
   _add_altloc_argument(parser)
   _add_residue_reading_argument(parser)
+  _add_residue_numbering_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -4138,6 +4158,7 @@ def _add_ramp_plan_parser(subparsers: argparse._SubParsersAction[argparse.Argume
   _add_omit_aa_arguments(parser)
   _add_altloc_argument(parser)
   _add_residue_reading_argument(parser)
+  _add_residue_numbering_argument(parser)
   parser.add_argument(
     "--max-length",
     type=int,
@@ -4185,6 +4206,18 @@ def _add_residue_reading_argument(parser: argparse.ArgumentParser) -> None:
   )
 
 
+def _add_residue_numbering_argument(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    "--residue-numbering",
+    choices=RESIDUE_NUMBERINGS,
+    default=None,
+    help=(
+      "Position of each residue for the model. Default: the rule of the model family's "
+      "original. pdb_number: the printed number, shared by residues with insertion codes."
+    ),
+  )
+
+
 def _handle_plan_command(args: argparse.Namespace) -> int:
   _validate_max_length(args.max_length)
   parsed_omit_aa = _parse_omit_aa(args.omit_aa)
@@ -4194,6 +4227,7 @@ def _handle_plan_command(args: argparse.Namespace) -> int:
     return_logits=False,
     altloc=args.altloc,
     residue_reading=args.residue_reading,
+    residue_numbering=args.residue_numbering,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(
       args.bias,
@@ -4284,6 +4318,7 @@ def _handle_ramp_plan_command(args: argparse.Namespace) -> int:
     return_logits=False,
     altloc=args.altloc,
     residue_reading=args.residue_reading,
+    residue_numbering=args.residue_numbering,
     **({"max_length": args.max_length} if args.max_length is not None else {}),
     **campaign_residue_overrides(
       args.bias,

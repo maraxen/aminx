@@ -46,6 +46,11 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
+from aminx.io.residue_numbering import (
+  resolve_residue_numbering,
+  use_line_reader_or_refuse,
+  warn_line_reader_merges_codes,
+)
 from aminx.io.weights import WeightProvenance, family_checkpoints, resolve_family_checkpoint
 
 log = logging.getLogger(__name__)
@@ -231,14 +236,20 @@ class FrustraMPNNDriver:
     self,
     pdb_path: str | Path | Mapping[str, Any],
     chains: str | Sequence[str] | None = None,
+    residue_numbering: str | None = None,
   ) -> dict[str, Any]:
     """Parse structure path or feature dictionary into standard arrays."""
+    numbering = resolve_residue_numbering(residue_numbering, "frustrampnn")
     allowed_chains: set[str] | None = None
     if chains is not None:
       if isinstance(chains, str):
         allowed_chains = {c.strip() for c in chains.split(",") if c.strip()}
       else:
         allowed_chains = {str(c).strip() for c in chains if str(c).strip()}
+
+    if residue_numbering is not None and allowed_chains is not None:
+      msg = "residue_numbering is not applied when chains are selected; give one of the two."
+      raise ValueError(msg)
 
     if isinstance(pdb_path, Mapping):
       coords_arr = np.asarray(pdb_path["coords"], dtype=np.float32)
@@ -273,7 +284,7 @@ class FrustraMPNNDriver:
       try:
         from aminx.io.parsing import parse_structure  # noqa: PLC0415
 
-        prot = parse_structure(path)
+        prot = parse_structure(path, residue_numbering=numbering)
         coords37 = np.asarray(prot.coordinates, dtype=np.float32)
         if coords37.ndim == 4:
           coords37 = coords37[0]
@@ -293,12 +304,15 @@ class FrustraMPNNDriver:
           "structure_id": path.stem,
           "length": int(coords4.shape[0]),
         }
-      except Exception:  # noqa: BLE001, S110
-        pass
+      except Exception as error:  # noqa: BLE001
+        if path.is_file():
+          use_line_reader_or_refuse(path, residue_numbering, error)
 
     if not path.is_file():
       msg = f"Structure path not found: {path}"
       raise FileNotFoundError(msg)
+    if allowed_chains is not None:
+      warn_line_reader_merges_codes(path)
 
     residues: dict[tuple[str, int], dict[str, Any]] = {}
     chain_order: list[str] = []
@@ -493,7 +507,11 @@ class FrustraMPNNDriver:
     pending: list[tuple[int, str]] = []
     for index, item in enumerate(inputs_list):
       try:
-        prepared = self.prepare_structure(item, chains=chains)
+        prepared = self.prepare_structure(
+          item,
+          chains=chains,
+          residue_numbering=getattr(spec, "residue_numbering", None),
+        )
       except Exception as exc:  # noqa: BLE001
         pending.append((index, str(exc)))
         continue

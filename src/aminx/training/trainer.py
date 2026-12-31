@@ -20,6 +20,7 @@ from xtrax.training.optim import adamw_with_schedule, make_optimizer, no_bias_wd
 from xtrax.training.types import ResumableState
 
 from aminx.io.altloc import altloc_resolved_inputs
+from aminx.io.residue_numbering import resolve_residue_numbering
 from aminx.io.residue_reading import finish_dataset, reading_resolved_inputs
 from aminx.io.weights import load_model
 from aminx.run.resources import proxide_dataset_resource_kwargs
@@ -300,15 +301,23 @@ def _init_checkpoint_and_model(
   return resumable_state, checkpoint_manager, permanent_manager
 
 
-def _create_dataset(altloc: str, reading: str, inputs: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+def _create_dataset(
+  altloc: str,
+  reading: str,
+  numbering: str,
+  inputs: Any,  # noqa: ANN401
+  **kwargs: Any,  # noqa: ANN401
+) -> Any:  # noqa: ANN401
   """``create_protein_dataset`` with the spec's file-reading settings applied to structure files."""
   mode = "last" if kwargs.get("use_preprocessed") else altloc
   sources: dict[str, str] = {}
+  if kwargs.get("use_preprocessed"):
+    numbering = "pdb_number"  # records carry the positions they were written with
   with (
     reading_resolved_inputs(inputs, None, reading, sources) as (read, _),
     altloc_resolved_inputs(read, None, mode, sources) as (resolved, _),
   ):
-    return finish_dataset(create_protein_dataset(resolved, **kwargs), reading, sources)
+    return finish_dataset(create_protein_dataset(resolved, **kwargs), reading, sources, numbering)
 
 
 def _create_dataloaders(spec: TrainingSpecification) -> tuple[Any, Any]:
@@ -317,6 +326,7 @@ def _create_dataloaders(spec: TrainingSpecification) -> tuple[Any, Any]:
   train_loader = _create_dataset(
     spec.altloc,
     spec.residue_reading,
+    resolve_residue_numbering(spec.residue_numbering, spec.model_family),
     cast("Any", spec.inputs),
     batch_size=spec.batch_size,
     foldcomp_database=spec.foldcomp_database if not spec.use_preprocessed else None,
@@ -351,6 +361,7 @@ def _create_dataloaders(spec: TrainingSpecification) -> tuple[Any, Any]:
     val_loader = _create_dataset(
       spec.altloc,
       spec.residue_reading,
+      resolve_residue_numbering(spec.residue_numbering, spec.model_family),
       cast("Any", val_inputs),
       batch_size=spec.batch_size,
       foldcomp_database=spec.foldcomp_database if not val_use_preprocessed else None,
@@ -1057,6 +1068,7 @@ def train(spec: TrainingSpecification) -> TrainingResult:  # noqa: PLR0915
     test_loader = _create_dataset(
       spec.altloc,
       spec.residue_reading,
+      resolve_residue_numbering(spec.residue_numbering, spec.model_family),
       cast("Any", test_inputs),
       batch_size=spec.batch_size,
       foldcomp_database=spec.foldcomp_database if not test_use_preprocessed else None,

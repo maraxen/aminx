@@ -147,7 +147,9 @@ _DERIVED_FIELDS = frozenset({"noise"})
 
 # Left out of the document when unset, so documents (and the hashes taken over them) are the
 # same as before these fields existed.
-_OMITTED_WHEN_NONE = frozenset({"gap_averaging", "tie_combination", "tie_weights"})
+_OMITTED_WHEN_NONE = frozenset(
+  {"gap_averaging", "tie_combination", "tie_weights", "residue_numbering"},
+)
 
 # Current spec JSON document version. Legacy documents omit the key and still load.
 SPEC_JSON_SCHEMA_VERSION: Final[int] = 1

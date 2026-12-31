@@ -22,6 +22,11 @@ from proxide.core.containers import Protein
 
 from aminx.io.altloc import altloc_resolved_path, check_altloc
 from aminx.io.charmm import normalized_charmm_path
+from aminx.io.residue_numbering import (
+  check_residue_numbering,
+  renumber_protein,
+  warn_unsorted_codes,
+)
 from aminx.io.residue_reading import check_residue_reading, finish_protein, reading_resolved_inputs
 
 # How proxide types a modified residue that is chemically a standard one (MSE, selenomethionine).
@@ -76,6 +81,7 @@ def parse_structure(
   *,
   altloc: str | None = None,
   residue_reading: str | None = None,
+  residue_numbering: str | None = None,
   **kwargs: Any,  # noqa: ANN401
 ) -> Protein:
   """Parse structure using proxide with customized OutputSpec.
@@ -90,9 +96,16 @@ def parse_structure(
 
   ``residue_reading="proteinmpnn"`` reads a PDB file as the original ProteinMPNN does
   (:mod:`aminx.io.residue_reading`); ``None``, the default, keeps every residue.
+
+  ``residue_numbering`` sets the position each residue gets in ``residue_index``
+  (:mod:`aminx.io.residue_numbering`). ``None``, the default, is the original ProteinMPNN's rule;
+  pass ``"ligandmpnn"`` for that family, or ``"pdb_number"`` for the numbers the file prints.
   """
   if altloc is not None:
     check_altloc(altloc)
+  numbering = check_residue_numbering(
+    "proteinmpnn" if residue_numbering is None else residue_numbering,
+  )
   spec = _output_spec(k_neighbors, kwargs)
 
   # Prefer legacy rust module when present, then proxide's current backend path,
@@ -137,9 +150,10 @@ def parse_structure(
     protein = _parse_structure(resolved_path, spec=spec, **backend)
   if was_normalized or was_resolved:
     sources[str(resolved_path)] = str(file_path)
-  if reading == "unknown" and not sources:
-    return protein
-  return finish_protein(protein, reading, sources)
+  if reading != "unknown" or sources:
+    protein = finish_protein(protein, reading, sources)
+  warn_unsorted_codes(file_path, numbering)
+  return renumber_protein(protein, numbering)
 
 
 def parse_trajectory(
