@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import equinox as eqx
 import jax
@@ -481,3 +483,92 @@ def test_no_family_module_is_built_from_a_run_seed() -> None:
         if keyword.arg == "key" and "seed" in ast.unparse(keyword.value):
           offenders.append(f"{path.name}:{node.lineno} {name}")
   assert not offenders, offenders
+
+
+_ORIGINALS = (
+  "laser_weights_0p1A_nothing_heldout.pt",
+  "laser_weights_0p1A_noise_ligandmpnn_split.pt",
+  "soluble_weights_no_heldout_drop_clusters_optstep_65000.pt",
+)
+_DECODER_TENSOR = "protein_decoder_layers.0.hetgat.subgats.0.gatW.weight"
+
+
+@pytest.mark.parametrize("name", _ORIGINALS)
+def test_original_checkpoint_supplies_every_tensor(name: str) -> None:
+  """Each released ``.pt`` loads: no tensor of the model or the heads is lacking."""
+  pytest.importorskip("torch")
+  source = _original_checkpoint().with_name(name)
+  if not source.is_file():
+    pytest.skip(f"original checkpoint not found: {source} (set AMINX_UPSTREAM_REPOS_DIR)")
+  laser_driver._load_torch(source, strict=True)  # noqa: SLF001
+  laser_driver._joint_from_torch(laser_driver._torch_blob(source), source)  # noqa: SLF001
+
+
+def _edit_torch_checkpoint(path: Path, *, drop: str | None = None, nan: str | None = None) -> None:
+  torch = pytest.importorskip("torch")
+  _write_torch_checkpoint(path)
+  blob = torch.load(path, weights_only=False)
+  if drop is not None:
+    del blob["model_state_dict"][drop]
+  if nan is not None:
+    name = next(key for key in blob["model_state_dict"] if key.startswith(nan))
+    blob["model_state_dict"][name].view(-1)[0] = float("nan")
+  torch.save(blob, path)
+
+
+def test_torch_checkpoint_lacking_a_model_tensor_is_refused(tmp_path: Path) -> None:
+  """It would keep a random value. The loader and the converter both name it."""
+  source = tmp_path / "partial.pt"
+  _edit_torch_checkpoint(source, drop=_DECODER_TENSOR)
+  for strict in (True, False):
+    with pytest.raises(ValueError, match=r"lacks 1 tensors.*gatW"):
+      laser_driver._load_torch(source, strict=strict)  # noqa: SLF001
+  with pytest.raises(ValueError, match=r"lacks 1 tensors.*gatW"):
+    laser_driver.convert_torch_to_eqx(source, tmp_path / "out.eqx")
+  assert not (tmp_path / "out.eqx").exists()
+
+
+@pytest.mark.parametrize("prefix", [_DECODER_TENSOR, "chi_offset_prediction_layers."])
+def test_torch_checkpoint_with_a_nan_is_refused(tmp_path: Path, prefix: str) -> None:
+  """Non-finite values are refused, in the model and in the heads."""
+  source = tmp_path / "nan.pt"
+  _edit_torch_checkpoint(source, nan=prefix)
+  with pytest.raises(ValueError, match="non-finite"):
+    laser_driver.convert_torch_to_eqx(source, tmp_path / "out.eqx")
+
+
+@pytest.mark.parametrize("where", ["model", "heads"])
+def test_eqx_file_with_a_nan_is_refused(tmp_path: Path, where: str) -> None:
+  """A serialised file with NaN in the model or in the heads does not load."""
+  model = LASErMPNN(key=jax.random.PRNGKey(0))
+  joint = LaserJointDecode(key=jax.random.PRNGKey(0))
+
+  def _poison(tree: eqx.Module) -> eqx.Module:
+    index = next(
+      i for i, leaf in enumerate(jax.tree_util.tree_leaves(tree)) if eqx.is_inexact_array(leaf)
+    )
+    leaf = jax.tree_util.tree_leaves(tree)[index]
+    return eqx.tree_at(
+      lambda t: jax.tree_util.tree_leaves(t)[index], tree, jnp.full_like(leaf, jnp.nan)
+    )
+
+  trees = (_poison(model), joint) if where == "model" else (model, _poison(joint))
+  path = tmp_path / "nan.eqx"
+  eqx.tree_serialise_leaves(path, trees)
+  spec = SamplingSpecification(inputs=str(_PDB), model_family="lasermpnn", model_local_path=path)
+  with pytest.raises(ValueError, match="non-finite"):
+    load_joint_decode(spec)
+
+
+def test_published_file_without_its_manifest_is_refused(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """Loading it so would drop the hydrogens. The message names both ways out."""
+  path = tmp_path / "copied.eqx"
+  eqx.tree_serialise_leaves(path, LASErMPNN(key=jax.random.PRNGKey(0)))
+  entry = SimpleNamespace(family="lasermpnn", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+  monkeypatch.setattr(laser_driver, "family_checkpoints", lambda: {"lasermpnn_unit": entry})
+  spec = SamplingSpecification(inputs=str(_PDB), model_family="lasermpnn", model_local_path=path)
+  with pytest.raises(ValueError, match=r"copied\.json.*checkpoint_id='lasermpnn_unit'"):
+    load_joint_decode(spec)
+

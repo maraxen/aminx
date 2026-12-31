@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 
 import equinox as eqx
@@ -33,6 +34,7 @@ from aminx.families.fampnn import (
   normalize_fampnn_state_dict,
 )
 from aminx.host.family_driver import DRIVER_BACKED_FAMILY_MODULES, FAMILY_DRIVERS, FamilyBatch
+from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
 from aminx.io.weights import family_checkpoints
 from aminx.run.options import FAMPNNOptions
 from aminx.run.specs import SamplingSpecification
@@ -219,8 +221,9 @@ def test_driver_score_and_upstream_sampler_shapes() -> None:
   assert sample_res["packed_atom37_xyz"].shape == (1, 1, 1, L, 37, 3)
 
 
-def test_checkpoint_conversion_and_host_registration() -> None:
+def test_checkpoint_conversion_and_host_registration(monkeypatch: pytest.MonkeyPatch) -> None:
   """Verify FAMPNN host registration and state_dict converter."""
+  _allow_partial_state_dict(monkeypatch)
   assert "fampnn" in DRIVER_BACKED_FAMILY_MODULES
   drv = FAMILY_DRIVERS.get("fampnn")
   assert isinstance(drv, FAMPNNDriver)
@@ -267,9 +270,13 @@ def test_fampnn_published_checkpoints_load_and_forward(cid: str) -> None:
   assert np.isfinite(logits).all()
 
 
-def test_converted_checkpoint_records_leaf_names_and_loads(tmp_path: Path) -> None:
+def test_converted_checkpoint_records_leaf_names_and_loads(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
   """A converted ``.eqx`` loads by the names in its manifest; a longer file is refused."""
   from aminx.families.fampnn.driver import _load_fampnn_eqx
+
+  _allow_partial_state_dict(monkeypatch)
 
   raw = {"model.mlp_seq.0.weight": np.ones((128, 128), dtype=np.float32)}
   path = tmp_path / "local.eqx"
@@ -358,3 +365,41 @@ def test_load_by_name_refuses(data: bytes, names: list[str], match: str) -> None
 # checked internal consistency and not upstream output, and they began to fail once aminx was corrected to the real
 # upstream code. Parity against the real code and weights is scripts/parity/fampnn_parity.py (sealed oracle dumps
 # from scripts/parity/dump_fampnn_oracle.py).
+
+
+def test_converter_refuses_a_checkpoint_lacking_tensors(tmp_path: Path) -> None:
+  """A tensor the file lacks would keep its random value. The message names the tensors."""
+  raw = {"model.mlp_seq.0.weight": np.ones((128, 128), dtype=np.float32)}
+  path = tmp_path / "partial.eqx"
+  with pytest.raises(ValueError, match=r"lacks \d+ tensors.*fa_encoder"):
+    convert_fampnn_checkpoint(raw, path, checkpoint_id="fampnn_0_3_cath")
+  assert not path.exists()
+
+
+@pytest.mark.parametrize("cid", sorted(FAMPNN_ALL_CHECKPOINTS))
+def test_original_checkpoint_supplies_every_tensor(cid: str) -> None:
+  """Each released ``.pt`` loads; with one tensor removed it is refused."""
+  pytest.importorskip("torch")
+  root = Path(os.environ.get("AMINX_UPSTREAM_REPOS_DIR") or Path.home() / "repos")
+  source = root / "fampnn" / "weights" / f"{cid}.pt"
+  if not source.is_file():
+    pytest.skip(f"original checkpoint not found: {source} (set AMINX_UPSTREAM_REPOS_DIR)")
+  state = dict(normalize_fampnn_state_dict(load_restricted_torch_checkpoint(source)))
+  convert_fampnn_state_dict(state)
+  removed = {
+    "W_out.weight": "W_out",
+    "fa_encoder.W_e.bias": "fa_encoder.W_e.bias",
+    "scn_diffusion.denoiser.x_embedder.weight": "x_embedder",
+  }
+  for name, leaf in removed.items():
+    partial = {key: value for key, value in state.items() if key != name}
+    with pytest.raises(ValueError, match=rf"lacks \d+ tensors.*{leaf}"):
+      convert_fampnn_state_dict(partial)
+
+
+def _allow_partial_state_dict(monkeypatch: pytest.MonkeyPatch) -> None:
+  """Let a test convert a few tensors: it is about something other than completeness."""
+  from aminx.families.fampnn import convert
+
+  monkeypatch.setattr(convert, "mark_unsupplied", lambda model: model)
+

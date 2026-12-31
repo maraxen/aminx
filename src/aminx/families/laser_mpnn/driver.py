@@ -9,6 +9,7 @@ plausible sequences.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 from collections.abc import Iterator, Mapping, Sequence
@@ -36,6 +37,13 @@ from aminx.host.family_driver import (
   SinkArraySpec,
 )
 from aminx.host.prep import _resolve_driver_checkpoint
+from aminx.io.completeness import (
+  mark_unsupplied,
+  require_finite,
+  restore_leaves,
+  unsupplied_leaves,
+)
+from aminx.io.weights import family_checkpoints
 from aminx.model.laser.decoder import LaserDecoder, score_structure
 from aminx.model.laser.encoders import LaserEncoder
 from aminx.model.laser.graphs import GraphStructure
@@ -824,8 +832,24 @@ def _load_torch(path: Path, *, strict: bool = False) -> LASErMPNN:
   if strict:
     _assert_strict_keys(model.encoder, state, _ENCODER_PREFIXES, dtype)
     _assert_strict_keys(model.decoder, state, _DECODER_PREFIXES, dtype)
-  encoder = _assign_state(model.encoder, state, _ENCODER_PREFIXES, dtype)
-  decoder = _assign_state(model.decoder, state, _DECODER_PREFIXES, dtype)
+  blank = mark_unsupplied((model.encoder, model.decoder))
+  loaded = (
+    _assign_state(blank[0], state, _ENCODER_PREFIXES, dtype),
+    _assign_state(blank[1], state, _DECODER_PREFIXES, dtype),
+  )
+  # Not parameters of the checkpoint: a placeholder, and on f64 the linspace ``_assign_state``
+  # leaves to the encoder.
+  derived = ("dummy_param", "D_mu") if dtype == np.dtype(np.float64) else ("dummy_param",)
+  missing = unsupplied_leaves(loaded)
+  lacking = [name for name in missing if not name.endswith(derived)]
+  if lacking:
+    msg = (
+      f"{path} lacks {len(lacking)} tensors of the model, which would keep random values: "
+      f"{', '.join(lacking[:10])}"
+    )
+    raise ValueError(msg)
+  encoder, decoder = restore_leaves(loaded, (model.encoder, model.decoder), missing)
+  require_finite((encoder, decoder), str(path))
   model = eqx.tree_at(lambda module: module.encoder, model, encoder)
   return eqx.tree_at(lambda module: module.decoder, model, decoder)
 
@@ -890,6 +914,7 @@ def _joint_from_torch(blob: dict[str, Any], path: Path) -> LaserJointDecode:
     if new.shape != like.shape:
       msg = f"{path}: chi-offset head tensor of shape {new.shape}, expected {like.shape}"
       raise ValueError(msg)
+  require_finite(loaded, f"{path} (chi-offset heads)")
   return cast("LaserJointDecode", loaded)
 
 
@@ -961,6 +986,15 @@ def _is_sample(spec: Any) -> bool:  # noqa: ANN401
 _log = logging.getLogger(__name__)
 
 
+def _published_checkpoint_id(path: Path) -> str | None:
+  """The id of the pinned LASErMPNN file whose sha256 ``path`` has, if any."""
+  digest = hashlib.sha256(path.read_bytes()).hexdigest()
+  for cid, entry in family_checkpoints().items():
+    if entry.family == "lasermpnn" and entry.sha256 == digest:
+      return cid
+  return None
+
+
 def _artifact_build_hydrogens(path: Path) -> bool:
   """``build_hydrogens`` for a serialised artifact, read from its ``.json`` manifest.
 
@@ -970,6 +1004,14 @@ def _artifact_build_hydrogens(path: Path) -> bool:
   """
   manifest = path.with_suffix(".json")
   if not manifest.is_file():
+    published = _published_checkpoint_id(path)
+    if published is not None:
+      msg = (
+        f"{path} is the published {published} file without its manifest; loading it so would "
+        f"drop the hydrogens. Put {manifest.name} next to it, or load it with "
+        f"checkpoint_id={published!r}."
+      )
+      raise ValueError(msg)
     _log.warning(
       "%s has no manifest next to it; loading LASErMPNN with build_hydrogens=False. Upstream "
       "checkpoints set it True, so an artifact written without a manifest may run with the "
@@ -985,6 +1027,7 @@ def _read_eqx(path: Path) -> tuple[LASErMPNN, LaserJointDecode | None]:
   skeleton = LASErMPNN(key=jax.random.PRNGKey(0), build_hydrogens=_artifact_build_hydrogens(path))
   with path.open("rb") as stream:
     model = cast("LASErMPNN", eqx.tree_deserialise_leaves(stream, skeleton))
+    require_finite(model, str(path))
     if not stream.read(1):
       return model, None
     stream.seek(-1, 1)
@@ -992,6 +1035,7 @@ def _read_eqx(path: Path) -> tuple[LASErMPNN, LaserJointDecode | None]:
     if stream.read(1):
       msg = f"{path} holds more than a LASErMPNN model and its chi-offset heads"
       raise ValueError(msg)
+  require_finite(joint, f"{path} (chi-offset heads)")
   return model, cast("LaserJointDecode", joint)
 
 

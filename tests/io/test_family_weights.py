@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import equinox as eqx
 import jax
 import pytest
+from helpers.published import resolve_published
 
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io import weights as weights_mod
@@ -498,6 +499,34 @@ def test_published_checkpoint_leaves(checkpoint_id: str) -> None:
   leaves = named_leaves(load_published(checkpoint_id))
   assert leaves
   assert leaf_digest(leaves) == _DIGESTS[checkpoint_id]
+
+
+_HEAD_DIGESTS: dict[str, str] = json.loads(
+  (Path(__file__).resolve().parents[1] / "data" / "published_laser_head_digests.json").read_text(
+    "utf-8"
+  )
+)
+
+
+def test_every_laser_checkpoint_has_a_head_digest() -> None:
+  """A new LASErMPNN checkpoint needs an entry."""
+  assert set(_HEAD_DIGESTS) == {cid for cid, family in _FAMILY.items() if family == "lasermpnn"}
+
+
+@pytest.mark.parametrize("checkpoint_id", sorted(_HEAD_DIGESTS))
+def test_published_heads_are_those_of_the_original(checkpoint_id: str) -> None:
+  """The heads' digest was computed from the original ``.pt``, not from the published file.
+
+  The four heads have equal shapes, so a file with them in another order would load.
+  """
+  pytest.importorskip("prody", reason="LASErMPNN needs the `laser` extra")
+  from aminx.families.laser_mpnn.driver import load_joint_decode
+
+  resolve_published(checkpoint_id, "lasermpnn")
+  spec = SamplingSpecification(
+    inputs=str(_PDB), model_family="lasermpnn", checkpoint_id=checkpoint_id
+  )
+  assert leaf_digest(named_leaves(load_joint_decode(spec))) == _HEAD_DIGESTS[checkpoint_id]
 
 
 @pytest.mark.parametrize("checkpoint_id", [*_MPNN, *_FAMILY, *_FAMPNN])

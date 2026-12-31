@@ -39,13 +39,16 @@
 - **LASErMPNN no longer invents its chi-offset heads, and the published files now hold them.** The files published for 0.2.1 to 0.6.2 did not. aminx filled the heads from `random_seed` without saying so, which gives wrong side-chain angles and, because later residues see the angles already placed, can change the designed sequence.
   - **Affected in 0.2.1 to 0.6.2:**
     - `score:proofread_conditional`, **with any weights, including the original LASErMPNN `.pt`**: this path never read the heads from the file.
-    - `sample` with a published checkpoint, or with a `.eqx` written by `scripts/weights/build_family_weights.py`. `sample` with the original `.pt` read the real heads.
+    - `sample` with a published checkpoint, with any `.eqx`, or with any file named through `checkpoint_registry_path`, including the original `.pt`. Only `sample` with the original `.pt` passed as `model_local_path` read the real heads.
     - `score:logits`, `score:nll` and `score:proofread_unconditional` do not use the heads.
-  - **What to redo:** rerun every `score:proofread_conditional` result, and every `sample` result that did not come from the original `.pt`, with this version.
+  - **What to redo:** rerun, with this version, every `score:proofread_conditional` result, and every `sample` result except those made with the original `.pt` passed as `model_local_path`.
   - **New files:** the three LASErMPNN checkpoints hold the heads after the model and are pinned, by sha256 and Hub revision, to `f11fa31e`. Loading by `checkpoint_id` fetches them. An `AMINX_WEIGHTS_DIR` that holds the earlier files is refused (sha256 mismatch): fetch the new ones. A `.eqx` you built yourself has no heads: rebuild it.
   - **Do not load a new file with 0.6.2 or earlier** through `model_local_path`: it loads without an error and still draws the heads from the seed. Upgrade first. Those releases, loading by `checkpoint_id`, keep fetching the earlier files.
   - A file without heads, or a `.pt` that lacks a head tensor, now raises when the heads are needed.
   - **How to check:** on the new version these calls run with a published `checkpoint_id` and no longer depend on the seed for the heads; on a file without heads they raise.
+- **A checkpoint that lacks a model tensor is refused (LASErMPNN and FAMPNN).** An incomplete `.pt` loaded without error and the missing parameters kept random values. The loaders and converters now name the missing tensors. The released checkpoints are complete and load as before. A FAMPNN state dict must also hold `W_out`.
+- **Non-finite values in a LASErMPNN file are refused**, as in FAMPNN.
+- **A published LASErMPNN `.eqx` passed as `model_local_path` without its `.json` is refused.** It loaded with no hydrogen slots, with only a log warning. Put the `.json` next to it, or load it by `checkpoint_id`.
 - **Residues with insertion codes (`82`, `82A`, `82B`) get positions of their own**, as in the
   original models; they shared one. **Who notices:** anyone who reads structure files with
   insertion codes, which antibody numbering schemes (Kabat, Chothia, IMGT) use: logits, scores

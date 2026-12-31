@@ -17,6 +17,12 @@ import numpy as np
 
 from aminx.families.fampnn.leaf_layout import leaf_digest, named_leaves
 from aminx.families.fampnn.model import FAMPNNModel
+from aminx.io.completeness import (
+  mark_unsupplied,
+  require_finite,
+  restore_leaves,
+  unsupplied_leaves,
+)
 
 if TYPE_CHECKING:
   from aminx.families.fampnn.features import (
@@ -201,11 +207,8 @@ def _load_linear(
       msg = f"Shape mismatch at {prefix}.weight: {w.shape} vs {linear.weight.shape}"
       raise ValueError(msg)
     linear = eqx.tree_at(lambda m: m.weight, linear, w)
-  if linear.bias is not None:
-    if f"{prefix}.bias" in sd:
-      b = jnp.asarray(sd[f"{prefix}.bias"], dtype=jnp.float32)
-    else:
-      b = jnp.zeros_like(linear.bias)
+  if linear.bias is not None and f"{prefix}.bias" in sd:
+    b = jnp.asarray(sd[f"{prefix}.bias"], dtype=jnp.float32)
     linear = eqx.tree_at(lambda m: m.bias, linear, b)
   return linear
 
@@ -375,6 +378,42 @@ def _load_features(
   return eqx.tree_at(lambda m: m.norm_edges, feat, norm_e)
 
 
+# Leaves the released checkpoints do not hold. The modules named first are read by no forward pass
+# of theirs; the two LayerNorms have no trained weights upstream and keep their initial values.
+_ABSENT_UPSTREAM = (
+  ".fa_encoder.W_v.",
+  ".mlp_seq_0.",
+  ".mlp_seq_2.",
+  ".scn_diffusion.mlp_s_c_lin.",
+  ".scn_confidence.features.",
+  ".scn_confidence.gvp_encoder.",
+  ".scn_confidence.W_v.",
+  ".scn_confidence.W_e.",
+  ".scn_confidence.W_s.",
+  ".scn_confidence.encoder_layers",
+  ".scn_confidence.W_out_0.",
+  ".scn_confidence.W_out_2.",
+  ".scn_confidence.W_out_4.",
+  ".fa_encoder.gvp_encoder.norm_gvp_out.",
+  ".scn_diffusion.mlp_s_c_norm.",
+)
+
+
+def _require_supplied(model: FAMPNNModel, initial: FAMPNNModel) -> FAMPNNModel:
+  """Refuse a checkpoint that lacks a tensor; give the leaves no checkpoint holds their values."""
+  missing = unsupplied_leaves(model)
+  lacking = [name for name in missing if not name.startswith(_ABSENT_UPSTREAM)]
+  if lacking:
+    msg = (
+      f"the FAMPNN checkpoint lacks {len(lacking)} tensors of the model, which would keep random "
+      f"values: {', '.join(lacking[:10])}"
+    )
+    raise ValueError(msg)
+  model = restore_leaves(model, initial, missing)
+  require_finite(model, "the FAMPNN checkpoint")
+  return model
+
+
 def convert_fampnn_state_dict(  # noqa: PLR0915
   raw_state_dict: Mapping[str, Any],
   *,
@@ -413,22 +452,27 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
   scn_depth = sum(
     1 for k in sd if k.startswith("scn_diffusion.denoiser.blocks.") and k.endswith(".mlp.fc1.weight")
   )
-  use_sc_feat = "fa_encoder.sidechain_features.edge_embedding.weight" in sd
-  has_w_out = "W_out.weight" in sd
-  has_f_emb = "scn_diffusion.denoiser.f_embedder.weight" in sd
-  if "fa_encoder.gvp_encoder.W_out.1.ws.weight" in sd:
+  # A part is built if the file holds any of it, so that one absent tensor is reported as lacking
+  # and does not remove the part. The sequence head is always built: without it the model would
+  # read the two ``mlp_seq`` layers, which no checkpoint supplies.
+  use_sc_feat = any(k.startswith("fa_encoder.sidechain_features.") for k in sd)
+  has_w_out = True
+  has_f_emb = any(k.startswith("scn_diffusion.denoiser.f_embedder.") for k in sd)
+  if any(k.startswith("fa_encoder.gvp_encoder.W_out.1.") for k in sd):
     gvp_w_out_mode = "gvp"
     gvp_rotate_out = False
-  elif "fa_encoder.gvp_encoder.W_out.weight" in sd:
+  elif any(k in sd for k in ("fa_encoder.gvp_encoder.W_out.weight", "fa_encoder.gvp_encoder.W_out.bias")):
     gvp_w_out_mode = "linear"
     gvp_rotate_out = True
   else:
     gvp_w_out_mode = "norm"
     gvp_rotate_out = True
 
-  conf_has_upstream = "scn_confidence.mlp.2.weight" in sd
+  conf_has_upstream = any(k.startswith("scn_confidence.mlp.") for k in sd)
   conf_num_bins = (
-    int(sd["scn_confidence.mlp.2.weight"].shape[0]) // 33 if conf_has_upstream else 64
+    int(sd["scn_confidence.mlp.2.weight"].shape[0]) // 33
+    if "scn_confidence.mlp.2.weight" in sd
+    else 64
   )
 
   edm_const = fampnn_edm_constants(raw_state_dict, sd)
@@ -453,6 +497,9 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
     conf_max_bin=edm_const["conf_max_bin"],
     key=key,
   )
+
+  initial = model
+  model = mark_unsupplied(model)
 
   # 1. Load FAEncoder
   fa: FAEncoder = model.fa_encoder
@@ -596,7 +643,7 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
       conf = eqx.tree_at(lambda m: m.mlp_2, conf, m2)
     model = eqx.tree_at(lambda m: m.scn_confidence, model, conf)
 
-  return model
+  return _require_supplied(model, initial)
 
 
 def convert_fampnn_checkpoint(
