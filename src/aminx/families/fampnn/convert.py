@@ -15,7 +15,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from aminx.families.fampnn.leaf_layout import leaf_digest, named_leaves
 from aminx.families.fampnn.model import FAMPNNModel
+from aminx.io.completeness import (
+  mark_unsupplied,
+  require_finite,
+  restore_leaves,
+  unsupplied_leaves,
+)
 
 if TYPE_CHECKING:
   from aminx.families.fampnn.features import (
@@ -200,11 +207,8 @@ def _load_linear(
       msg = f"Shape mismatch at {prefix}.weight: {w.shape} vs {linear.weight.shape}"
       raise ValueError(msg)
     linear = eqx.tree_at(lambda m: m.weight, linear, w)
-  if linear.bias is not None:
-    if f"{prefix}.bias" in sd:
-      b = jnp.asarray(sd[f"{prefix}.bias"], dtype=jnp.float32)
-    else:
-      b = jnp.zeros_like(linear.bias)
+  if linear.bias is not None and f"{prefix}.bias" in sd:
+    b = jnp.asarray(sd[f"{prefix}.bias"], dtype=jnp.float32)
     linear = eqx.tree_at(lambda m: m.bias, linear, b)
   return linear
 
@@ -374,6 +378,105 @@ def _load_features(
   return eqx.tree_at(lambda m: m.norm_edges, feat, norm_e)
 
 
+# Leaves the released checkpoints do not hold. The modules named first are read by no forward pass
+# of theirs; the two LayerNorms have no trained weights upstream and keep their initial values.
+_ABSENT_UPSTREAM = (
+  ".fa_encoder.W_v.",
+  ".mlp_seq_0.",
+  ".mlp_seq_2.",
+  ".scn_diffusion.mlp_s_c_lin.",
+  ".fa_encoder.gvp_encoder.norm_gvp_out.",
+  ".scn_diffusion.mlp_s_c_norm.",
+)
+# The same, only when the confidence module has the released ``mlp`` heads. Without them the model
+# reads these modules, so the file must hold them.
+_ABSENT_WITH_MLP_HEADS = (
+  ".scn_confidence.features.",
+  ".scn_confidence.gvp_encoder.",
+  ".scn_confidence.W_v.",
+  ".scn_confidence.W_e.",
+  ".scn_confidence.W_s.",
+  ".scn_confidence.encoder_layers",
+  ".scn_confidence.W_out_0.",
+  ".scn_confidence.W_out_2.",
+  ".scn_confidence.W_out_4.",
+)
+
+
+class _ReadRecord(dict):
+  """A state dict that remembers which tensors were read."""
+
+  def __init__(self, items: Mapping[str, np.ndarray]) -> None:
+    super().__init__(items)
+    self.read: set[str] = set()
+
+  def __getitem__(self, key: str) -> np.ndarray:
+    self.read.add(key)
+    return super().__getitem__(key)
+
+
+def _layer_count(sd: Mapping[str, np.ndarray], prefix: str) -> int:
+  """One more than the highest layer index of any key under ``prefix``; 0 if there is none."""
+  indices = [int(k[len(prefix) :].split(".")[0]) for k in sd if k.startswith(prefix)]
+  return max(indices, default=-1) + 1
+
+
+def _zero_biases(model: FAMPNNModel) -> list[tuple[str, jax.Array]]:
+  """The bias leaves of ``model`` other than those of gate layers, with their names."""
+  flat, _ = jax.tree_util.tree_flatten_with_path(model)
+  named = ((jax.tree_util.keystr(path), leaf) for path, leaf in flat)
+  return [
+    (name, leaf) for name, leaf in named if name.endswith(".bias") and ".wg." not in name
+  ]
+
+
+def _require_supplied(
+  model: FAMPNNModel,
+  initial: FAMPNNModel,
+  sd: _ReadRecord,
+  *,
+  conf_has_upstream: bool,
+) -> FAMPNNModel:
+  """Refuse a checkpoint that lacks a tensor or holds one the model has no place for.
+
+  The leaves no checkpoint holds are given their values.
+  """
+  absent = _ABSENT_UPSTREAM + (_ABSENT_WITH_MLP_HEADS if conf_has_upstream else ())
+  missing = unsupplied_leaves(model)
+  lacking = [name for name in missing if not name.startswith(absent)]
+  if lacking:
+    msg = (
+      f"the FAMPNN checkpoint lacks {len(lacking)} tensors of the model, which would keep random "
+      f"values: {', '.join(lacking[:10])}"
+    )
+    raise ValueError(msg)
+  if "scn_std" not in sd:
+    msg = "the FAMPNN checkpoint lacks scn_std, the diffusion data scale"
+    raise ValueError(msg)
+  unread = sorted(k for k in set(sd) - sd.read if not k.endswith(_NOT_PARAMETERS))
+  if unread:
+    msg = (
+      f"the FAMPNN checkpoint holds {len(unread)} tensors the model has no place for, so part of "
+      f"it would be ignored: {', '.join(unread[:10])}"
+    )
+    raise ValueError(msg)
+  # A linear layer the checkpoint gives no bias has a zero one. The gate layers ``wg`` are loaded
+  # only when present, so theirs keep the initial value.
+  initial = eqx.tree_at(
+    lambda m: [leaf for _, leaf in _zero_biases(m)],
+    initial,
+    [jnp.zeros_like(leaf) for _, leaf in _zero_biases(initial)],
+  )
+  model = restore_leaves(model, initial, missing)
+  require_finite(model, "the FAMPNN checkpoint")
+  return model
+
+
+# Checkpoint tensors that are no parameter of the model: placeholders, ``scn_mean`` (the upstream
+# code registers it and never reads it) and copies of ``scn_std``.
+_NOT_PARAMETERS: tuple[str, ...] = ("dummy_param", "scn_mean", "scn_interpolant.sigma_data")
+
+
 def convert_fampnn_state_dict(  # noqa: PLR0915
   raw_state_dict: Mapping[str, Any],
   *,
@@ -395,39 +498,34 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
   """
   if key is None:
     key = jax.random.PRNGKey(0)
-  sd = normalize_fampnn_state_dict(raw_state_dict)
+  sd = _ReadRecord(normalize_fampnn_state_dict(raw_state_dict))
   has_conf = has_fampnn_confidence_head(sd)
-  num_enc = sum(
-    1 for k in sd if k.startswith("fa_encoder.encoder_layers.") and k.endswith(".W1.weight")
-  )
-  num_dec = sum(
-    1 for k in sd if k.startswith("fa_encoder.decoder_layers.") and k.endswith(".W1.weight")
-  )
-  num_gvp = sum(
-    1
-    for k in sd
-    if k.startswith("fa_encoder.gvp_encoder.encoder_layers.")
-    and k.endswith(".conv.message_func.0.ws.weight")
-  )
-  scn_depth = sum(
-    1 for k in sd if k.startswith("scn_diffusion.denoiser.blocks.") and k.endswith(".mlp.fc1.weight")
-  )
-  use_sc_feat = "fa_encoder.sidechain_features.edge_embedding.weight" in sd
-  has_w_out = "W_out.weight" in sd
-  has_f_emb = "scn_diffusion.denoiser.f_embedder.weight" in sd
-  if "fa_encoder.gvp_encoder.W_out.1.ws.weight" in sd:
+  num_enc = _layer_count(sd, "fa_encoder.encoder_layers.")
+  num_dec = _layer_count(sd, "fa_encoder.decoder_layers.")
+  num_gvp = _layer_count(sd, "fa_encoder.gvp_encoder.encoder_layers.")
+  scn_depth = _layer_count(sd, "scn_diffusion.denoiser.blocks.")
+  # A part is built if the file holds any of it, so that one absent tensor is reported as lacking
+  # and does not remove the part. The sequence head and the ``f`` embedder, which every released
+  # checkpoint holds, are always built: without the head the model would read the two ``mlp_seq``
+  # layers, which no checkpoint supplies.
+  use_sc_feat = any(k.startswith("fa_encoder.sidechain_features.") for k in sd)
+  has_w_out = True
+  has_f_emb = True
+  if any(k.startswith("fa_encoder.gvp_encoder.W_out.1.") for k in sd):
     gvp_w_out_mode = "gvp"
     gvp_rotate_out = False
-  elif "fa_encoder.gvp_encoder.W_out.weight" in sd:
+  elif any(k in sd for k in ("fa_encoder.gvp_encoder.W_out.weight", "fa_encoder.gvp_encoder.W_out.bias")):
     gvp_w_out_mode = "linear"
     gvp_rotate_out = True
   else:
     gvp_w_out_mode = "norm"
     gvp_rotate_out = True
 
-  conf_has_upstream = "scn_confidence.mlp.2.weight" in sd
+  conf_has_upstream = any(k.startswith("scn_confidence.mlp.") for k in sd)
   conf_num_bins = (
-    int(sd["scn_confidence.mlp.2.weight"].shape[0]) // 33 if conf_has_upstream else 64
+    int(sd["scn_confidence.mlp.2.weight"].shape[0]) // 33
+    if "scn_confidence.mlp.2.weight" in sd
+    else 64
   )
 
   edm_const = fampnn_edm_constants(raw_state_dict, sd)
@@ -452,6 +550,9 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
     conf_max_bin=edm_const["conf_max_bin"],
     key=key,
   )
+
+  initial = model
+  model = mark_unsupplied(model)
 
   # 1. Load FAEncoder
   fa: FAEncoder = model.fa_encoder
@@ -595,7 +696,7 @@ def convert_fampnn_state_dict(  # noqa: PLR0915
       conf = eqx.tree_at(lambda m: m.mlp_2, conf, m2)
     model = eqx.tree_at(lambda m: m.scn_confidence, model, conf)
 
-  return model
+  return _require_supplied(model, initial, sd, conf_has_upstream=conf_has_upstream)
 
 
 def convert_fampnn_checkpoint(
@@ -664,5 +765,7 @@ def convert_fampnn_checkpoint(
     "conf_max_bin": model.conf_max_bin,
     "num_tensors": len(sd),
     "output_sha256": output_sha256,
+    "leaf_names": list(named_leaves(model)),
+    "leaf_digest": leaf_digest(named_leaves(model)),
   }
   return model, manifest

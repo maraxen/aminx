@@ -113,6 +113,12 @@ allowlist = [
 # driver-backed families below.
 dynamic_count = 2
 
+[module."src/aminx/families/fampnn/leaf_layout.py"]
+# 1 call site (line 87): importlib.resources.files("aminx.families.fampnn") /
+# "published_layout.json" (declared in `files` below).
+files = ["src/aminx/families/fampnn/published_layout.json"]
+dynamic_count = 1
+
 [module."src/aminx/io/__init__.py"]
 # 1 call site (line 31): importlib.import_module(mod_name) lazily loads
 # aminx.io.campaign_sink or aminx.io.designs on attribute access.
@@ -174,7 +180,9 @@ soft = [
 ]
 
 [module."tests/io/test_family_weights.py"]
-# 1 call site (line 212): files("aminx.io").joinpath("family_weights.json").
+# 2 call sites: files("aminx.io").joinpath("family_weights.json"), and in the leaf guards
+# importlib.import_module(DRIVER_BACKED_FAMILY_MODULES[family]), which imports the driver of the
+# checkpoint's family; any of the seven in `soft` can be reached.
 # Also reads NOTICE-weights.md and the redistribution ADR under .praxia/docs/decisions/.
 files = [
   "src/aminx/io/family_weights.json",
@@ -182,10 +190,19 @@ files = [
   ".praxia/docs/decisions/261014_redistribution-of-pottsmpnn-lasermpnn-and-protonpottsmpnn-weights-on-hugging-face.md",
   ".praxia/docs/specs/261026_mpnn-variant-weights-scope-spec.md",
 ]
+soft = [
+  "aminx.families.potts_mpnn",
+  "aminx.families.laser_mpnn",
+  "aminx.families.protonpotts_mpnn",
+  "aminx.families.caliby",
+  "aminx.families.fampnn",
+  "aminx.families.thermo_mpnn",
+  "aminx.families.frustra_mpnn",
+]
 data_prefixes = [
   ".praxia/docs/decisions/",
 ]
-dynamic_count = 1
+dynamic_count = 2
 
 [module."tests/io/test_pinned_revision_coverage.py"]
 # 2 call sites (lines 26, 78): files("aminx.model_params") and files("aminx.io").

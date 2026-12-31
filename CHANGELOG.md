@@ -30,6 +30,25 @@
 
 ### Fixed
 
+- **The published FAMPNN checkpoints (`fampnn_0_0`, `fampnn_0_3`, `fampnn_0_3_cath`) load again.** Every one failed with a leaf shape error ((16, 15) against (6,)), in 0.6.2 as well: they were written before two LayerNorms were removed from the sidechain GVP embedding. They are now recognised by sha256, read by leaf name (the removed LayerNorms must still hold their initial values, so no trained data is skipped) and compared with a stored check value; the published files are unchanged. A FAMPNN `.eqx` converted from now on lists its leaf names in the manifest, and one with leftover leaves is refused.
+- Tests of published FAMPNN and Caliby checkpoints no longer replace a file that fails to load with a random model, or pass over it, and the FrustraMPNN knob tests run on the published weights instead of random ones. A file that cannot be obtained is a skip with its reason. A stored digest of the loaded leaves of every other published checkpoint fails the tests if a change to a module would load a file in another order.
+- **What is known about the published weights.** The stored digests only show that a load is unchanged since this version. Separately, the loaded floating-point arrays were compared by value with the original checkpoints (names read for one file per architecture):
+  - equal: `fampnn` (3), `proteinmpnn` (4), `ligandmpnn` (4) and its side-chain packer, `solublempnn` (4), both membrane models, `abmpnn`, `cyclicmpnn`, `hypermpnn` (4), `antibmpnn` (4), CA models (3), `pottsmpnn` (5), `thermo_mpnn` (7), `caliby` (8, `W_s` transposed), FrustraMPNN megascale (the `.ckpt` and trunk whose sha256 its manifest records);
+  - equal after the converter's token permutations: `protonpottsmpnn_v6_30`;
+  - LASErMPNN (3): encoder and decoder equal; the chi-offset heads were absent from the files published for 0.6.2 and earlier (next entry).
+- **LASErMPNN no longer invents its chi-offset heads, and the published files now hold them.** The files published for 0.2.1 to 0.6.2 did not. aminx filled the heads from `random_seed` without saying so, which gives wrong side-chain angles and, because later residues see the angles already placed, can change the designed sequence.
+  - **Affected in 0.2.1 to 0.6.2:**
+    - `score:proofread_conditional`, **with any weights, including the original LASErMPNN `.pt`**: this path never read the heads from the file.
+    - `sample` with a published checkpoint, with any `.eqx`, or with any file named through `checkpoint_registry_path`, including the original `.pt`. Only `sample` with the original `.pt` passed as `model_local_path` read the real heads.
+    - `score:logits`, `score:nll` and `score:proofread_unconditional` do not use the heads.
+  - **What to redo:** rerun, with this version, every `score:proofread_conditional` result, and every `sample` result except those made with the original `.pt` passed as `model_local_path`.
+  - **New files:** the three LASErMPNN checkpoints hold the heads after the model and are pinned, by sha256 and Hub revision, to `f11fa31e`. Loading by `checkpoint_id` fetches them. An `AMINX_WEIGHTS_DIR` that holds the earlier files is refused (sha256 mismatch): fetch the new ones. A `.eqx` you built yourself has no heads: rebuild it.
+  - **Do not load a new file with 0.6.2 or earlier** through `model_local_path`: it loads without an error and still draws the heads from the seed. Upgrade first. Those releases, loading by `checkpoint_id`, keep fetching the earlier files.
+  - A file without heads, or a `.pt` that lacks a head tensor, now raises when the heads are needed.
+  - **How to check:** on the new version these calls run with a published `checkpoint_id` and no longer depend on the seed for the heads; on a file without heads they raise.
+- **A checkpoint that lacks a model tensor is refused (LASErMPNN and FAMPNN).** An incomplete `.pt` loaded without error and the missing parameters kept random values. The loaders and converters now name the missing tensors. The released checkpoints are complete and give the same parameters as before. A FAMPNN state dict must also hold `W_out`, `scn_std` and the `f` embedder, and one with a tensor the model has no place for is refused: before, a stack that lacked part of its last layer was built one layer shorter.
+- **Non-finite values in a LASErMPNN file are refused**, as in FAMPNN.
+- **A published LASErMPNN `.eqx` passed as `model_local_path` without its `.json` is refused.** It loaded with no hydrogen slots, with only a log warning. Put the `.json` next to it, or load it by `checkpoint_id`.
 - **Residues with insertion codes (`82`, `82A`, `82B`) get positions of their own**, as in the
   original models; they shared one. **Who notices:** anyone who reads structure files with
   insertion codes, which antibody numbering schemes (Kabat, Chothia, IMGT) use: logits, scores

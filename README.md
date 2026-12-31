@@ -579,7 +579,8 @@ determine which weights execute. Resolution order, and it stops at the first hit
 3. **Hugging Face Hub**, pinned to `HF_REVISION` in `aminx/io/weights.py`.
 
 **Family checkpoints (0.2.1+).** The PottsMPNN, LASErMPNN and ProtonPottsMPNN families resolve through
-the same order, from the same pinned Hub revision, by `--checkpoint-id` alone. Nine are published:
+the same order, by `--checkpoint-id` alone, from the same pinned Hub revision except the three
+LASErMPNN rows, which pin the later commit that added their chi-offset heads. Nine are published:
 `pottsmpnn_{vanilla_20,vanilla_30,sol_20,sol_30,ft}`,
 `lasermpnn_{nothing_heldout,noise_ligandmpnn_split,soluble_65000}` and `protonpottsmpnn_v6_30`. Each is
 a raw `.eqx` with a `.json` manifest beside it; both are checked against the sha256 table in

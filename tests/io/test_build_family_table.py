@@ -84,3 +84,16 @@ def test_header_keys_are_restored() -> None:
   assert table["schema_version"] == 1
   assert "do not edit by hand" in table["note"]
   assert list(table)[:2] == ["schema_version", "note"]
+
+
+def test_rebuilding_the_pinned_bytes_keeps_the_revision() -> None:
+  """A rebuilt row keeps the pinned Hub revision only when both sha256 are unchanged."""
+  generator = _load_generator()
+  row = {key: f"{key}-value" for key in generator.TABLE_KEYS}
+  pinned = [{**row, "revision": "a" * 40}]
+  same = generator.assemble_table([row], pinned)["checkpoints"]
+  other = generator.assemble_table([{**row, "sha256": "new"}], pinned)["checkpoints"]
+  manifest = generator.assemble_table([{**row, "manifest_sha256": "new"}], pinned)["checkpoints"]
+  assert same[0]["revision"] == "a" * 40
+  assert "revision" not in other[0]
+  assert "revision" not in manifest[0]
