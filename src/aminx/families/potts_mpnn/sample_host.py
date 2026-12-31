@@ -36,7 +36,8 @@ from aminx.families.potts_mpnn.model import PottsMPNN, _encoder_states, cast_flo
 from aminx.families.potts_mpnn.noise_levels import potts_backbone_noise_levels
 from aminx.families.potts_mpnn.refine import BindingTables, PottsRefine, check_tied_only_groups
 from aminx.host.bucketing import bucket_ladder
-from aminx.host.family_driver import FamilyBatch, SinkArraySpec
+from aminx.host.design_options import check_positions
+from aminx.host.family_driver import FamilyBatch, SinkArraySpec, check_sample_window
 from aminx.host.omit_aa_bias import omit_letter_indices
 from aminx.run.options import PottsMPNNOptions
 
@@ -395,9 +396,8 @@ def prepare_sample(
   chain_m_pos = np.asarray(padded.chain_m_pos, dtype=np.float32).copy()
   fixed = getattr(spec, "fixed_positions", None)
   if fixed is not None:
-    for index in np.asarray(fixed, dtype=np.int32).reshape(-1):
-      if 0 <= int(index) < chain_m_pos.shape[0]:
-        chain_m_pos[int(index)] = 0.0
+    for index in check_positions(fixed, features.L_total, "fixed_positions", "pottsmpnn"):
+      chain_m_pos[index] = 0.0
   bias, bias_by_res = _split_bias(
     getattr(spec, "bias", None),
     features.L_total,
@@ -551,6 +551,7 @@ class SampleStages:
     dropout_key: jax.Array,
   ) -> Mapping[str, jax.Array]:
     del scalar_dropout
+    check_sample_window(self._spec, chunk_count)
     rows = [
       self._one(ready, chunk_start, chunk_count, dropout_key) for ready in batch.arrays["ready"]
     ]

@@ -55,7 +55,19 @@ from aminx.families.fampnn.sampler import (
 )
 from aminx.families.fampnn.scoring import read_mutations_csv, score_all_muts, score_multi
 from aminx.host.bucketing import bucket_ladder
-from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  Partial,
+  other_family_blocks,
+)
+from aminx.host.family_driver import (
+  FAMILY_DRIVERS,
+  FamilyBatch,
+  FamilyStages,
+  SinkArraySpec,
+  check_sample_window,
+)
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
 from aminx.io.upstream_pdb import PottsInputError
@@ -590,7 +602,7 @@ class _FAMPNNStages:
     Mapping[str, jax.Array]
       Output arrays keyed by sink schema name.
     """
-    del chunk_start, chunk_count, scalar_dropout
+    del scalar_dropout
     prepared = cast("tuple[FAMPNNPrepared, ...]", batch.arrays["prepared"])
     seed = int(getattr(self._spec, "random_seed", 0) or 0)
     if self._purpose in ("score:logits", "score:nll"):
@@ -602,7 +614,7 @@ class _FAMPNNStages:
     if self._purpose == "sidechain_pack":
       return self._run_sidechain_pack(prepared, dropout_key, seed)
 
-    num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
+    check_sample_window(self._spec, chunk_count)
     temps = _temperatures(getattr(self._spec, "temperature", None))
     opt = self._options
 
@@ -618,10 +630,11 @@ class _FAMPNNStages:
       t_xyz: list[jax.Array] = []
       t_psce: list[jax.Array] = []
       for t_idx, temp in enumerate(temps):
+        # ``split`` is prefix-stable, so design i has one key however the designs are chunked.
         s_keys = jax.random.split(
           jax.random.fold_in(dropout_key, seed + idx * 100 + t_idx),
-          num_samples,
-        )
+          chunk_start + chunk_count,
+        )[chunk_start:]
         outs = [_sample_one(self._model, inputs, opt, temp, s_key) for s_key in s_keys]
         t_seqs.append(jnp.stack([o[0] for o in outs], axis=0))
         t_logits.append(jnp.stack([o[1] for o in outs], axis=0))
@@ -1184,6 +1197,44 @@ class FAMPNNDriver:
   name = "fampnn"
   options_type = FAMPNNOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
+  design_support = DesignSupport(
+    honoured={
+      "sample_start": ("sample",),
+      "num_samples": ("sample", "sidechain_pack"),
+      "num_samples_per_pdb": ("sidechain_pack",),
+      "temperature": ("sample",),
+      "bias": ("sample",),
+      "fixed_positions": ("sample", "sidechain_pack", "score:nll", "score:logits"),
+      "fixed_mask": ("sample", "sidechain_pack", "score:nll", "score:logits"),
+      "fixed_tokens": ("sample", "sidechain_pack", "score:nll", "score:logits"),
+      "omit_aa": ("sample",),
+      "omit_aa_per_position": ("sample",),
+      "fampnn": ("sample", "sidechain_pack", "score:*"),
+    },
+    partial={
+      "sequences_to_score": Partial(
+        ("score:*",),
+        "no score purpose reads them; the driver refuses them itself",
+      ),
+    },
+    not_relevant={"ligand_ablation": "no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "residue_numbering",
+      "tied_positions",
+      "backbone_noise",
+      "ligand_conditioning",
+      *other_family_blocks("fampnn"),
+    ),
+  )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """``num_samples_per_pdb`` takes precedence over ``num_samples`` when packing."""
+    per_pdb = getattr(spec, "num_samples_per_pdb", None)
+    count = getattr(spec, "num_samples", 1)
+    if purpose == "sidechain_pack" and per_pdb not in (None, 1) and count not in (1, per_pdb):
+      return {"num_samples": "num_samples_per_pdb takes precedence; set only one of the two."}
+    return {}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return ``True`` for ``sample``, ``sidechain_pack``, and ``score:*`` FAMPNN purposes.

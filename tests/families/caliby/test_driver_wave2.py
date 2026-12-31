@@ -143,7 +143,7 @@ def test_knob_semantics_caliby_seed_contract(tmp_path: Path) -> None:
     out = _CalibyStages(potts_model, spec, "sample")(
       batch,
       chunk_start=0,
-      chunk_count=1,
+      chunk_count=spec.num_samples,
       scalar_dropout=False,
       dropout_key=jax.random.PRNGKey(13),
     )
@@ -420,7 +420,7 @@ def test_conformer_file_ensemble_wiring_alignment_and_aggregation(tmp_path: Path
   sample_out = drv.stages(spec_primary, "sample", model)(
     batch_primary,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=spec_primary.num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(0),
   )
@@ -520,7 +520,7 @@ def test_packer_driver_returns_atom37_and_reads_manifest_metadata(tmp_path: Path
 def test_default_sampling_specification_uses_caliby_potts_temperature() -> None:
   """Unset SamplingSpecification temperature resolves to 0.01 (not ProteinMPNN's 0.1)."""
   default_spec = SamplingSpecification(inputs=(), model_family="caliby", checkpoint_id="caliby")
-  assert default_spec.temperature == (0.1,)  # SamplingSpecification UNSET placeholder
+  assert default_spec.temperature == (0.01,)  # unset is stored as potts_temperature
   assert _resolve_sampling_temperatures(default_spec, CalibyOptions()) == [0.01]
   assert _resolve_sampling_temperatures(default_spec, CalibyOptions(potts_temperature=0.05)) == [
     0.05

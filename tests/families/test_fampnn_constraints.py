@@ -164,7 +164,7 @@ def _run(spec: Any, purpose: str = "sample", model: Any = MODEL) -> dict[str, ja
     stage(
       FX.batch,
       chunk_start=0,
-      chunk_count=1,
+      chunk_count=getattr(spec, "num_samples", 1),
       scalar_dropout=False,
       dropout_key=jax.random.PRNGKey(0),
     ),

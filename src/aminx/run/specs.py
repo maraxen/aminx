@@ -20,7 +20,15 @@ from aminx.io.residue_reading import ResidueReading, check_residue_reading
 from aminx.io.weights import family_checkpoints, get_topology_for_checkpoint
 from aminx.model.versions import MODEL_VERSION, MODEL_WEIGHTS
 
-from .spec import UNSET, RunSpec, Unset, _as_temperature_tuple, build_run_spec
+from .spec import (
+  UNSET,
+  RunSpec,
+  Unset,
+  _as_temperature_tuple,
+  _DefaultTemperature,
+  _FamilyDefaultTemperature,
+  build_run_spec,
+)
 
 if TYPE_CHECKING:
   from jaxtyping import ArrayLike
@@ -1041,7 +1049,9 @@ class ScoringSpecification(RunSpecification):
   # Ligand channel, mirroring SamplingSpecification so a scoring spec built from a sampling
   # row keeps the ligand it was sampled under. Without these a LigandMPNN checkpoint was
   # scored with NO ligand and nothing said so (#167).
-  ligand_conditioning: bool = False
+  # None = not said. Kept apart from False so that a LigandMPNN run on a file with a ligand and no
+  # ligand_context_path can ask which was meant (host/ligand_context_check.py).
+  ligand_conditioning: bool | None = None
   ligand_context_path: str | Path | None = None
   ar_mask: ArrayLike | None = None
   ar_masks: ArrayLike | None = None
@@ -1200,12 +1210,35 @@ class SamplingSpecification(RunSpecification):
   pssm_log_odds_flag: bool = False
   pssm_bias_flag: bool = False
 
+  def _resolve_temperature(self) -> Sequence[float | None]:
+    """Resolve ``temperature``, keeping "not set" distinguishable from a given value.
+
+    Unset on Caliby is ``caliby.potts_temperature`` and on ProtonPottsMPNN is
+    ``protonpotts.temperature``, not the ProteinMPNN default, also when the family changed through
+    ``replace``.
+    """
+    value = self.temperature
+    if value is not UNSET and not isinstance(value, _DefaultTemperature):
+      return _as_temperature_tuple(value, self.model_family)
+    if self.model_family == "caliby":
+      from .options import CalibyOptions  # noqa: PLC0415
+
+      options = self.caliby if self.caliby is not None else CalibyOptions()
+      return _FamilyDefaultTemperature((float(options.potts_temperature),))
+    if self.model_family == "protonpottsmpnn":
+      from .options import ProtonPottsOptions  # noqa: PLC0415
+
+      proton = self.protonpotts if self.protonpotts is not None else ProtonPottsOptions()
+      return _FamilyDefaultTemperature((float(proton.temperature),))
+    if value is UNSET:
+      return _DefaultTemperature(_as_temperature_tuple(UNSET, self.model_family))
+    if isinstance(value, _FamilyDefaultTemperature):
+      # LASErMPNN included: an arm moved onto it keeps the usual number, not argmax.
+      return _DefaultTemperature(_as_temperature_tuple(UNSET, "proteinmpnn"))
+    return value
+
   def _resolve_family_defaults(self) -> None:
-    object.__setattr__(
-      self,
-      "temperature",
-      _as_temperature_tuple(self.temperature, self.model_family),
-    )
+    object.__setattr__(self, "temperature", self._resolve_temperature())
     object.__setattr__(self, "omit_aa", tuple(str(token) for token in self.omit_aa))
     per_position = self.omit_aa_per_position
     if per_position is not None:

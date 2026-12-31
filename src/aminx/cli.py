@@ -1084,6 +1084,17 @@ def run_score(
     str,
     _OPT(help="Multi-state aggregation strategy"),
   ] = "arithmetic_mean",
+  ligand_conditioning: Annotated[
+    bool | None,
+    _OPT(
+      help=(
+        "LigandMPNN: --ligand-conditioning requires a ligand context; "
+        "--no-ligand-conditioning scores without the ligand on purpose (not together with "
+        "--ligand-context-path)."
+      ),
+    ),
+  ] = None,
+  ligand_context_path: Annotated[Path | None, _OPT(help="Ligand context path")] = None,
 ) -> None:
   """Score sequences against structure inputs (non-serializable fields: conformational_states, decoding_order_fn)."""
   if not inputs:
@@ -1107,6 +1118,8 @@ def run_score(
   try:
     spec = ScoringSpecification(
       inputs=inputs,
+      ligand_conditioning=ligand_conditioning,
+      ligand_context_path=ligand_context_path,
       **_base_spec_kwargs(b),  # type: ignore[arg-type]
       sequences_to_score=sequences_to_score,
       output_kind=cast(
@@ -1683,6 +1696,17 @@ def spec_emit_score(
     str,
     _OPT(help="Multi-state aggregation strategy"),
   ] = "arithmetic_mean",
+  ligand_conditioning: Annotated[
+    bool | None,
+    _OPT(
+      help=(
+        "LigandMPNN: --ligand-conditioning requires a ligand context; "
+        "--no-ligand-conditioning scores without the ligand on purpose (not together with "
+        "--ligand-context-path)."
+      ),
+    ),
+  ] = None,
+  ligand_context_path: Annotated[Path | None, _OPT(help="Ligand context path")] = None,
 ) -> None:
   """Emit ScoringSpecification as JSON (non-serializable fields excluded)."""
   if not inputs:
@@ -1706,6 +1730,8 @@ def spec_emit_score(
   try:
     spec = ScoringSpecification(
       inputs=inputs,
+      ligand_conditioning=ligand_conditioning,
+      ligand_context_path=ligand_context_path,
       **_base_spec_kwargs(b),  # type: ignore[arg-type]
       sequences_to_score=sequences_to_score,
       output_kind=cast(

@@ -34,12 +34,14 @@ from aminx.families.protonpotts_mpnn.vocab import (
   canonical_letter,
   token_index,
 )
+from aminx.host import family_runner
 from aminx.host.campaign import plan_campaign_manifest
 from aminx.host.family_driver import FAMILY_DRIVERS
 from aminx.host.runner import sample
 from aminx.run.options import PottsMPNNOptions, ProtonPottsOptions
 from aminx.run.specs import SamplingSpecification
 from aminx.utils.aa_convert import MPNN_ALPHABET
+from tests.host._strict_compare import assert_differs, assert_same
 
 _ALL_20 = STANDARD_LETTERS
 _RESIDUES = ["ALA", "HIS", "ASP", "GLU", "GLY", "LYS"]
@@ -770,6 +772,7 @@ def test_campaign_manifest_roundtrip_applies_omit_aa_per_position_for_both_famil
     output_h5_path=None,
     output_zarr_path=None,
     num_samples=2,
+    sample_count=2,
     samples_chunk_size=2,
     potts_mpnn=PottsMPNNOptions(optimization_mode="potts", optimization_temperature=0.0),
   )
@@ -784,6 +787,8 @@ def test_campaign_manifest_roundtrip_applies_omit_aa_per_position_for_both_famil
     output_h5_path=None,
     output_zarr_path=None,
     num_samples=1,
+    # The row holds the temperature it was planned with, so a new one is stated in both places.
+    temperature=0.0,
     protonpotts=ProtonPottsOptions(
       binder_chain="A",
       center_types=(),
@@ -797,3 +802,78 @@ def test_campaign_manifest_roundtrip_applies_omit_aa_per_position_for_both_famil
   )
   proton_seq = np.asarray(sample(proton_spec)["structures"]["0"]["arrays"]["sequence"])
   assert set(proton_seq[:, target_pos].tolist()) == {w_idx_proton}
+
+
+def test_the_protonpotts_block_temperature_changes_the_design(
+  registered_drivers: None,
+  toy_pdb: Path,
+  protonpotts_model_path: Path,
+) -> None:
+  """Why a ``temperature`` the sampler would not use is refused: the number it uses matters."""
+  del registered_drivers
+
+  def designs(temperature: float) -> np.ndarray:
+    spec = SamplingSpecification(
+      inputs=[str(toy_pdb)],
+      max_length=len(_RESIDUES),
+      model_family="protonpottsmpnn",
+      model_local_path=protonpotts_model_path,
+      num_samples=1,
+      protonpotts=ProtonPottsOptions(
+        binder_chain="A",
+        center_types=(),
+        explicit_centers=((1, "HIS-P"),),
+        infill_scope="chain",
+        block_size=2,
+        samples_per_site=8,
+        block_max_rounds=2,
+        temperature=temperature,
+      ),
+    )
+    return np.asarray(sample(spec)["structures"]["0"]["arrays"]["sequence"])
+
+  cold, hot = designs(0.05), designs(100.0)
+  assert cold.size > 0
+  assert cold.shape == hot.shape
+  assert not np.array_equal(cold, hot)
+
+
+def test_following_the_advice_for_an_old_protonpotts_specification_keeps_its_result(
+  registered_drivers: None,
+  toy_pdb: Path,
+  protonpotts_model_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  """Earlier versions stored ``[0.1]`` for an unset temperature and ran at the block's value."""
+  del registered_drivers
+  common = {
+    "inputs": [str(toy_pdb)],
+    "max_length": len(_RESIDUES),
+    "model_family": "protonpottsmpnn",
+    "model_local_path": protonpotts_model_path,
+    "num_samples": 1,
+    "protonpotts": ProtonPottsOptions(
+      binder_chain="A",
+      center_types=(),
+      explicit_centers=((1, "HIS-P"),),
+      infill_scope="chain",
+      block_size=2,
+      samples_per_site=8,
+      block_max_rounds=2,
+    ),
+  }
+
+  def designs(**extra: object) -> np.ndarray:
+    arrays = sample(SamplingSpecification(**{**common, **extra}))["structures"]["0"]["arrays"]
+    return np.asarray(arrays["sequence"])
+
+  with pytest.raises(ValueError, match="Remove the temperature key, or plan the campaign again"):
+    designs(temperature=0.1)
+  followed = designs()
+  # What the old specification gave before it was refused.
+  with monkeypatch.context() as patch:
+    patch.setattr(family_runner, "refuse_unhonoured_options", lambda *_args: None)
+    before = designs(temperature=0.1)
+  assert_same(followed, before, "sequence")
+  hot = designs(protonpotts=replace(common["protonpotts"], temperature=50.0))
+  assert_differs(hot, followed, "sequence")

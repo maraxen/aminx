@@ -28,6 +28,7 @@ from aminx.host._sampling_helper import (
   _structure_ids_for_batch,
 )
 from aminx.host.bucketing import batch_span, repad_residue_axis, score_rung, trim_residue_axis
+from aminx.host.design_options import refuse_block_on_shared_path
 from aminx.host.family_driver import (
   DRIVER_BACKED_FAMILY_MODULES,
   FAMILY_DRIVERS,
@@ -37,6 +38,7 @@ from aminx.host.family_driver import (
 )
 from aminx.host.family_runner import run_family_driver
 from aminx.host.kernel_dispatch import _sample_batch, _spec_sample_rung
+from aminx.host.ligand_context_check import refuse_unsupplied_ligand
 from aminx.host.logit_aggregation import (
   aggregate_logits,
   aggregate_pseudo_perplexities,
@@ -372,6 +374,8 @@ def sample(
   if spec is None:
     spec = SamplingSpecification(**kwargs)
 
+  refuse_unsupplied_ligand(spec)
+
   # FamilyDriver dispatch. An empty registry leaves this path untouched.
   purpose = "sample"
   if (d := _family_driver_for(spec)) is not None:
@@ -383,6 +387,7 @@ def sample(
     if purpose not in d.mpnn_fallback_purposes:
       msg = f"{d.name} does not support {purpose} in v1"
       raise ValueError(msg)
+    refuse_block_on_shared_path(d, spec, purpose)
 
   # F002/F003 guard [260826_aminx-invariant-audit]: runner.sample cannot honour
   # multistate spec fields.  score() routes through _score_fused_multistate which
@@ -1890,6 +1895,7 @@ def score(  # noqa: PLR0915
   allow_extra_ligand_structure_ids = bool(kwargs.pop("_allow_extra_ligand_structure_ids", False))
   if spec is None:
     spec = ScoringSpecification(**kwargs)
+  refuse_unsupplied_ligand(spec)
 
   purpose = f"score:{spec.output_kind}"
   if (d := _family_driver_for(spec)) is not None:
@@ -1921,6 +1927,7 @@ def score(  # noqa: PLR0915
     if purpose not in d.mpnn_fallback_purposes:
       msg = f"{d.name} does not support {purpose} in v1"
       raise ValueError(msg)
+    refuse_block_on_shared_path(d, spec, purpose)
 
   if spec.output_h5_path:
     msg = "score runner: HDF5 streaming output not yet implemented; omit --output-h5-path for in-memory results"
@@ -2011,6 +2018,14 @@ def score(  # noqa: PLR0915
   # have no field to receive them, so a LigandMPNN checkpoint was scored WITHOUT its ligand and
   # nothing said so -- the returned NLL is a different, worse-conditioned number. Refuse every
   # combination this surface cannot honour rather than dropping it.
+  if spec.ligand_conditioning is False and spec.ligand_context_path is not None:
+    msg = (
+      "score runner: ligand_conditioning=False was given together with ligand_context_path, and "
+      "this surface would read the ligand anyway. To use the ligand, drop "
+      "ligand_conditioning=False (--no-ligand-conditioning) or set it to True; to score without "
+      "it, drop ligand_context_path (--ligand-context-path)."
+    )
+    raise ValueError(msg)
   ligand_requested = bool(spec.ligand_conditioning) or spec.ligand_context_path is not None
   if spec.sidechain_conditioning:
     msg = (
@@ -2292,9 +2307,8 @@ def score(  # noqa: PLR0915
         struct_len,
         canonical_structure_ids=canonical_structure_ids,
         batch_structure_ids=batch_structure_ids,
-        # ScoringSpecification.ligand_conditioning is a plain bool where False means "not
-        # required" (a ligand_context_path alone requests the ligand); it is not the sampling
-        # tri-state's ablate switch.
+        # Scoring has no ablate switch: a ligand_context_path requests the ligand, and False
+        # given with a path is refused above.
         ablate_ligand=False,
         allow_extra_structure_ids=allow_extra_ligand_structure_ids,
       )

@@ -75,12 +75,25 @@ from aminx.families.caliby.sidechain_diffusion import (
   sample_sidechains_atom37,
 )
 from aminx.host.bucketing import bucket_ladder
-from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  Partial,
+  other_family_blocks,
+)
+from aminx.host.family_driver import (
+  FAMILY_DRIVERS,
+  FamilyBatch,
+  FamilyStages,
+  SinkArraySpec,
+  check_sample_window,
+)
 from aminx.host.omit_aa_bias import omit_aa_is_active, omit_letter_indices
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.io.torch_checkpoint import load_restricted_torch_checkpoint
 from aminx.io.upstream_pdb import PottsInputError
 from aminx.run.options import CalibyOptions
+from aminx.run.spec import _DefaultTemperature
 
 _HANDLED: frozenset[str] = frozenset(
   {
@@ -967,11 +980,10 @@ def _derive_sample_key(dropout_key: jax.Array, seed: int, idx: int, t_idx: int) 
 def _resolve_sampling_temperatures(spec: Any, options: CalibyOptions) -> list[float]:  # noqa: ANN401
   """Resolve Potts sampling temperatures from ``spec.temperature`` and ``options.potts_temperature``.
 
-  ``SamplingSpecification`` resolves ``UNSET`` temperature to ProteinMPNN's default ``(0.1,)`` in
-  ``aminx.run.specs``. A missing/empty value or lone resolved ``0.1`` is therefore treated as unset
-  so Caliby defaults to upstream ``options.potts_temperature`` (``0.01``). An explicit single
-  temperature other than ``0.1`` is honored and checked against any non-default
-  ``options.potts_temperature`` override; multi-temperature sweeps are preserved.
+  A temperature the caller did not set, or a missing or empty value, is
+  ``options.potts_temperature`` (upstream default ``0.01``). A given single temperature, ``0.1``
+  included, is used and checked against any non-default ``options.potts_temperature``;
+  multi-temperature sweeps are preserved.
   """
   opt_temp = float(options.potts_temperature)
   temps_raw = getattr(spec, "temperature", None)
@@ -981,7 +993,7 @@ def _resolve_sampling_temperatures(spec: Any, options: CalibyOptions) -> list[fl
     temps = [float(temps_raw)]
   else:
     temps = [float(t) for t in temps_raw]
-  if not temps or (len(temps) == 1 and temps[0] == 0.1):
+  if not temps or isinstance(temps_raw, _DefaultTemperature):
     return [opt_temp]
   if len(temps) == 1:
     if opt_temp != _DEFAULT_POTTS_TEMPERATURE and temps[0] != opt_temp:
@@ -1371,8 +1383,14 @@ class _CalibyStages:
     prepared: tuple[CalibyPrepared, ...],
     dropout_key: jax.Array,
     seed: int,
+    *,
+    first_sample: int,
+    num_samples: int,
   ) -> Mapping[str, jax.Array]:
     """Sample sequences from the Caliby Potts model via ``sample_potts`` (DLMC / Chromatic Gibbs).
+
+    Draws designs ``first_sample .. first_sample + num_samples - 1`` of each structure, so
+    consecutive chunks equal one call for all of them.
 
     Vectorizes ``num_samples`` natively over the explicit ``(B, L)`` batch axis inside
     :func:`aminx.families.caliby.potts_sampler.sample_potts` with exact ``-inf`` masking
@@ -1381,7 +1399,6 @@ class _CalibyStages:
     ``symmetry_pos``), honoring ``potts_only_cond`` and deriving collision-free
     per-``(seed, struct_idx, temp_idx)`` PRNG keys via chained ``jax.random.fold_in``.
     """
-    num_samples = int(getattr(self._spec, "num_samples", 1) or 1)
     temps = _resolve_sampling_temperatures(self._spec, self._options)
     seq_batches: list[jax.Array] = []
     energy_batches: list[jax.Array] = []
@@ -1449,7 +1466,9 @@ class _CalibyStages:
           omit_mask=omit_mask,
           alphabet=AMINX21_ALPHABET,
           ban_unknown=True,
-          key=sample_key,
+          # One key per design; ``split`` is prefix-stable, so design i has one key however the
+          # designs are chunked.
+          key=jax.random.split(sample_key, first_sample + num_samples)[first_sample:],
         )
         if resolved is not None and resolved.has_symmetry:
           sampled_seqs = unfold_symmetry_pos(sampled_seqs, resolved.symmetry_groups)
@@ -1492,7 +1511,7 @@ class _CalibyStages:
     Mapping[str, jax.Array]
       Output arrays keyed by sink schema name.
     """
-    del chunk_start, chunk_count, scalar_dropout
+    del scalar_dropout
     prepared = cast("tuple[CalibyPrepared, ...]", batch.arrays["prepared"])
     seed = int(getattr(self._spec, "random_seed", 0) or 0)
 
@@ -1564,7 +1583,15 @@ class _CalibyStages:
         return {"logits": jnp.stack(logit_rows, axis=0)}
       return {"nll": jnp.stack(nll_rows, axis=0)}
 
-    return self._run_potts_sample(potts_model, prepared, dropout_key, seed)
+    check_sample_window(self._spec, chunk_count)
+    return self._run_potts_sample(
+      potts_model,
+      prepared,
+      dropout_key,
+      seed,
+      first_sample=chunk_start,
+      num_samples=chunk_count,
+    )
 
 
 def _apply_multichain_encoding(
@@ -1658,6 +1685,48 @@ class CalibyDriver:
   name = "caliby"
   options_type = CalibyOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
+  design_support = DesignSupport(
+    honoured={
+      "sample_start": ("sample",),
+      "num_samples": ("sample",),
+      "omit_aa": ("sample",),
+      "omit_aa_per_position": ("sample",),
+      "caliby": ("sample", "score:*"),
+    },
+    partial={
+      "temperature": Partial(
+        ("sample",),
+        "unset means caliby.potts_temperature",
+      ),
+      "sequences_to_score": Partial(
+        ("score:*",),
+        "candidates for score:energy; the driver refuses them itself for score:nll and logits",
+      ),
+    },
+    not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "residue_numbering",
+      "num_samples_per_pdb",
+      "bias",
+      "fixed_positions",
+      "fixed_mask",
+      "fixed_tokens",
+      "tied_positions",
+      "backbone_noise",
+      "ligand_conditioning",
+      *other_family_blocks("caliby"),
+    ),
+    advice=dict.fromkeys(("fixed_positions", "fixed_mask", "fixed_tokens", "tied_positions"), "Express position constraints through caliby.pos_constraint_csv."),
+  )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """A packer checkpoint packs the input sequence once per structure."""
+    del purpose
+    if not _is_packer_checkpoint(spec):
+      return {}
+    advice = "A packer checkpoint keeps the input sequence and returns one packing; unset it."
+    return {"num_samples": advice, "temperature": advice, "sample_start": advice}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return whether ``purpose`` is handled for this checkpoint.

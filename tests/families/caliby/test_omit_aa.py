@@ -110,7 +110,7 @@ def _run_stage(
   out = stages(
     batch,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(0),
   )
@@ -432,7 +432,7 @@ def test_omit_aa_end_to_end_with_sampling_specification() -> None:
   out = sample_stage(
     batch,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=spec.num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(1),
   )

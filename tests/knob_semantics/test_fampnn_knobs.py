@@ -150,7 +150,7 @@ def _stage(spec: SamplingSpecification) -> dict[str, jax.Array]:
   )  # fmt: skip
   batch = FamilyBatch(input_indices=(0,), arrays={"prepared": (prep,)}, skipped=(), lengths=(NUM_L,))
   key = jax.random.PRNGKey(0)
-  return dict(_FAMPNNStages(_MODEL, spec, "sample")(batch, chunk_start=0, chunk_count=1, scalar_dropout=False, dropout_key=key))
+  return dict(_FAMPNNStages(_MODEL, spec, "sample")(batch, chunk_start=0, chunk_count=spec.num_samples, scalar_dropout=False, dropout_key=key))
 
 
 def _spec(**kw: object) -> SamplingSpecification:

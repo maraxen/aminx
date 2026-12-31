@@ -243,7 +243,14 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         # isolation claim is the Potts/EBM exclusions above; this is a size ceiling.
         # 261130 (#3679/#313): 64 -> 68. aminx#313 added legitimately selected LASEr test files
         # (tests/families/laser_mpnn/test_hydrogens_out.py, tests/port/test_laser_h_out.py).
-        self.assertLess(len(laser_res.selected_tests), 68)
+        # 261230: 68 -> 72. Four host test files that exercise LASEr are added to the selection
+        # (tests/host/test_caliby_temperature.py, test_driver_campaign_chunks.py,
+        # test_driver_design_options.py, test_ligand_context_refusal.py): 66 -> 70.
+        # 261231: 72 -> 76. Two host test files that exercise LASEr are added to the selection
+        # (tests/host/test_design_support_behaviour.py, test_driver_public_routes.py): 72 -> 74.
+        # 261231: 76 -> 78. The design-support behaviour checks are split over three files, which
+        # share one module that imports every driver: 74 -> 76.
+        self.assertLess(len(laser_res.selected_tests), 78)
 
         # 3. EBM model change selects EBM tests and excludes Potts / LASEr tests
         ebm_res = selector.select_tests(
@@ -293,7 +300,11 @@ class TestRepositorySoundnessInvariants(unittest.TestCase):
         self.assertNotIn("tests/potts/test_runner_smoke.py", frustra_res.implicated_tests)
         self.assertNotIn("tests/families/laser_mpnn/test_driver.py", frustra_res.implicated_tests)
         self.assertNotIn("tests/ebm/test_model.py", frustra_res.implicated_tests)
-        self.assertLess(len(frustra_res.selected_tests), 40)
+        # 261230: the driver design-option tests load and score a FrustraMPNN model and read
+        # its design_support, so a change to the driver has to run them (40 selected).
+        # 261231: test_design_support_behaviour.py also loads a FrustraMPNN model (41 selected).
+        # 261231: its LASErMPNN and FAMPNN files share that module (43 selected).
+        self.assertLess(len(frustra_res.selected_tests), 44)
 
         # 7. Port wave target TOML and reference oracle select only the corresponding port wave test
         port_res = selector.select_tests(

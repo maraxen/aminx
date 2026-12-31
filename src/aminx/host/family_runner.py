@@ -18,6 +18,7 @@ from xtrax.run import ZarrStagingSink, derive_sink_spec
 from xtrax.tiling import AxisSpec, ChunkedMap
 
 from aminx.host._sampling_helper import _canonical_structure_ids_for_spec
+from aminx.host.design_options import refuse_unhonoured_options
 from aminx.host.family_driver import ALPHABET, FamilyBatch, FamilyDriver, SinkArraySpec
 from aminx.host.plan import resolve_chunk_size, resolve_target_samples  # noqa: TID251
 from aminx.tiling.dispatch import make_axis_dispatch
@@ -84,6 +85,17 @@ def _chunk_windows(spec: Any, purpose: str) -> list[tuple[int, int]]:  # noqa: A
     windows.append((start, count))
     start += count
   return windows
+
+
+def _first_sample(spec: Any, purpose: str) -> int:  # noqa: ANN401
+  """Number of the first design of this call: ``spec.sample_start`` for sampling, else 0."""
+  if purpose != "sample":
+    return 0
+  start = int(getattr(spec, "sample_start", None) or 0)
+  if start < 0:
+    msg = f"sample_start must be non-negative, got {start}"
+    raise ValueError(msg)
+  return start
 
 
 def _bind_declared_axes(axes: list[AxisSpec]) -> None:
@@ -166,12 +178,14 @@ def run_family_driver(
   Otherwise chunks are concatenated within each structure and returned.
   """
   _refuse_driver_modes(spec)
+  refuse_unhonoured_options(driver, spec, purpose)
   model = driver.load(spec)
   stages = driver.stages(spec, purpose, model)
   full_schema = dict(driver.result_schema(spec, purpose))
   schema = _chunk_schema(full_schema)
   structure_ids = _canonical_structure_ids_for_spec(spec)
   windows = _chunk_windows(spec, purpose)
+  first_sample = _first_sample(spec, purpose)
   output_kind = _output_kind(purpose)
   scalar_dropout = _scalar_dropout(spec, purpose)
   base_key = jax.random.PRNGKey(int(spec.random_seed))
@@ -203,6 +217,7 @@ def run_family_driver(
       full_schema=full_schema,
       structure_ids=structure_ids,
       windows=windows,
+      first_sample=first_sample,
       scalar_dropout=scalar_dropout,
       base_key=base_key,
       sink=sink,
@@ -282,6 +297,7 @@ def _consume_batch(
   full_schema: Mapping[str, SinkArraySpec],
   structure_ids: list[str],
   windows: list[tuple[int, int]],
+  first_sample: int,
   scalar_dropout: bool,
   base_key: jax.Array,
   sink: ZarrStagingSink | None,
@@ -300,7 +316,8 @@ def _consume_batch(
     produced = dict(
       stages(
         batch,
-        chunk_start=chunk_start,
+        # The stage numbers samples over the whole design set; sink keys stay local to this call.
+        chunk_start=first_sample + chunk_start,
         chunk_count=chunk_count,
         scalar_dropout=scalar_dropout,
         dropout_key=_dropout_key(base_key, purpose, chunk_start),

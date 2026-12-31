@@ -277,6 +277,25 @@ def _as_float_tuple(v: object | None) -> tuple[float, ...]:
   return tuple(float(x) for x in cast("Any", v))
 
 
+class _DefaultTemperature(tuple):  # type: ignore[type-arg]
+  """A sampling temperature the caller did not set.
+
+  It survives ``dataclasses.replace``, so a specification can tell it from the same number given
+  by the caller, and resolve it again when the family or its options change.
+  """
+
+  __slots__ = ()
+
+
+class _FamilyDefaultTemperature(_DefaultTemperature):
+  """An unset temperature taken from one family's options (Caliby, ProtonPottsMPNN).
+
+  Another family must not inherit that number, so it resolves it again.
+  """
+
+  __slots__ = ()
+
+
 def _as_temperature_tuple(value: object, model_family: object) -> tuple[float | None, ...]:
   """Resolve a sampling temperature to a tuple, keeping LASEr ``None`` (argmax).
 

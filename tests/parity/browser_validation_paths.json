@@ -152,6 +152,17 @@
   "src/aminx/host/campaign.py::validate_manifest_rows": "P28",
   "src/aminx/host/campaign.py::write_campaign_manifest": "P28",
   "src/aminx/host/campaign.py::write_manifest": "P28",
+  "src/aminx/host/design_options.py::DesignSupport": "P26",
+  "src/aminx/host/design_options.py::Option": "P26",
+  "src/aminx/host/design_options.py::Partial": "P26",
+  "src/aminx/host/design_options.py::catalogued_fields": "P26",
+  "src/aminx/host/design_options.py::check_positions": "P26",
+  "src/aminx/host/design_options.py::other_family_blocks": "P26",
+  "src/aminx/host/design_options.py::refuse_block_on_shared_path": "P26",
+  "src/aminx/host/design_options.py::numbering_of_parsed_inputs": "P26",
+  "src/aminx/host/design_options.py::refuse_unhonoured_options": "P26",
+  "src/aminx/host/design_options.py::unhonoured_options": "P26",
+  "src/aminx/host/family_driver.py::check_sample_window": "P26",
   "src/aminx/host/family_driver.py::validate_model_family": "P26",
   "src/aminx/host/family_driver.py::FamilyBatch": {
     "internal": "FamilyDriver seam: the host-side protocol by which a non-ProteinMPNN family (PottsMPNN, LASErMPNN) plugs into host/runner.py. ProteinMPNN does not route through it, so no browser P-ID reaches it; covered by tests/host/test_family_driver_seam.py."
@@ -175,6 +186,8 @@
     "internal": "Multi-backend campaign planning: normalizes a backend arm spelling into BackendArmSpec. The browser runs a single ProteinMPNN model and has no campaign planner; covered by tests/host/test_multi_backend_campaign.py."
   },
   "src/aminx/host/campaign.py::row_compile_key": "P28",
+  "src/aminx/host/ligand_context_check.py::context_residue_names": "P26",
+  "src/aminx/host/ligand_context_check.py::refuse_unsupplied_ligand": "P26",
   "src/aminx/host/xtrax_campaign.py::AminxC3AuditFinding": "P28",
   "src/aminx/host/xtrax_campaign.py::AminxC3AuditReport": "P28",
   "src/aminx/host/xtrax_campaign.py::AminxCampaignUnitFn": "P28",

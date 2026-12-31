@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import zarr
 
+from aminx.host.design_options import DesignSupport
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, SinkArraySpec
 from aminx.host.prep import prep_protein_stream_and_model
 from aminx.host.runner import jacobian, sample, score
@@ -36,6 +37,9 @@ class _FakeSampleDriver:
     name = "pottsmpnn"
     options_type = type(None)
     mpnn_fallback_purposes: frozenset[str] = frozenset()
+    design_support = DesignSupport(
+        honoured={"num_samples": ("sample",)}, partial={}, not_relevant={}, refused=(),
+    )
 
     def __init__(self, lengths: Mapping[str, int]) -> None:
         self._lengths = dict(lengths)

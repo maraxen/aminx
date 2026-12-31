@@ -50,6 +50,12 @@ from aminx.families.potts_mpnn.sample_host import (
   sample_schema,
 )
 from aminx.host.bucketing import bucket_ladder
+from aminx.host.design_options import (
+  REFUSED_BY_EVERY_DRIVER,
+  DesignSupport,
+  Partial,
+  other_family_blocks,
+)
 from aminx.host.family_driver import FAMILY_DRIVERS, FamilyBatch, FamilyStages, SinkArraySpec
 from aminx.host.prep import _resolve_driver_checkpoint
 from aminx.run.options import PottsMPNNOptions
@@ -243,6 +249,50 @@ class PottsMPNNDriver:
   name = "pottsmpnn"
   options_type = PottsMPNNOptions
   mpnn_fallback_purposes = frozenset({"jacobian", "inspect", "score:nll", "score:logits"})
+  design_support = DesignSupport(
+    honoured={
+      "sample_start": ("sample",),
+      "temperature": ("sample",),
+      "bias": ("sample",),
+      "fixed_positions": ("sample",),
+      "omit_aa": ("sample",),
+      "omit_aa_per_position": ("sample",),
+      "backbone_noise": ("sample", "score:*"),
+      "sequences_to_score": ("score:energy",),
+      "potts_mpnn": ("sample", "score:*"),
+    },
+    partial={
+      "num_samples": Partial(("sample",), "the optimize_pdb and optimize_fasta paths draw one"),
+      "tied_positions": Partial(("sample",), "explicit 0-based index groups only; not on score"),
+    },
+    not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
+    refused=(
+      *REFUSED_BY_EVERY_DRIVER,
+      "residue_numbering",
+      "num_samples_per_pdb",
+      "fixed_mask",
+      "fixed_tokens",
+      "ligand_conditioning",
+      *other_family_blocks("potts_mpnn"),
+    ),
+    advice={
+      "fixed_mask": "Pass the same positions as 0-based indices in fixed_positions.",
+      "pssm_jsonl": "Set potts_mpnn.pssm_json instead.",
+      "pass_mode": (
+        "PottsMPNN has no tie modes: leave pass_mode at its default and give tied_positions as "
+        "explicit 0-based index groups."
+      ),
+      "sequences_to_score": "score:ddg takes its mutants from the potts_mpnn options; unset it.",
+    },
+  )
+
+  def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
+    """An optimize path refines the sequences in its input file, so there are no later designs."""
+    del purpose
+    options = getattr(spec, "potts_mpnn", None)
+    if not (getattr(options, "optimize_pdb", None) or getattr(options, "optimize_fasta", None)):
+      return {}
+    return {"sample_start": "optimize_pdb and optimize_fasta give one result per input sequence."}
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """True for ``score:energy``, ``score:ddg``, and ``sample``."""

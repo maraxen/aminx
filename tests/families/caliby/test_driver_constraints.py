@@ -191,7 +191,7 @@ def test_knob_semantics_pos_constraint_csv(tmp_path: Path, proposal: str) -> Non
   out = stages(
     batch,
     chunk_start=0,
-    chunk_count=1,
+    chunk_count=spec.num_samples,
     scalar_dropout=False,
     dropout_key=jax.random.PRNGKey(7),
   )
@@ -341,7 +341,7 @@ def test_fixed_pos_scn_distill_refusal_override_overlap_and_omit_conflict(tmp_pa
   )
   with pytest.raises(ValueError, match="Cannot fix sidechains"):
     _CalibyStages(model, spec_overlap, "sample")(
-      batch, chunk_start=0, chunk_count=1, scalar_dropout=False, dropout_key=jax.random.PRNGKey(0)
+      batch, chunk_start=0, chunk_count=spec_overlap.num_samples, scalar_dropout=False, dropout_key=jax.random.PRNGKey(0)
     )
 
   # 4. omit_aa + pos_restrict_aatype banning all 20 AAs at a free position raises ValueError
@@ -359,7 +359,7 @@ def test_fixed_pos_scn_distill_refusal_override_overlap_and_omit_conflict(tmp_pa
   )
   with pytest.raises(ValueError, match="ban all 20 standard amino acids"):
     _CalibyStages(model, spec_conflict, "sample")(
-      batch, chunk_start=0, chunk_count=1, scalar_dropout=False, dropout_key=jax.random.PRNGKey(0)
+      batch, chunk_start=0, chunk_count=spec_conflict.num_samples, scalar_dropout=False, dropout_key=jax.random.PRNGKey(0)
     )
 
 
@@ -407,7 +407,11 @@ def test_knob_semantics_potts_only_cond(tmp_path: Path) -> None:
       sequences_to_score=None,
     )
     out = drv.stages(spec, purpose, model)(
-      batch, chunk_start=0, chunk_count=1, scalar_dropout=False, dropout_key=jax.random.PRNGKey(3)
+      batch,
+      chunk_start=0,
+      chunk_count=spec.num_samples,
+      scalar_dropout=False,
+      dropout_key=jax.random.PRNGKey(3),
     )
     return {k: np.asarray(v) for k, v in out.items()}
 

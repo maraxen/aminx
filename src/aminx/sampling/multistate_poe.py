@@ -68,6 +68,7 @@ from aminx.host._sampling_helper import (
   ligand_conditioning_mode,
 )
 from aminx.host.family_driver import refuse_driver_family
+from aminx.host.ligand_context_check import refuse_unsupplied_ligand
 from aminx.host.omit_aa_bias import compile_omit_aa_bias, omit_aa_is_active
 from aminx.host.plan import (
   resolve_chunk_size,
@@ -681,6 +682,7 @@ def sample_multistate_poe_campaign_row(spec: SamplingSpecification) -> dict[str,
       multi-state rows, but re-asserts the precondition rather than trusting the caller).
 
   """
+  refuse_unsupplied_ligand(spec)
   refuse_driver_family(spec, surface="multistate PoE")
   if not isinstance(spec.inputs, (list, tuple)) or len(spec.inputs) < 2:
     msg = (

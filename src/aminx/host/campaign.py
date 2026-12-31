@@ -36,11 +36,12 @@ from xtrax.run import (
 
 # campaign manifest functions are implemented in this module (see build_manifest_row et al.)
 from aminx.host._sampling_grid_lineage import _SEED_HASH_SCHEMA_PIN, _SEED_SCOPE_SCHEMA_PIN
+from aminx.host.design_options import unhonoured_options
 from aminx.host.family_driver import FAMILY_DRIVERS, refuse_driver_family
 from aminx.host.plan import HoistedTopologyExecutor  # noqa: TID251
-from aminx.host.runner import sample, score
+from aminx.host.runner import _family_driver_for, sample, score
 from aminx.host.schema_versions import GRID_SCHEMA_VERSION, SAMPLING_SCHEMA_VERSION
-from aminx.host.spec_partition import campaign_sampling_spec_payload
+from aminx.host.spec_partition import CAMPAIGN_OWNED_KEYS, campaign_sampling_spec_payload
 from aminx.io.altloc import ALTLOC_MODES, altloc_leaves_unchanged
 from aminx.io.campaign_sink import UnifiedCampaignSink
 from aminx.io.residue_numbering import (
@@ -87,7 +88,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # sampling honours ``wave`` and ``decoding_order_fn``.
 # Epoch 8: residues that share a number through insertion codes get positions of their own
 # (``residue_numbering``), so the same settings give other features for such files.
-SAMPLING_NUMERICS_EPOCH = 8
+# Epoch 9: family drivers number designs from ``sample_start``, so a later chunk no longer repeats
+# the first, and a given Caliby ``temperature`` of 0.1 is used.
+SAMPLING_NUMERICS_EPOCH = 9
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
@@ -1927,6 +1930,17 @@ def _resolve_git_provenance(
   return resolved_sha, resolved_source
 
 
+# Families whose campaign rows run a family driver rather than the stock MPNN path.
+_DRIVER_ARM_FAMILIES = (
+  "thermompnn",
+  "pottsmpnn",
+  "protonpottsmpnn",
+  "lasermpnn",
+  "caliby",
+  "fampnn",
+)
+
+
 def plan_campaign_manifest(  # noqa: PLR0915
   *,
   base_spec: SamplingSpecification,
@@ -2106,14 +2120,17 @@ def plan_campaign_manifest(  # noqa: PLR0915
   job_index = 0
 
   for backend_arm in resolved_backends:
-    is_driver_arm = backend_arm is not None and backend_arm.model_family in (
-      "thermompnn",
-      "pottsmpnn",
-      "protonpottsmpnn",
-      "lasermpnn",
-      "caliby",
-      "fampnn",
-    )
+    arm_family = backend_arm.model_family if backend_arm is not None else base_spec.model_family
+    is_driver_arm = arm_family in _DRIVER_ARM_FAMILIES
+    reads_ligand = arm_family == "lasermpnn" and not getattr(base_spec.laser, "ignore_ligand", False)
+    if reads_ligand and base_spec.ligand_conditioning is False:
+      msg = (
+        "ligand_conditioning=False is not applied to a lasermpnn campaign arm, which reads the "
+        "structure's ligand. Remove the ligand_conditioning key: a specification from an "
+        "earlier version holds false and did read the ligand. To leave the ligand out, which "
+        "changes the results, sample through the Python API with laser.ignore_ligand=True."
+      )
+      raise ValueError(msg)
     conditioning_pairs = (
       ((False, False),)
       if is_driver_arm
@@ -2166,7 +2183,8 @@ def plan_campaign_manifest(  # noqa: PLR0915
             return_logits=resolved_return_logits,
             allow_logits_in_campaign=resolved_allow_logits,
             logits_memory_budget_mb=resolved_logits_budget,
-            ligand_conditioning=ligand_on,
+            # A LASErMPNN row states what its run does with the ligand.
+            ligand_conditioning=True if reads_ligand else ligand_on,
             sidechain_conditioning=sidechain_on,
             ligand_mpnn_use_side_chain_context=side_chain_context,
             fixed_mask=arm_mask if arm_mask is not None else base_spec.fixed_mask,
@@ -2178,12 +2196,20 @@ def plan_campaign_manifest(  # noqa: PLR0915
             omit_aa_per_position=resolved_omit_aa_per_position,
             **backend_overrides,
           )
+          if arm_family == "thermompnn":
+            _refuse_thermompnn_options(spec_variant)
+          if is_driver_arm and designs_per_library_type > 1:
+            _refuse_unchunkable_designs(spec_variant, str(arm_family), designs_per_library_type)
           for chunk_index, sample_start in enumerate(
             range(0, designs_per_library_type, samples_chunk_size),
           ):
             sample_count = min(samples_chunk_size, designs_per_library_type - sample_start)
+            # A family driver draws num_samples designs, so the row states its own share.
+            row_variant = (
+              replace(spec_variant, num_samples=sample_count) if is_driver_arm else spec_variant
+            )
             row = build_manifest_row(
-              spec_variant,
+              row_variant,
               campaign_id=campaign_id,
               job_index=job_index,
               chunk_id=chunk_index,
@@ -2212,7 +2238,7 @@ def plan_campaign_manifest(  # noqa: PLR0915
             # fixed_mask, i.e. no residue was ever actually held fixed in any produced design.
             # spec_partition raises at import if any field is classified nowhere.
             row["sampling_spec"] = campaign_sampling_spec_payload(
-              spec_variant,
+              row_variant,
               campaign_owned={
                 "grid_mode": True,
                 # The planner owns chunking; the caller's samples_chunk_size is replaced, not
@@ -2232,6 +2258,73 @@ def plan_campaign_manifest(  # noqa: PLR0915
 
   validate_manifest_rows(rows)
   return rows
+
+
+def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
+  """The ddG specification of a ThermoMPNN row, after refusing what it would not carry.
+
+  The row is run as a new ``ScoringSpecification`` that holds only the fields below, so an option
+  on the row's sampling specification is refused here or it is lost.
+  """
+  _refuse_thermompnn_options(spec)
+  return ScoringSpecification(
+    inputs=spec.inputs,
+    model_family="thermompnn",
+    checkpoint_id=spec.checkpoint_id,
+    thermompnn=spec.thermompnn,
+    model_local_path=spec.model_local_path,
+    checkpoint_registry_path=spec.checkpoint_registry_path,
+    residue_numbering=spec.residue_numbering,
+    output_kind="ddg",
+    random_seed=spec.random_seed,
+    return_logits=False,
+  )
+
+
+def _refuse_thermompnn_options(spec: Any) -> None:  # noqa: ANN401
+  """Raise when a campaign row sets an option that ThermoMPNN ddG scoring would not apply."""
+  driver = _family_driver_for(spec)
+  planner_owned = CAMPAIGN_OWNED_KEYS | {"num_samples"}
+  found = [
+    (name, advice)
+    for name, advice in unhonoured_options(driver, spec, "score:ddg")
+    if name not in planner_owned
+  ]
+  if not found:
+    return
+  names = ", ".join(name for name, _ in found)
+  advice = " ".join(f"{name}: {text}" for name, text in found)
+  msg = (
+    f"thermompnn campaign rows do not apply {names}; the row would ignore it and return results "
+    f"as if it were unset. {advice}"
+  )
+  raise ValueError(msg)
+
+
+def _refuse_unchunkable_designs(spec: Any, family: str, designs: int) -> None:  # noqa: ANN401
+  """Refuse, at planning, a design count that ``family``'s driver cannot number.
+
+  Asks the driver what the run-time check will ask: whether it honours ``num_samples`` and a
+  later chunk's ``sample_start``. A driver that does not sample (score only) is left alone.
+  """
+  driver = _family_driver_for(spec)
+  probe = replace(spec, num_samples=designs, sample_start=1)
+  if driver is None or not driver.handles(probe, "sample"):
+    return
+  found = [
+    (name, advice)
+    for name, advice in unhonoured_options(driver, probe, "sample")
+    if name in ("num_samples", "sample_start")
+  ]
+  if not found:
+    return
+  advice = " ".join(f"{name}: {text}" for name, text in found)
+  msg = (
+    f"model_family={family!r} cannot make designs_per_library_type={designs} designs in campaign "
+    f"rows. Plan it with designs_per_library_type=1, or make the designs in a direct Python "
+    f"call. {advice}"
+  )
+  raise ValueError(msg)
 
 
 def write_campaign_manifest(
@@ -2668,15 +2761,7 @@ def run_manifest_row(  # noqa: PLR0915
         msg = f"no executor for task {row_task!r}"
         raise RuntimeError(msg)
       elif sampling_spec.model_family == "thermompnn":
-        score_spec = ScoringSpecification(
-          inputs=sampling_spec.inputs,
-          model_family="thermompnn",
-          checkpoint_id=sampling_spec.checkpoint_id,
-          thermompnn=sampling_spec.thermompnn,
-          output_kind="ddg",
-          random_seed=sampling_spec.random_seed,
-          return_logits=False,
-        )
+        score_spec = _thermompnn_score_spec(sampling_spec)
         sample_result = score(score_spec)
         thermo_drv = FAMILY_DRIVERS.get("thermompnn")
         structs = sample_result.get("structures", {}) if isinstance(sample_result, Mapping) else {}
