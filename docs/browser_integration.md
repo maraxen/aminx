@@ -116,7 +116,7 @@ Notes:
 | :--- | :--- | :--- |
 | `coords` | `[L][4][3]` numbers, or flat `Float32Array` with `coords_shape: [L,4,3]` | Backbone atoms in the order **N, CA, C, O** (no CB; the model computes it) |
 | `mask` | `[L]` 0/1 | 1 = real residue |
-| `residue_index` | `[L]` int | PDB residue numbering, used for relative-position features |
+| `residue_index` | `[L]` int | Position used for relative-position features: the PDB residue number, except that residues with insertion codes get positions of their own |
 | `chain_index` | `[L]` int | Integer chain id per residue |
 | `chain_ids` | `[L]` strings, optional | Chain letters. Needed only for `chains_to_design` |
 

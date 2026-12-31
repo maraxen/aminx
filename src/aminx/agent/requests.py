@@ -285,7 +285,7 @@ def _input_items(spec: RunSpecification) -> list[object]:
 
 def _parsed_structure(path: Path) -> object:
   """Parse ``path`` into one structure object."""
-  parsed = parse_structure(path)
+  parsed = parse_structure(path, residue_numbering="pdb_number")
   if hasattr(parsed, "aatype"):
     return parsed
   return next(iter(parsed))

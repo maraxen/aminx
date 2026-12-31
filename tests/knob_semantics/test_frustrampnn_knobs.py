@@ -293,3 +293,30 @@ def test_knob_semantics_dtype() -> None:
     FrustraMPNNOptions(dtype="float16")  # type: ignore[arg-type]
   with pytest.raises(ValueError, match="Unknown FrustraMPNN dtype"):
     FrustraMPNNOptions(dtype="bfloat16")  # type: ignore[arg-type]
+
+
+_INSERTION_CODED_PDB = Path(__file__).resolve().parents[1] / "data" / "insertion_numbering" / "nanobody_5fwo.pdb"
+
+
+def test_the_line_reader_does_not_ignore_residue_numbering(monkeypatch: pytest.MonkeyPatch) -> None:
+  from aminx.io import parsing
+
+  def fail(*_a: object, **_k: object) -> None:
+    msg = "parser failed"
+    raise ValueError(msg)
+
+  monkeypatch.setattr(parsing, "parse_structure", fail)
+  prepare = FrustraMPNNDriver.prepare_structure
+  for numbering in ("proteinmpnn", "ligandmpnn", "pdb_number"):
+    with pytest.raises(ValueError, match="cannot be applied"):
+      prepare(None, str(_INSERTION_CODED_PDB), residue_numbering=numbering)
+  with pytest.warns(UserWarning, match="merges residues"):
+    merged = prepare(None, str(_INSERTION_CODED_PDB))
+  assert merged["length"] < 129
+
+
+def test_selected_chains_warn_that_insertion_codes_are_merged() -> None:
+  lines = _INSERTION_CODED_PDB.read_text().splitlines()
+  chain = next(line[21] for line in lines if line.startswith("ATOM"))
+  with pytest.warns(UserWarning, match="insertion code are merged"):
+    FrustraMPNNDriver.prepare_structure(None, str(_INSERTION_CODED_PDB), chains=chain)

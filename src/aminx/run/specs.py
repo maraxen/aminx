@@ -15,6 +15,7 @@ import numpy as np
 from aminx.host.family_driver import DRIVER_MODEL_FAMILIES, ModelFamily, validate_model_family
 from aminx.io.altloc import check_altloc
 from aminx.io.proxide_fetch import InputResolutionError
+from aminx.io.residue_numbering import ResidueNumbering, check_residue_numbering
 from aminx.io.residue_reading import ResidueReading, check_residue_reading
 from aminx.io.weights import family_checkpoints, get_topology_for_checkpoint
 from aminx.model.versions import MODEL_VERSION, MODEL_WEIGHTS
@@ -187,6 +188,10 @@ class RunSpecification:
         residues and reads modified ones as ``X``. ``"proteinmpnn"`` reads a PDB file as the
         original ProteinMPNN does (``HETATM`` ``MSE`` is ``M``, other ``HETATM`` records are
         skipped, an incomplete backbone is masked); see :mod:`aminx.io.residue_reading`.
+      residue_numbering: The position each residue gets in the model's relative-position
+        features. ``None`` (default) is the rule of the model family's original;
+        ``"proteinmpnn"``, ``"ligandmpnn"``, or ``"pdb_number"`` (the printed number, so
+        residues with insertion codes share one). See :mod:`aminx.io.residue_numbering`.
       altloc: Which position to read for an atom listed at several alternate locations.
         ``"first"`` (default): the first line in the file, per atom, as the reference
         ProteinMPNN does, so the atoms of one residue can come from different conformers.
@@ -273,6 +278,7 @@ class RunSpecification:
   model: int | None = None
   altloc: Literal["first", "occupancy", "all", "last"] = "first"
   residue_reading: ResidueReading = "unknown"
+  residue_numbering: ResidueNumbering | None = None
   decoding_order_fn: DecodingOrderFn | None = None
   decoding_order_seed: int | None = None
   fixed_position_context: str = "random_order"
@@ -397,6 +403,18 @@ class RunSpecification:
     elif self.model_family in DRIVER_MODEL_FAMILIES:
       msg = f"gap_averaging='all_states' is not supported for model_family={self.model_family!r}."
       raise ValueError(msg)
+
+  def _reads_files_with_residue_numbering(self) -> bool:
+    """Whether this family and purpose load structures through a loader that has the setting."""
+    family = self.model_family
+    if family not in DRIVER_MODEL_FAMILIES or family in ("thermompnn", "frustrampnn"):
+      return True
+    if family not in ("pottsmpnn", "protonpottsmpnn"):
+      return False
+    # These two run their embedded ProteinMPNN through the stock loader for some purposes.
+    return isinstance(self, (JacobianSpecification, InspectionSpecification)) or getattr(
+      self, "output_kind", None,
+    ) in ("nll", "logits")
 
   def _validate_tie_combination(self) -> None:
     """Normalise ``tie_combination`` / ``tie_weights`` and refuse routes that would ignore them."""
@@ -744,6 +762,18 @@ class RunSpecification:
         raise ValueError(msg)
       if getattr(self, "use_preprocessed", False):
         msg = "residue_reading applies to structure files, not to preprocessed records."
+        raise ValueError(msg)
+
+    if self.residue_numbering is not None:
+      check_residue_numbering(self.residue_numbering)
+      if not self._reads_files_with_residue_numbering():
+        msg = (
+          f"residue_numbering is not a setting of model_family={self.model_family!r} here: "
+          "this route reads its files with the family's own parser."
+        )
+        raise ValueError(msg)
+      if getattr(self, "use_preprocessed", False):
+        msg = "residue_numbering applies to structure files, not to preprocessed records."
         raise ValueError(msg)
 
     self._resolve_family_defaults()

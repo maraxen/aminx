@@ -28,6 +28,12 @@ from aminx.io.parsing.dispatch import (
   MODIFIED_RESIDUE_TYPING,
   require_modified_residue_typing_support,
 )
+from aminx.io.residue_numbering import (
+  has_residue_labels,
+  is_structure,
+  resolve_residue_numbering,
+  warn_unsorted_codes,
+)
 from aminx.io.residue_reading import finish_dataset, reading_resolved_inputs
 from aminx.io.weights import family_checkpoints, load_model, resolve_family_checkpoint
 from aminx.run.resources import proxide_dataset_resource_kwargs
@@ -169,6 +175,17 @@ def prep_protein_stream_and_model(
     ``model_weights`` + ``model_version`` as in :func:`load_model`.
 
   """
+  given = spec.inputs if isinstance(spec.inputs, (list, tuple)) else (spec.inputs,)
+  if any(is_structure(item) for item in given):
+    msg = (
+      "inputs are structure files: give paths, URIs or text streams, not parsed Protein "
+      "objects."
+    )
+    raise TypeError(msg)
+  if spec.use_preprocessed and has_residue_labels(getattr(spec, "tied_positions", None)):
+    from aminx.training.dataloading.preprocess import check_labels_on_records  # noqa: PLC0415
+
+    check_labels_on_records(spec.inputs)
   parse_kwargs = _proxide_parse_kwargs(spec)
   ram_mb, workers, buf = proxide_dataset_resource_kwargs(spec, context="inference")
   # proxide's loader ignores ``altloc``, so alternates are resolved in the text it reads.
@@ -217,7 +234,13 @@ def prep_protein_stream_and_model(
       max_workers=workers,
       max_buffer_size=buf,
     )
-    protein_iterator = finish_dataset(protein_iterator, reading, sources)
+    numbering = (
+      "pdb_number"  # preprocessed records carry the positions they were written with
+      if spec.use_preprocessed
+      else resolve_residue_numbering(spec.residue_numbering, spec.model_family)
+    )
+    warn_unsorted_codes(_loader_inputs(spec.inputs), numbering)
+    protein_iterator = finish_dataset(protein_iterator, reading, sources, numbering)
   local_ckpt = None
   if spec.model_local_path is not None:
     local_ckpt = str(spec.model_local_path)

@@ -463,7 +463,7 @@ class AminxDomainPlugin:
     target_input = str(_get_row_attr(manifest_row, "target_input", ""))
     if target_input and Path(target_input).exists() and _parse_input is not None:
       try:
-        proteins = list(_parse_input(target_input))
+        proteins = list(_parse_input(target_input, residue_numbering="pdb_number"))
         if proteins:
           p = proteins[0]
           aa = np.asarray(p.aatype).astype(int)

@@ -36,6 +36,7 @@ def main() -> int:
   logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
   from aminx.io.parsing.dispatch import parse_input  # noqa: PLC0415 - the pinned build's parser
+  from aminx.io.residue_numbering import pdb_numbers  # noqa: PLC0415
 
   identity = {"aminx": md.version("aminx"), "proxide": md.version("proxide"), "python": sys.version.split()[0]}
   manifest = json.loads(args.manifest.read_text())
@@ -47,7 +48,7 @@ def main() -> int:
       raise ValueError(f"{path}: expected one model, got {len(proteins)}")
     p = proteins[0]
     aa = np.asarray(p.aatype).astype(int)
-    resnum = np.asarray(p.residue_index).astype(int)
+    resnum = np.asarray(pdb_numbers(p)).astype(int)
     chain = np.asarray(p.chain_index).astype(int)
     tables[path] = {
       "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(),

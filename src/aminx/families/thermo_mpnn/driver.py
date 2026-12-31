@@ -64,6 +64,7 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
+from aminx.io.residue_numbering import resolve_residue_numbering, use_line_reader_or_refuse
 from aminx.run.options import _FLOAT16_REFUSAL, ThermoMPNNOptions
 
 V2_SINGLE_ENSEMBLE_IDS: tuple[str, str, str] = (
@@ -634,6 +635,7 @@ class ThermoMPNNDriver:
     pdb_path: str | Path | Mapping[str, Any],
     *,
     chains: Sequence[str] | None = None,
+    residue_numbering: str | None = None,
   ) -> dict[str, Any]:
     """Parse a structure path or feature mapping into ThermoMPNN backbone arrays.
 
@@ -654,6 +656,7 @@ class ThermoMPNNDriver:
       ``structure_id``, and ``length``.
     """
     selected_chains = _normalize_chains(chains)
+    numbering = resolve_residue_numbering(residue_numbering, "thermompnn")
 
     if isinstance(pdb_path, Mapping):
       raw_coords = np.asarray(pdb_path["coords"], dtype=np.float32)
@@ -736,7 +739,7 @@ class ThermoMPNNDriver:
     try:
       from aminx.io.parsing import parse_structure  # noqa: PLC0415
 
-      prot = parse_structure(path)
+      prot = parse_structure(path, residue_numbering=numbering)
       coords37 = np.asarray(prot.coordinates, dtype=np.float32)
       if coords37.ndim == 4:
         coords37 = coords37[0]
@@ -764,7 +767,9 @@ class ThermoMPNNDriver:
       else:
         n_chains = int(np.max(chain_idx)) + 1 if chain_idx.size else 0
         chain_ids_parsed = tuple(chr(ord("A") + i) for i in range(n_chains))
-    except Exception:  # noqa: BLE001
+    except Exception as error:  # noqa: BLE001
+      if path.is_file():
+        use_line_reader_or_refuse(path, residue_numbering, error)
       residues: dict[tuple[str, int], dict[str, Any]] = {}
       chain_order: list[str] = []
       if path.is_file():
@@ -988,7 +993,11 @@ class ThermoMPNNDriver:
     pending: list[tuple[int, str]] = []
     for index, item in enumerate(inputs_list):
       try:
-        prepared = self.prepare_structure(item, chains=opts.chains)
+        prepared = self.prepare_structure(
+          item,
+          chains=opts.chains,
+          residue_numbering=getattr(spec, "residue_numbering", None),
+        )
       except Exception as exc:  # noqa: BLE001
         pending.append((index, str(exc)))
         continue

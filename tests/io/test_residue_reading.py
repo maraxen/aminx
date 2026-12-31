@@ -193,5 +193,5 @@ def test_a_skipped_input_is_reported_under_its_given_path() -> None:
       return Stream()
 
   sources = {"/tmp/second/a.pdb": "/tmp/first/a.pdb", "/tmp/first/a.pdb": "given/a.pdb"}
-  finished = finish_dataset(Stream(), "unknown", sources)
+  finished = finish_dataset(Stream(), "unknown", sources, "pdb_number")
   assert [e["source"] for e in finished.skipped_frames] == ["given/a.pdb"]

@@ -1083,3 +1083,23 @@ def test_knob_semantics_ss_penalty_and_threshold_upstream_order(tmp_path: Path) 
   assert comb_d[0, min_a1, min_a2] == pytest.approx(raw_d[0, min_a1, min_a2] + 2.0, abs=1e-5)
   assert comb_d[0, min_a1, min_a2] > cutoff_d
   assert np.isnan(comb_d[0, max_a1, max_a2])
+
+
+_INSERTION_CODED_PDB = Path(__file__).resolve().parents[1] / "data" / "insertion_numbering" / "nanobody_5fwo.pdb"
+
+
+def test_the_line_reader_does_not_ignore_residue_numbering(monkeypatch: pytest.MonkeyPatch) -> None:
+  from aminx.io import parsing
+
+  def fail(*_a: object, **_k: object) -> None:
+    msg = "parser failed"
+    raise ValueError(msg)
+
+  monkeypatch.setattr(parsing, "parse_structure", fail)
+  prepare = ThermoMPNNDriver.prepare_structure
+  for numbering in ("proteinmpnn", "ligandmpnn", "pdb_number"):
+    with pytest.raises(ValueError, match="cannot be applied"):
+      prepare(None, str(_INSERTION_CODED_PDB), residue_numbering=numbering)
+  with pytest.warns(UserWarning, match="merges residues"):
+    merged = prepare(None, str(_INSERTION_CODED_PDB))
+  assert merged["length"] < 129
