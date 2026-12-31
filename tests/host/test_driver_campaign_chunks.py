@@ -77,9 +77,12 @@ def _weights(family: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> di
     return {"model_local_path": str(path), "temperature": 1.0}
   if family == "lasermpnn":
     from aminx.families.laser_mpnn.driver import LASErMPNN  # noqa: PLC0415
+    from aminx.model.laser.joint_decode import LaserJointDecode  # noqa: PLC0415
 
     path = tmp_path / "laser.eqx"
-    eqx.tree_serialise_leaves(path, LASErMPNN(key=jax.random.PRNGKey(0)))
+    # The model, then the chi-offset heads, as a published file holds them.
+    key = jax.random.PRNGKey(0)
+    eqx.tree_serialise_leaves(path, (LASErMPNN(key=key), LaserJointDecode(key=key)))
     return {"model_local_path": str(path), "temperature": 1.0}
   if family == "fampnn":
     from aminx.families.fampnn import driver  # noqa: PLC0415
