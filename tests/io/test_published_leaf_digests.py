@@ -1,12 +1,18 @@
 """Each published checkpoint loads into the same leaves as when its digest was recorded.
 
-A ``.eqx`` file stores arrays by position. Swapping two module fields of equal shape would load
-a published file without any error and put each array in the other's place. The digest covers
-leaf name, dtype, shape and bytes of the loaded model, so that change fails here.
+A ``.eqx`` file stores arrays by position, so swapping
+two module fields of equal shape would load it without any error and put each array in the
+other's place. The digest covers leaf name, dtype, shape and bytes of the loaded model.
 
-The digests were recorded after checking that each tree (same leaf paths, order and values) is
-the one the code that added the checkpoint's loader produced. FAMPNN is guarded in
-``families/fampnn`` itself, at load time.
+A digest says a load is **unchanged since it was recorded**. It does not say the values equal
+the original model's. For that, compared by value with the original checkpoints in December
+2026 (floating-point arrays; names read for one file per architecture): equal for
+proteinmpnn, ligandmpnn (incl. the side-chain packer), solublempnn, both membrane, abmpnn,
+cyclicmpnn, hypermpnn, antibmpnn, the CA models, pottsmpnn, thermompnn, caliby (``W_s``
+transposed), and for protonpottsmpnn after the converter's token permutations. LASErMPNN:
+encoder and decoder equal; the chi-offset heads are **not in the published files**.
+FrustraMPNN megascale: equal to the converted
+``.ckpt`` and trunk whose sha256 its manifest records. FAMPNN is guarded in ``families/fampnn`` at load time.
 
 A change that renames a module field also changes a digest. Update the entry only after
 checking that every array still lands where it did.
