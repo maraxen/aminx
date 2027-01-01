@@ -91,7 +91,7 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # Epoch 9: family drivers number designs from ``sample_start``, so a later chunk no longer repeats
 # the first, and a given Caliby ``temperature`` of 0.1 is used.
 # Epoch 10: ThermoMPNN reads residue letters from a structure file in the model's order; stamps of
-# its rows from earlier epochs hold the values of another sequence.
+# its rows from earlier epochs hold the values of another sequence. It also applies ``altloc`` now.
 SAMPLING_NUMERICS_EPOCH = 10
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"

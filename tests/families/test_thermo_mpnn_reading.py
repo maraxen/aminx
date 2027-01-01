@@ -45,13 +45,11 @@ def _atom_line(serial: int, atom: str, res: str, number: int, xyz: tuple[float, 
   )
 
 
-def _write_pdb(path: Path, residues: list[str]) -> Path:
+def _write_pdb(path: Path, residues: list[str], first: int = 1) -> Path:
   lines = []
   for index, res in enumerate(residues):
     for atom, (x, y, z) in _BACKBONE.items():
-      # Shifted off the origin, which is where the reader puts an absent atom.
-      xyz = (x + 3.8 * index + 5.0, y, z + 5.0)
-      lines.append(_atom_line(len(lines) + 1, atom, res, index + 1, xyz))
+      lines.append(_atom_line(len(lines) + 1, atom, res, index + first, (x + 3.8 * index, y, z)))
   path.write_text("".join(lines))
   return path
 
@@ -79,12 +77,12 @@ def test_every_residue_type_and_an_unknown_one(tmp_path: Path) -> None:
 
 def test_a_residue_without_a_backbone_atom_is_named_in_a_warning(tmp_path: Path) -> None:
   """A missing N, C or O is filled with the origin, so the reader says which residue it is."""
-  path = _write_pdb(tmp_path / "gap.pdb", ["ALA", "GLY", "SER"])
+  path = _write_pdb(tmp_path / "gap.pdb", ["ALA", "GLY", "SER"], first=41)
   lines = path.read_text().splitlines(keepends=True)
   del lines[7]  # O of the second residue
   path.write_text("".join(lines))
-  with pytest.warns(UserWarning, match=r"N, C or O.*A:2"):
-    ThermoMPNNDriver().prepare_structure(path, residue_numbering="pdb_number")
+  with pytest.warns(UserWarning, match=r"N, C or O.*: A:42$"):
+    ThermoMPNNDriver().prepare_structure(path)
 
 
 def _write_two_positions(path: Path) -> Path:

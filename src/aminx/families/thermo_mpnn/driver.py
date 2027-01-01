@@ -70,7 +70,11 @@ from aminx.host.family_driver import (
   FamilyStages,
   SinkArraySpec,
 )
-from aminx.io.residue_numbering import resolve_residue_numbering, use_line_reader_or_refuse
+from aminx.io.residue_numbering import (
+  pdb_numbers,
+  resolve_residue_numbering,
+  use_line_reader_or_refuse,
+)
 from aminx.run.options import _FLOAT16_REFUSAL, ThermoMPNNOptions
 from aminx.utils.aa_convert import training_labels
 
@@ -801,12 +805,19 @@ class ThermoMPNNDriver:
       aatype_af = np.clip(np.asarray(prot.aatype, dtype=np.int32).reshape(-1), 0, 20)
       seq_arr = np.asarray(training_labels(aatype_af), dtype=np.int32)
       sg_coords = np.full((int(coords4.shape[0]), 3), np.nan, dtype=np.float32)
+      raw_amask = getattr(prot, "atom_mask", None)
+      amask = None if raw_amask is None else np.asarray(raw_amask, dtype=np.float32)
+      if amask is not None and amask.ndim == 3:
+        amask = amask[0]
+      # Residues that lack N, C or O. Without an atom mask, an absent atom reads as all zeros.
+      incomplete = (
+        np.any(np.all(coords4 == 0.0, axis=-1), axis=-1)
+        if amask is None
+        else ~np.all(amask[:, (0, 2, 4)] > 0.0, axis=-1)
+      )
+      file_numbers = pdb_numbers(prot).reshape(-1)
       if coords37.shape[1] > _ATOM37_SG_INDEX:
-        raw_amask = getattr(prot, "atom_mask", None)
-        if raw_amask is not None:
-          amask = np.asarray(raw_amask, dtype=np.float32)
-          if amask.ndim == 3:
-            amask = amask[0]
+        if amask is not None:
           sg_valid = amask[:, _ATOM37_SG_INDEX] > 0.0
         else:
           sg_valid = np.all(np.isfinite(coords37[:, _ATOM37_SG_INDEX, :]), axis=-1) & (
@@ -882,6 +893,8 @@ class ThermoMPNNDriver:
         aa1 = _AA3_TO_1.get(entry["res_name"], "X")
         seq_arr[idx] = THERMO_ALPHABET.index(aa1)
       chain_ids_parsed = tuple(chain_order)
+      incomplete = np.zeros((num_res,), dtype=bool)  # this reader masks such residues
+      file_numbers = res_idx
 
     if selected_chains:
       per_res = _resolve_per_residue_chain_ids(chain_ids_parsed, chain_idx)
@@ -891,15 +904,17 @@ class ThermoMPNNDriver:
       res_idx = res_idx[keep_idx]
       seq_arr = seq_arr[keep_idx]
       sg_coords = sg_coords[keep_idx]
+      incomplete = incomplete[keep_idx]
+      file_numbers = file_numbers[keep_idx]
 
-    # An absent atom is all zeros. The original hides such a residue from the graph.
-    at_origin = (mask_arr > 0) & np.any(np.all(coords4 == 0.0, axis=-1), axis=-1)
+    # The original hides such a residue from the graph.
+    at_origin = (mask_arr > 0) & incomplete
     if np.any(at_origin):
       per_res = _resolve_per_residue_chain_ids(chain_ids_parsed, chain_idx)
-      names = ", ".join(f"{per_res[i]}:{res_idx[i]}" for i in np.flatnonzero(at_origin))
+      names = ", ".join(f"{per_res[i]}:{file_numbers[i]}" for i in np.flatnonzero(at_origin))
       warnings.warn(
         f"{path}: N, C or O is missing and is placed at the origin, so predictions at and near "
-        f"these residues (chain:residue_index) differ from the original ThermoMPNN: {names}",
+        f"these residues (chain:number in the file) differ from the original ThermoMPNN: {names}",
         UserWarning,
         stacklevel=2,
       )
