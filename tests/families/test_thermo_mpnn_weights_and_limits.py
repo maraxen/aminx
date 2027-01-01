@@ -31,7 +31,10 @@ from test_thermo_mpnn_parity import (
 
 from aminx.families.thermo_mpnn.driver import ThermoMPNNDriver, _ThermoScoreStages
 from aminx.families.thermo_mpnn.model import ThermoMPNN
+from aminx.host.campaign import plan_campaign_manifest, run_manifest_row
+from aminx.host.pack_shim import run_packed_manifest_row
 from aminx.run.options import ThermoMPNNOptions
+from aminx.run.specs import SamplingSpecification
 
 
 def _weights(tmp_path: Path, state: dict[str, np.ndarray]) -> Path:
@@ -235,6 +238,38 @@ def test_replaced_coordinates_choose_their_own_pairs(tmp_path: Path) -> None:
     dropout_key=jax.random.PRNGKey(0),
   )
   assert np.asarray(out["pair_indices"]).tolist() == []
+
+
+@pytest.mark.parametrize("route", ["manifest", "pack"])
+@pytest.mark.parametrize(
+  ("backend", "warns"),
+  [("thermompnn", False), ("thermo_mpnn_v1_default", True)],
+)
+def test_a_campaign_arm_warns_only_for_an_id_that_was_given(
+  backend: str,
+  warns: bool,
+  route: str,
+  tmp_path: Path,
+) -> None:
+  weights = _weights(tmp_path, _build_synthetic_v2_single_state_dict())
+  rows = plan_campaign_manifest(
+    base_spec=SamplingSpecification(
+      inputs=str(_file(tmp_path, _residue("ALA", 1), _residue("GLY", 2))),
+      model_local_path=str(weights),
+    ),
+    campaign_id="t",
+    designs_per_library_type=1,
+    samples_chunk_size=1,
+    output_root=tmp_path / "out",
+    backends=[backend],
+  )
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    if route == "manifest":
+      run_manifest_row(rows, row_index=0)
+    else:
+      run_packed_manifest_row(rows, row_index=0)
+  assert any("is ignored" in str(w.message) for w in caught) == warns
 
 
 def test_mmcif_selenomethionine_reads_as_methionine(tmp_path: Path) -> None:

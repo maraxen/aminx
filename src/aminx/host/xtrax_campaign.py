@@ -1231,7 +1231,7 @@ class AminxCampaignUnitFn:
 
     is_multistate_poe = isinstance(spec.inputs, (list, tuple)) and len(spec.inputs) > 1
     if spec.model_family == "thermompnn":
-      score_spec = _thermompnn_score_spec(spec)
+      score_spec = _thermompnn_score_spec(spec, row.arm_id)
       result = score(score_spec)
       thermo_drv: Any = FAMILY_DRIVERS.get("thermompnn")
       if thermo_drv is None:

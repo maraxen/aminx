@@ -2262,17 +2262,25 @@ def plan_campaign_manifest(  # noqa: PLR0915
   return rows
 
 
-def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
+def _thermompnn_score_spec(spec: Any, arm_id: str | None = None) -> Any:  # noqa: ANN401
   """The ddG specification of a ThermoMPNN row, after refusing what it would not carry.
 
   The row is run as a new ``ScoringSpecification`` that holds only the fields below, so an option
   on the row's sampling specification is refused here or it is lost.
+
+  The arm ``"thermompnn"`` fills in the v1 id for a caller who named none. With weights given by
+  path that id is not handed on: the network is read from the weights, and a warning about an
+  ignored id is for an id somebody gave.
   """
   _refuse_thermompnn_options(spec)
+  checkpoint_id = spec.checkpoint_id
+  family_default = _DRIVER_FAMILY_DEFAULTS["thermompnn"][1]
+  if arm_id == "thermompnn" and spec.model_local_path and checkpoint_id == family_default:
+    checkpoint_id = None
   return ScoringSpecification(
     inputs=spec.inputs,
     model_family="thermompnn",
-    checkpoint_id=spec.checkpoint_id,
+    checkpoint_id=checkpoint_id,
     thermompnn=spec.thermompnn,
     model_local_path=spec.model_local_path,
     checkpoint_registry_path=spec.checkpoint_registry_path,
@@ -2779,7 +2787,7 @@ def run_manifest_row(  # noqa: PLR0915
         msg = f"no executor for task {row_task!r}"
         raise RuntimeError(msg)
       elif sampling_spec.model_family == "thermompnn":
-        score_spec = _thermompnn_score_spec(sampling_spec)
+        score_spec = _thermompnn_score_spec(sampling_spec, row.get("backend_arm_id"))
         sample_result = score(score_spec)
         thermo_drv = FAMILY_DRIVERS.get("thermompnn")
         first_struct = _scored_thermompnn_structure(sample_result)

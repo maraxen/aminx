@@ -620,10 +620,11 @@ def _run_worker(
   partial_path: Path,
   *,
   is_multistate: bool,
+  arm_id: str | None = None,
 ) -> Any:  # noqa: ANN401
   """The reference runner's family dispatch, writing into ``partial_path``."""
   if sampling_spec.model_family == "thermompnn":
-    score_spec = _thermompnn_score_spec(sampling_spec)
+    score_spec = _thermompnn_score_spec(sampling_spec, arm_id)
     sample_result = score(score_spec)
     thermo_drv = FAMILY_DRIVERS.get("thermompnn")
     if thermo_drv is None:
@@ -738,7 +739,12 @@ def run_packed_manifest_row(  # noqa: PLR0915
 
     record_committed = False
     try:
-      sample_result = _run_worker(sampling_spec, partial_path, is_multistate=is_multistate)
+      sample_result = _run_worker(
+        sampling_spec,
+        partial_path,
+        is_multistate=is_multistate,
+        arm_id=row.get("backend_arm_id"),
+      )
       if heartbeat_errors:
         msg = (
           f"Lock heartbeat failed while executing manifest row {manifest_hash}: "
