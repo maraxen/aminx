@@ -19,7 +19,11 @@ the ThermoMPNN-D and v2 checkpoints), with the mask of their featurizers:
   reads every chain, in the order in which the file first names them (``ssm_utils.get_chains``).
 
 For a file with several models and no named chains, the original ThermoMPNN-D also appends
-padding rows after the residues; they stand for no residue and are not produced here.
+padding rows after the residues. They are not produced here. In a structure with fewer than 48
+complete residues they can also enter the original's neighbour lists, so its values for such a
+file may differ from these.
+
+Only files named ``.pdb`` or ``.ent`` are read here.
 """
 
 from __future__ import annotations
@@ -135,7 +139,8 @@ def read_thermompnn_pdb(
   absent = [chain for chain in wanted if chain not in found]
   if absent or not wanted:
     hint = (
-      " ThermoMPNN reads chain A unless chains are named (ThermoMPNNOptions.chains)."
+      " ThermoMPNN reads chain A unless chains are named (ThermoMPNNOptions.chains); a blank"
+      ' chain ID cannot be named, so use ThermoMPNNOptions(reading="aminx") for it.'
       if network == "v1" and not chains
       else ""
     )

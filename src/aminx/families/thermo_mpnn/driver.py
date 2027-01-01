@@ -906,7 +906,9 @@ class ThermoMPNNDriver:
       if coords37.ndim == 4:
         coords37 = coords37[0]
       coords4 = coords37[:, (0, 1, 2, 4), :] if coords37.shape[1] >= 5 else coords37[:, :4, :]
-      mask_arr = np.asarray(prot.mask, dtype=np.float32).reshape(-1)
+      mask_arr = np.asarray(prot.mask, dtype=np.float32)
+      if mask_arr.ndim == 2:  # several models: the first, as for the coordinates above
+        mask_arr = mask_arr[0]
       res_idx = np.asarray(prot.residue_index, dtype=np.int32).reshape(-1)
       chain_idx = np.asarray(prot.chain_index, dtype=np.int32).reshape(-1)
       # ``aatype`` is in AlphaFold order; THERMO_ALPHABET is the model's (ProteinMPNN) order.
@@ -1501,7 +1503,7 @@ class ThermoMPNNDriver:
       ``(L,)`` rows whose single-mutant values (and additive double values) are ``NaN``. A row
       with ``mask`` 0 that is not listed here is hidden from the graph and still gets a value.
     no_pair_value : np.ndarray | None, optional
-      ``(L,)`` residues whose ThermoMPNN-D pair values are ``NaN``.
+      ``(L,)`` residues whose epistatic (ThermoMPNN-D) pair values are ``NaN``.
     pair_candidates : np.ndarray | None, optional
       ``(L,)`` residues that may form a pair by CA distance. ``None`` uses ``mask``.
 
@@ -1713,7 +1715,10 @@ class ThermoMPNNDriver:
         ddg_single = _apply_disulfide_penalty_single(ddg_single, sequence, disulfide_mask)
         ddg_double = _apply_disulfide_penalty_double(ddg_double, p_idx, sequence, disulfide_mask)
       ddg_single = _blank_rows(ddg_single, no_value)
-      ddg_double = _blank_pairs(ddg_double, p_idx, (no_value, no_pair_value))
+      # The additive sum has a value for an unknown wild type (ThermoMPNN-D
+      # format_output_double); only the pair head cannot name one.
+      epistatic = isinstance(models[0], ThermoMPNNDouble)
+      ddg_double = _blank_pairs(ddg_double, p_idx, (no_value, no_pair_value if epistatic else None))
       return {
         "ddg": ddg_single,
         "ddg_double": ddg_double,

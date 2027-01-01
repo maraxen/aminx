@@ -31,17 +31,19 @@
   - v2 and D read `MSE` and `SEC` on `ATOM` records as `MET` and `CYS`.
   - A gap in the residue numbers has a row per missing number, so `ddg` has more rows and rows
     after a gap move. v1 gives `NaN` for a gap or unknown residue, as the original lists no
-    mutation for it. ThermoMPNN-D gives a value for each; a pair with an unknown residue is `NaN`.
+    mutation for it. ThermoMPNN-D gives a value for each; an epistatic pair with an unknown residue
+    is `NaN`.
   - A residue that lacks N, CA, C or O is hidden from the graph and still gets a value. It was
-    used with the atom at the origin, or, without a CA, reported as `0.0`. Rows that a caller's
-    `mask` marks absent are `NaN` for array inputs.
+    used with the atom at the origin, or, without a CA, reported as `0.0`. For arrays read by
+    `prepare_structure` or `batches`, rows that the caller's `mask` marks absent are `NaN`.
   - Without `chains`, v1 reads chain `A` only, and raises when there is none; v2 and D keep the
     chains in file order.
-  - A file with several models reads as its first model.
+  - A file with several models reads as its first model (it was recorded as skipped).
 
   `ThermoMPNNOptions(reading="aminx")` is an aminx extension that reads as before for gaps,
-  residue names, chains and incomplete residues. mmCIF files and an `altloc` other than `first`,
-  which the originals do not have, are always read that way. With it, a residue that lacks N, C
+  residue names, chains and incomplete residues. mmCIF files, files not named `.pdb` or `.ent`
+  and an `altloc` other than `first` are always read that way. **`HETATM` selenomethionine in an
+  mmCIF file is therefore still read as unknown.** With this reading, a residue that lacks N, C
   or O is placed at the origin and named in a warning, and the fallback line reader names the
   `HETATM` `MSE` residues it leaves out.
 

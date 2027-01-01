@@ -153,7 +153,13 @@ def test_the_aminx_reading_is_available(tmp_path: Path) -> None:
   assert _letters(got) == "HA"  # one row per residue in the file, every chain
 
 
-def _score(path: Path, checkpoint: str, *, double: bool = False) -> dict[str, np.ndarray]:
+def _score(
+  path: Path,
+  checkpoint: str,
+  *,
+  double: bool = False,
+  additive: bool = False,
+) -> dict[str, np.ndarray]:
   driver = ThermoMPNNDriver()
   prepared = _read(path, checkpoint_id=checkpoint)
   model_type = ThermoMPNNDouble if double else ThermoMPNN
@@ -164,7 +170,7 @@ def _score(path: Path, checkpoint: str, *, double: bool = False) -> dict[str, np
     prepared["residue_index"],
     prepared["chain_index"],
     prepared["sequence"],
-    double_mutant=double,
+    double_mutant=double or additive,
     distance_threshold=100.0,
     no_value=prepared.get("no_value"),
     no_pair_value=prepared.get("no_pair_value"),
@@ -208,3 +214,42 @@ def test_d_pairs_follow_ca_atoms_and_unknown_wild_types_have_no_value(tmp_path: 
   assert pairs == [(0, 2), (0, 3), (0, 5), (2, 3), (2, 5), (3, 5)]
   for pair, values in zip(pairs, out["ddg_double"], strict=True):
     assert np.isnan(values).all() if 2 in pair else np.isfinite(values).all()
+
+
+def _cif(tmp_path: Path, models: int) -> Path:
+  keys = (
+    "group_PDB id type_symbol label_atom_id label_alt_id label_comp_id label_asym_id "
+    "label_entity_id label_seq_id pdbx_PDB_ins_code Cartn_x Cartn_y Cartn_z occupancy "
+    "B_iso_or_equiv auth_seq_id auth_comp_id auth_asym_id auth_atom_id pdbx_PDB_model_num"
+  ).split()
+  rows = [
+    f"ATOM {serial} {atom[0]} {atom} . {name} A 1 {number} ? {3.8 * number + x:.3f} "
+    f"{5.0 * model + y:.3f} {z:.3f} 1.0 0.0 {number} {name} A {atom} {model}\n"
+    for model in range(1, models + 1)
+    for number, name in ((1, "ALA"), (2, "GLY"))
+    for serial, (atom, (x, y, z)) in enumerate(_ATOMS.items(), start=1)
+  ]
+  path = tmp_path / "x.cif"
+  path.write_text("data_x\nloop_\n" + "".join(f"_atom_site.{k}\n" for k in keys) + "".join(rows))
+  return path
+
+
+@pytest.mark.parametrize("kind", ["cif", "aminx"])
+def test_the_parser_route_reads_the_first_model(kind: str, tmp_path: Path) -> None:
+  if kind == "cif":
+    got = _read(_cif(tmp_path, 2))
+  else:
+    first = _residue("ALA", 1) + _residue("GLY", 2)
+    second = first.replace("   5.000", "   9.000")
+    parts = ("MODEL        1\n", first, "ENDMDL\nMODEL        2\n", second, "ENDMDL\n")
+    got = ThermoMPNNDriver().prepare_structure(_file(tmp_path, *parts), reading="aminx")
+  assert _letters(got) == "AG"
+  assert got["mask"].tolist() == [1.0, 1.0]
+  assert got["coords"].shape == (2, 4, 3)
+
+
+def test_additive_pairs_keep_a_value_for_an_unknown_wild_type(tmp_path: Path) -> None:
+  # D v2_ssm.py format_output_double names wild types with ALPHABET[S[...]], which has "X".
+  out = _score(_rows_file(tmp_path), V2, double=False, additive=True)
+  assert any(2 in pair for pair in out["pair_indices"].tolist())
+  assert np.isfinite(out["ddg_double"]).all()
