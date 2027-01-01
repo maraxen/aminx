@@ -19,6 +19,7 @@ import pytest
 
 from aminx.families.thermo_mpnn.driver import THERMO_ALPHABET, ThermoMPNNDriver
 from aminx.families.thermo_mpnn.model import ThermoMPNN
+from aminx.host.campaign import SAMPLING_NUMERICS_EPOCH
 
 _UBQ_PDB = Path(__file__).resolve().parent.parent / "data" / "1ubq.pdb"
 _UBQ_SEQUENCE = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
@@ -71,6 +72,11 @@ def test_every_residue_type_and_an_unknown_one(tmp_path: Path) -> None:
   """All 20 residue types and an unknown one come out as their own letters."""
   prepared = _read(_write_pdb(tmp_path / "all.pdb", _THREE))
   assert _letters(prepared) == "ACDEFGHIKLMNPQRSTVWYX"
+
+
+def test_rows_stamped_before_the_letter_fix_are_computed_again() -> None:
+  """Campaign rows of epoch 9 hold ThermoMPNN values of another sequence."""
+  assert SAMPLING_NUMERICS_EPOCH >= 10
 
 
 def _ubq_arrays() -> dict[str, Any]:

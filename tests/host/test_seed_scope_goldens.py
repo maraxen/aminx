@@ -204,77 +204,77 @@ _ROW_DEF_BY_NAME: dict[str, tuple[int, dict[str, Any], dict[str, Any]]] = {
 }
 
 # Pinned on aminx main 769004bc (grid_v1, SAMPLING_NUMERICS_EPOCH=5, #3982). unit_input_hash alone
-# re-pinned for SAMPLING_NUMERICS_EPOCH=8 (insertion-code numbering).
+# re-pinned for SAMPLING_NUMERICS_EPOCH=10 (ThermoMPNN residue letters).
 _GOLDEN_ROWS: dict[str, dict[str, Any]] = {
   "proteinmpnn_default": {
     "grid_job_seed_hash": "3ecfeba04e6f4d869a4bc0defc423cb19e6b6dcc98ef09aaf6e0361f92ec0b17",
     "base_key_words": [3079705363, 452137958],
     "grid_manifest_row_hash": "bfe9605631e6d9a7bce0aab1fe0e252f0a4977a95c92b1485733a794f1f1d9f5",
     "campaign_manifest_row_hash": "17ad1d614bad4806005277d69e760775ae18a8ed626fd11d1f57394464c05104",
-    "unit_input_hash": "e50713995798ac21d159c3bea1ff74221401d5358451b8fb6dd0efb8ad5ee629",
+    "unit_input_hash": "5953b8d09646ebc6857f6a4adad34a42604374775c43e4797c3bfb3881fe3269",
   },
   "proteinmpnn_seed0": {
     "grid_job_seed_hash": "ba8e60ada25fba6ee38261a096ccbb0f6939a3776c33d54d400610ceb11f3cbb",
     "base_key_words": [3702388383, 4165656795],
     "grid_manifest_row_hash": "2a8f5f704a6c349a36678ced280edf3708d0d11804e72b02ea5875983c03c75c",
     "campaign_manifest_row_hash": "36176d77a05bfa96f4bc4dbb676f059c059fbd78f1b77d4c20e4048c4671bb5f",
-    "unit_input_hash": "c258bd83217a32f78e392ff3b3e6ced142016266574ce9044bb1a783a9debc95",
+    "unit_input_hash": "83402beca83c0e884d7c6da2cd3c7bf0b5ad71d4448e50220fc6856d89790266",
   },
   "proteinmpnn_multi_temp_noise": {
     "grid_job_seed_hash": "7cc186a3c70f55554f02f1a48c3cd94b05b56c72563214897b8795a0cd5d0055",
     "base_key_words": [740740716, 586470832],
     "grid_manifest_row_hash": "cf0487bee37a8de4dadc5472cb16b9b9f6a7e6e8180028a78bcaa1ab49223fc7",
     "campaign_manifest_row_hash": "d75164ba0ad50c99a4b31adcf1cad00116f6278e06d751dafcfd180436a155c0",
-    "unit_input_hash": "d2beb887f110ed020dd29c34ef27d3120aa5418f4daa65211c75866f8dacf99c",
+    "unit_input_hash": "cee7307dbc2f386f15935ad9c3bb2c956bfcdcd96ad51c2bda8c6d73fe7f15a3",
   },
   "proteinmpnn_order_seed": {
     "grid_job_seed_hash": "137051d75b91952302ed6b04aa038ddb87b29d07de9e73948beb0119f09260aa",
     "base_key_words": [2260599879, 2345377109],
     "grid_manifest_row_hash": "791cb059c140544d5afd11a7569061061d5eceeaf4f5aa2de3ae3565bd0eee7f",
     "campaign_manifest_row_hash": "18c846731f6a8e8aad3299742f94a8375a273ffddde941bdb43ebf8bb09f272d",
-    "unit_input_hash": "a2153663c512c808240c3b46bbb95d7e0f47995ddc70da9f0ff735d1eb354b0d",
+    "unit_input_hash": "f07c4c6c2a948b87f4799b19423cb5796b85c1e12bb113b4a2fc12e229677322",
   },
   "proteinmpnn_fixed_mask_tokens": {
     "grid_job_seed_hash": "6415e6353c377c4e1ba7acdcd3ea2b43c5c913b49afe3fb0e456e102904c2240",
     "base_key_words": [2901898827, 2449414744],
     "grid_manifest_row_hash": "9bce4eea770148921582183c3545c448faae24dc79578cf333a8658d02f1b3e6",
     "campaign_manifest_row_hash": "0351f74c8f88dbd09ac909f19220a17d597d4c4850e1604d5db3ba673ed91375",
-    "unit_input_hash": "21f10ccfc02e5d6c39856f40e24ba18184c25ae7fee4b3e60f483902584c6ace",
+    "unit_input_hash": "48700ac8adba5874771ad774303eac4541dc2bcbcfa72953921e9d2544369f80",
   },
   "ligandmpnn_conditioned": {
     "grid_job_seed_hash": "e72fad203c002ae9ca18c50315fd7e0ba9cc8c4e5e6500d16274854274b840a5",
     "base_key_words": [3949617902, 3562603840],
     "grid_manifest_row_hash": "9235a333b4c39923d3b1e7af5d2f928cd4d341eb1a5c03658096ae763ca77d05",
     "campaign_manifest_row_hash": "c915c12edd0a5616402cdaa8adfd007639b05c71431ae267a01d55403e261e50",
-    "unit_input_hash": "bfa0b6db3eecbfd6d263d78ecfb119f2a239db55a39885844261f5a31a66a1d5",
+    "unit_input_hash": "9ec457827069b817407297c0837acba28a1a2fe3cef18c8abbe380a113f90311",
   },
   "ligandmpnn_ablated": {
     "grid_job_seed_hash": "d91991d7a913a043ab1e820dc24005703504b36d89c55c1fec6c26911534b523",
     "base_key_words": [1625463403, 1318710898],
     "grid_manifest_row_hash": "fff641dd8cbeaeb9413f894c2eb7c6acf8ab701a0399fa66f0a74df550a7306b",
     "campaign_manifest_row_hash": "bc1c4214304d34c2285276a6d2f78c9464c799906e985d86998b4cd2425e2e15",
-    "unit_input_hash": "b8a6b7da5b274f7cb38b8b80717b4ac4ca115cf6e5c60e8566c64dd69e9eaea7",
+    "unit_input_hash": "583ecf3ff5cfc2c9c3497b48e3da2b77d6f11b9f895d62590b50865fb31bf85c",
   },
   "proteinmpnn_pssm_inactive_defaults": {
     "grid_job_seed_hash": "3ecfeba04e6f4d869a4bc0defc423cb19e6b6dcc98ef09aaf6e0361f92ec0b17",
     "base_key_words": [3079705363, 452137958],
     "grid_manifest_row_hash": "bfe9605631e6d9a7bce0aab1fe0e252f0a4977a95c92b1485733a794f1f1d9f5",
     "campaign_manifest_row_hash": "17ad1d614bad4806005277d69e760775ae18a8ed626fd11d1f57394464c05104",
-    "unit_input_hash": "e50713995798ac21d159c3bea1ff74221401d5358451b8fb6dd0efb8ad5ee629",
+    "unit_input_hash": "5953b8d09646ebc6857f6a4adad34a42604374775c43e4797c3bfb3881fe3269",
   },
   "proteinmpnn_pssm_active": {
     "grid_job_seed_hash": "e3cd2c5b14f48ed5096b83b4e424a6e8245e083e51f4ae249dbe09ddf6104985",
     "base_key_words": [3771030698, 2139597473],
     "grid_manifest_row_hash": "5d483048c7ac345ade92253eb90545a29cf53f110c1c4f789d82e96bf3890178",
     "campaign_manifest_row_hash": "2fb0d70a57e475012bc4e88f14088be3c76efb0d67c0afd2e947d9346a996553",
-    "unit_input_hash": "b0b6f2f442b1ba9113aedcea5a4cb45a84b2637d920b2240f310aa8eea3d5ae7",
+    "unit_input_hash": "46f4b042905cdeff896e932b4c43328ea045b4e3858ac4a5ff151726b76b28c2",
   },
   "multistate_poe_fused": {
     "grid_job_seed_hash": "be5707b73054704cf8eaa0bf1850092967b12ae755ca496fbe45834a24e3911c",
     "base_key_words": [2750641928, 3309591624],
     "grid_manifest_row_hash": "7153940e826e07292167e997476c4ad8b58353da0732e25c6e21772410683648",
     "campaign_manifest_row_hash": "16245eb6c06893d1b216b74c18b0329560c4b1904c4768e686a8b199847979b5",
-    "unit_input_hash": "33ddc2bdbe348c0785caeb5f6dddb9f262c47cbfbdd23a97730bbf2613ee58f4",
+    "unit_input_hash": "04de9afabb6d6a783b7b95da627b8ba8744e684cc3204a729754429ab5c78a68",
     "poe_sample_start_key_words": [4218351102, 1518662520],
   },
 }

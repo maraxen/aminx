@@ -14,6 +14,9 @@
   arrays with `sequence` in `THERMO_ALPHABET` order, and files that the structure parser could not
   read and the driver's fallback line reader read instead (that reader had the letters right; these
   releases use it without a warning). Other model families are not affected.
+- **Campaigns compute their rows again (numerics epoch 10).** So that a resumed campaign does not
+  keep ThermoMPNN outputs of the wrong sequence, stamps written by earlier versions are not reused.
+  The epoch is one number for all families: rows of other families are computed again as well.
 
 ### Changed
 

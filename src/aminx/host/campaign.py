@@ -90,7 +90,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # (``residue_numbering``), so the same settings give other features for such files.
 # Epoch 9: family drivers number designs from ``sample_start``, so a later chunk no longer repeats
 # the first, and a given Caliby ``temperature`` of 0.1 is used.
-SAMPLING_NUMERICS_EPOCH = 9
+# Epoch 10: ThermoMPNN reads residue letters from a structure file in the model's order; stamps of
+# its rows from earlier epochs hold the values of another sequence.
+SAMPLING_NUMERICS_EPOCH = 10
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
