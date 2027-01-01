@@ -72,6 +72,7 @@ from aminx.host.family_driver import (
 )
 from aminx.io.residue_numbering import resolve_residue_numbering, use_line_reader_or_refuse
 from aminx.run.options import _FLOAT16_REFUSAL, ThermoMPNNOptions
+from aminx.utils.aa_convert import training_labels
 
 V2_SINGLE_ENSEMBLE_IDS: tuple[str, str, str] = (
   "thermo_mpnn_v2_ens1",
@@ -781,7 +782,9 @@ class ThermoMPNNDriver:
       mask_arr = np.asarray(prot.mask, dtype=np.float32).reshape(-1)
       res_idx = np.asarray(prot.residue_index, dtype=np.int32).reshape(-1)
       chain_idx = np.asarray(prot.chain_index, dtype=np.int32).reshape(-1)
-      seq_arr = np.clip(np.asarray(prot.aatype, dtype=np.int32).reshape(-1), 0, 20)
+      # ``aatype`` is in AlphaFold order; THERMO_ALPHABET is the model's (ProteinMPNN) order.
+      aatype_af = np.clip(np.asarray(prot.aatype, dtype=np.int32).reshape(-1), 0, 20)
+      seq_arr = np.asarray(training_labels(aatype_af), dtype=np.int32)
       sg_coords = np.full((int(coords4.shape[0]), 3), np.nan, dtype=np.float32)
       if coords37.shape[1] > _ATOM37_SG_INDEX:
         raw_amask = getattr(prot, "atom_mask", None)

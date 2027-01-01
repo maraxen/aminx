@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+
+- **ThermoMPNN scored the wrong sequence for structures read from a file (v0.4.0 to v0.6.2).**
+  The ThermoMPNN driver took the parser's residue types, which are in AlphaFold order
+  (`ARNDC...`), for the model's order (`ACDEF...`). Most residues were read as another amino acid
+  (on ubiquitin only 12 of 76 were right), so the predicted ddG values, which residue counts as
+  wild type in each row, and for ThermoMPNN-D the double-mutant values, were those of a different
+  sequence. **Recompute any ThermoMPNN or ThermoMPNN-D result that was made from a PDB or mmCIF
+  file**, including command-line and campaign outputs. Not affected: calls that passed a mapping of
+  arrays with `sequence` in `THERMO_ALPHABET` order, and files that the structure parser could not
+  read and the driver's fallback line reader read instead (that reader had the letters right; these
+  releases use it without a warning). Other model families are not affected.
+
 ### Changed
 
 - **LigandMPNN refuses a ligand it would not use.** `sample` and `score` on a LigandMPNN checkpoint now raise when the structure file holds atoms the original LigandMPNN would use as context (non-protein, non-water, non-hydrogen, occupancy above 0, in a selected chain), no `ligand_context_path` is given and `ligand_conditioning` is unset. Such a run used an empty placeholder without saying so. Give `ligand_context_path`, or set `ligand_conditioning=False` to leave the ligand out on purpose. `ScoringSpecification.ligand_conditioning` now defaults to `None` (it scores as `False` did); a saved scoring specification that holds `false` reads as that deliberate choice. Scoring with `ligand_conditioning=False` together with a `ligand_context_path` now raises: it used to score with the ligand. A saved scoring specification from an earlier version that holds both (`false` was the default) is refused; remove the `ligand_conditioning` key to use the ligand. `run score` and `spec emit-score` gain `--ligand-conditioning/--no-ligand-conditioning` and `--ligand-context-path`. Only local PDB and mmCIF files are checked.
