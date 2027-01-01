@@ -49,7 +49,7 @@
     another `altloc` and float32 arrays only float32 coordinates exist, so a pair within about
     1e-5 A of the limit (more for coordinates of several hundred A) can differ from the
     original.
-  - A `checkpoint_id` that names v1 given with v2 or D weights in a `.pt`, `.ckpt` or `.npz`
+  - A `checkpoint_id` that names v1 given with v2 weights in a `.pt`, `.ckpt` or `.npz`
     file, or the reverse, was ignored without notice; it now warns and names the network.
   - With `model_local_path`, whether a file is read as ThermoMPNN or ThermoMPNN-D reads it is
     taken from the weights. Weights that do not load as `checkpoint_id` raise and ask for it.
