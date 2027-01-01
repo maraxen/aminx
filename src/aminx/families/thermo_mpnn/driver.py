@@ -164,11 +164,28 @@ def _is_double_checkpoint(checkpoint_id: str) -> bool:
   )
 
 
+_ASK_FOR_ID: str = (
+  "Set checkpoint_id (thermo_mpnn_v1_default, thermo_mpnn_v2_ensemble or thermo_mpnn_d_ensemble)."
+)
+
+
 def _network(checkpoint_id: str) -> ThermoNetwork:
-  """Which original reads the inputs of ``checkpoint_id``: ThermoMPNN or ThermoMPNN-D."""
-  if checkpoint_id.startswith("thermo_mpnn_v2") or _is_double_checkpoint(checkpoint_id):
+  """Which original reads the inputs of ``checkpoint_id``: ThermoMPNN or ThermoMPNN-D.
+
+  Names are taken as the loader takes them. A name that says neither raises ``ValueError``.
+  """
+  name = checkpoint_id.lower()
+  if _is_double_checkpoint(name):
     return "d"
-  return "v1"
+  if "v1" in name or "default" in name:
+    return "v1"
+  if "v2" in name:
+    return "d"
+  msg = (
+    f"checkpoint_id {checkpoint_id!r} does not say whether the weights are ThermoMPNN or "
+    f"ThermoMPNN-D, which read a structure differently. {_ASK_FOR_ID}"
+  )
+  raise ValueError(msg)
 
 
 def _network_of_weights(model: object) -> ThermoNetwork | None:
@@ -1238,24 +1255,24 @@ class ThermoMPNNDriver:
       return model.models[0].mpnn
     return getattr(model, "mpnn", None)
 
-  def _local_network(self, spec: Any, opts: ThermoMPNNOptions) -> ThermoNetwork | None:  # noqa: ANN401
-    """The network of weights given by ``model_local_path``, read from the weights.
+  def _reading_network(self, spec: Any, opts: ThermoMPNNOptions) -> ThermoNetwork:  # noqa: ANN401
+    """The original to follow for ``spec``: from local weights, else from the checkpoint id.
 
-    ``None`` for the published weights, whose id names the network, and for
-    ``reading="aminx"``, which does not depend on it. Raises when the weights do not say and no
-    ``checkpoint_id`` was given.
+    Raises ``ValueError`` when neither says.
     """
-    if getattr(spec, "model_local_path", None) is None or opts.reading != "original":
-      return None
+    local_path = getattr(spec, "model_local_path", None)
+    if local_path is None:
+      return _network(_resolve_checkpoint_id(spec, opts))
     network = _network_of_weights(self.load(spec))
-    if network is None and not (opts.checkpoint_id or getattr(spec, "checkpoint_id", None)):
+    if network is not None:
+      return network
+    if not (opts.checkpoint_id or getattr(spec, "checkpoint_id", None)):
       msg = (
-        f"{spec.model_local_path}: these weights do not say whether they are ThermoMPNN or "
-        "ThermoMPNN-D, which read a structure differently. Set checkpoint_id "
-        "(thermo_mpnn_v1_default, thermo_mpnn_v2_ensemble or thermo_mpnn_d_ensemble)."
+        f"{local_path}: these weights do not say whether they are ThermoMPNN or ThermoMPNN-D, "
+        f"which read a structure differently. {_ASK_FOR_ID}"
       )
       raise ValueError(msg)
-    return network
+    return _network(_resolve_checkpoint_id(spec, opts))
 
   def batches(self, spec: Any) -> Iterator[FamilyBatch]:  # noqa: ANN401
     """Yield one :class:`FamilyBatch` per input structure in ``spec.inputs``.
@@ -1273,7 +1290,8 @@ class ThermoMPNNDriver:
     opts = _options_for(spec)
     raw_inputs = getattr(spec, "inputs", ())
     inputs_list = [raw_inputs] if isinstance(raw_inputs, (str, Path, Mapping)) else list(raw_inputs)
-    network = self._local_network(spec, opts)
+    # Before the loop: a network that cannot be told must raise, not skip every input.
+    network = self._reading_network(spec, opts) if opts.reading == "original" else None
     pending: list[tuple[int, str]] = []
     for index, item in enumerate(inputs_list):
       try:

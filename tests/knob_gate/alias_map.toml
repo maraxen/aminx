@@ -3717,6 +3717,22 @@ equivalence = "aminx_extension"
 parity_test_ids = ["tests/knob_semantics/test_thermo_mpnn_knobs.py::test_knob_semantics_allow_float16"]
 note = "aminx-only: explicit bypass required for dtype='float16' (ValueError without it). Inert for float32. No upstream analogue."
 
+[[row]]
+ref = "__aminx_only__thermo_reading"
+upstream = false
+targets = ["reading"]
+equivalence = "aminx_extension"
+parity_test_ids = ["tests/families/test_thermo_mpnn_original_reading.py::test_the_aminx_reading_is_available"]
+note = "aminx-only: 'original' (default) reads a PDB file as the checkpoint's original; 'aminx' uses aminx's structure parser."
+
+[[row]]
+ref = "__aminx_only__thermo_include_distance_limit"
+upstream = false
+targets = ["include_distance_limit"]
+equivalence = "aminx_extension"
+parity_test_ids = ["tests/families/test_thermo_mpnn_weights_and_limits.py::test_a_pair_at_exactly_the_distance_limit"]
+note = "aminx-only: True takes pairs at CA distance <= distance_threshold. The default follows v2_ssm.py (<)."
+
 # ==============================================================================
 # FrustraMPNN Knob Surface (Task 261105_frustrampnn)
 # ==============================================================================

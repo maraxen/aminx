@@ -3,7 +3,8 @@
 The networks are told apart by what their converters produce: ThermoMPNN's light attention has
 kernel 9 and its decoder mask ignores the chain mask; ThermoMPNN-D's v2 single-mutant network has
 kernel 1 and applies it. Pair selection is ``dmat < distance`` in every double-mutant path of
-Kuhlman-Lab/ThermoMPNN-D ``v2_ssm.py`` (lines 41 and 349, df9a75a).
+Kuhlman-Lab/ThermoMPNN-D ``v2_ssm.py`` (lines 41 and 349, df9a75a). A later filter there takes
+``<=`` (``ssm_utils.py`` line 409), which adds none, so the rule is ``<``.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_thermo_mpnn_original_reading import _cif, _file, _letters, _read, _residue
 from test_thermo_mpnn_parity import (
   _build_synthetic_v1_state_dict,
+  _build_synthetic_v2_double_state_dict,
   _build_synthetic_v2_single_state_dict,
 )
 
@@ -89,6 +91,29 @@ def test_unrecognised_weights_without_an_id_are_refused(
   with pytest.raises(ValueError, match="Set checkpoint_id"):
     _chains_read(tmp_path, tmp_path / "odd.pt")
   assert _chains_read(tmp_path, tmp_path / "odd.pt", "thermo_mpnn_v2_ensemble") == ("B", "A")
+  with pytest.raises(ValueError, match="Set checkpoint_id"):
+    _chains_read(tmp_path, tmp_path / "odd.pt", "my_model")
+
+
+def test_double_weights_with_no_id_ask_for_it(tmp_path: Path) -> None:
+  weights = _weights(tmp_path, _build_synthetic_v2_double_state_dict())
+  with pytest.raises(ValueError, match="Set checkpoint_id|checkpoint_id to the network"):
+    _chains_read(tmp_path, weights)
+
+
+def test_a_parser_without_residue_names_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  parsed = SimpleNamespace(
+    coordinates=np.ones((1, 37, 3), np.float32),
+    mask=np.ones(1),
+    residue_index=np.arange(1),
+    chain_index=np.zeros(1, int),
+    aatype=np.asarray([20]),
+  )
+  monkeypatch.setattr("aminx.io.parsing.parse_structure", lambda *_a, **_k: parsed)
+  path = tmp_path / "x.cif"
+  path.write_text("data_x\n# MSE\n")
+  with pytest.warns(UserWarning, match="may be read as unknown"):
+    ThermoMPNNDriver().prepare_structure(path)
 
 
 @pytest.mark.parametrize(("include", "pairs"), [(False, [[0, 1]]), (True, [[0, 1], [0, 2]])])
@@ -113,6 +138,9 @@ def test_a_pair_at_exactly_the_distance_limit(include: bool, pairs: list[list[in
 
 def test_mmcif_selenomethionine_reads_as_methionine(tmp_path: Path) -> None:
   path = _cif(tmp_path, 1)
-  path.write_text(path.read_text().replace(" GLY ", " MSE "))
+  lines = path.read_text().replace(" GLY ", " MSE ").splitlines(keepends=True)
+  path.write_text(
+    "".join(f"HETATM{line[4:]}" if " MSE " in line else line for line in lines),
+  )
   assert _letters(_read(path)) == "AM"
   assert _letters(_read(path, reading="aminx")) == "AX"
