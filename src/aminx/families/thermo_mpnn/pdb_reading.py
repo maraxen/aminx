@@ -74,6 +74,8 @@ class ThermoStructure:
     ``(L, 4, 3)`` N, CA, C, O; NaN where the file has no such atom.
   sg_coords : np.ndarray
     ``(L, 3)`` SG; NaN where absent.
+  ca_float64 : np.ndarray
+    ``(L, 3)`` CA in the precision the originals choose residue pairs in; NaN where absent.
   sequence : np.ndarray
     ``(L,)`` indices into ``THERMO_ALPHABET``.
   numbers : np.ndarray
@@ -90,6 +92,7 @@ class ThermoStructure:
   numbers: np.ndarray
   chain_index: np.ndarray
   chain_ids: tuple[str, ...]
+  ca_float64: np.ndarray
 
 
 def read_thermompnn_pdb(
@@ -172,4 +175,5 @@ def read_thermompnn_pdb(
     numbers=np.asarray(numbers, dtype=np.int32),
     chain_index=np.asarray(chain_index, dtype=np.int32),
     chain_ids=tuple(wanted),
+    ca_float64=np.asarray([row[_BACKBONE.index("CA")] for row in coords], dtype=np.float64),
   )

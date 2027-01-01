@@ -503,8 +503,13 @@ class ThermoMPNNOptions:
       which the originals do not have, are always read this way. With weights given by
       ``model_local_path`` the network, and so the original, is read from the weights.
   include_distance_limit : bool
-      Double-mutant pairs are those with ``0 < CA distance < distance_threshold``, as in
+      Double-mutant pairs are those with ``0 < CA distance < distance_threshold``, the rule of
       ``v2_ssm.py``. ``True`` is an aminx extension: ``CA distance <= distance_threshold``.
+      Distances are computed in float64. A PDB file read as the original reads it is compared
+      in the file's float64 coordinates; other inputs (mmCIF, ``reading="aminx"``, another
+      ``altloc``, coordinate arrays in float32) only have float32 coordinates, so a pair within
+      about 1e-5 A of the limit (more for coordinates of several hundred A), including one
+      written as exactly at it, can fall on the other side than in the original.
   """
 
   checkpoint_id: str | None = None

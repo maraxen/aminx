@@ -203,6 +203,45 @@ def _network_of_weights(model: object) -> ThermoNetwork | None:
   return {(9, False): "v1", (1, True): "d"}.get(shape)
 
 
+def _pair_positions(ca: np.ndarray, ca_float64: np.ndarray | None) -> np.ndarray:
+  """The CA positions pairs are chosen from, in float64.
+
+  ``ca_float64`` is taken only while it is the same positions as ``ca``, the CA of the scored
+  coordinates: a caller that moved or replaced the coordinates of a prepared structure gets pairs
+  of the coordinates it scores.
+  """
+  if ca_float64 is not None:
+    exact = np.asarray(ca_float64, dtype=np.float64)
+    if exact.shape == ca.shape and np.array_equal(
+      exact.astype(np.float32).astype(ca.dtype), ca, equal_nan=True,
+    ):
+      return exact
+  return np.asarray(ca, dtype=np.float64)
+
+
+def _warn_other_network(checkpoint_id: str, model: object, local_path: str | Path) -> None:
+  """Warn when ``checkpoint_id`` names v1 for another network's weights, or the reverse."""
+  found = _network_of_weights(model)
+  try:
+    named = _network(checkpoint_id)
+  except ValueError:
+    return
+  if found is None or found == named:
+    return
+  if found == "v1":
+    recognized = "ThermoMPNN v1"
+  elif isinstance(model, ThermoMPNNDouble):
+    recognized = "ThermoMPNN-D"
+  else:
+    recognized = "ThermoMPNN v2 (single-mutant)"
+  warnings.warn(
+    f"{local_path}: checkpoint_id {checkpoint_id!r} is ignored for these weights, which are "
+    f"{recognized}.",
+    UserWarning,
+    stacklevel=3,
+  )
+
+
 def _prepare_original(
   path: Path,
   network: ThermoNetwork,
@@ -230,6 +269,7 @@ def _prepare_original(
     "chain_index": read.chain_index,
     "sequence": read.sequence,
     "sg_coords": read.sg_coords,
+    "ca_float64": read.ca_float64,
     "chain_ids": read.chain_ids,
     "structure_id": path.stem,
     "length": int(read.sequence.size),
@@ -747,6 +787,7 @@ class _ThermoScoreStages:
         no_value=item.get("no_value"),
         no_pair_value=item.get("no_pair_value"),
         pair_candidates=item.get("pair_candidates"),
+        ca_float64=item.get("ca_float64"),
         include_distance_limit=self._opts.include_distance_limit,
       )
       ddg_rows.append(res["ddg"])
@@ -864,7 +905,8 @@ class ThermoMPNNDriver:
       ``residue_index`` ``(L,)``, ``chain_index`` ``(L,)``, ``sequence`` ``(L,)``,
       ``sg_coords`` ``(L, 3)`` (NaN where SG is absent), ``chain_ids``,
       ``structure_id``, and ``length``. A PDB file read as the original reads it also gives
-      ``no_value``, ``no_pair_value`` and ``pair_candidates`` for :meth:`score`.
+      ``no_value``, ``no_pair_value``, ``pair_candidates`` and (a PDB file read as the original
+      reads it) ``ca_float64`` for :meth:`score`.
     """
     selected_chains = _normalize_chains(chains)
     numbering = resolve_residue_numbering(residue_numbering, "thermompnn")
@@ -1143,7 +1185,7 @@ class ThermoMPNNDriver:
 
   def load_model(
     self,
-    checkpoint_id: str = "thermo_mpnn_v1_default",
+    checkpoint_id: str | None = None,
     *,
     local_path: str | Path | None = None,
     key: jax.Array | None = None,
@@ -1152,8 +1194,10 @@ class ThermoMPNNDriver:
 
     Parameters
     ----------
-    checkpoint_id : str, default="thermo_mpnn_v1_default"
-      Checkpoint or ensemble identifier.
+    checkpoint_id : str | None, optional
+      Checkpoint or ensemble identifier; ``None`` is ``"thermo_mpnn_v1_default"``. With a
+      ``.pt``, ``.ckpt`` or ``.npz`` file the layers decide which network is loaded, and a v1
+      identifier given for another network, or the reverse, warns.
     local_path : str | Path | None, optional
       Optional local path override (``.eqx``, ``.eqx.zst``, ``.pt``, ``.ckpt``, ``.npz``).
     key : jax.Array | None, optional
@@ -1164,10 +1208,12 @@ class ThermoMPNNDriver:
     ThermoMPNN | ThermoMPNNDouble | tuple[ThermoMPNN | ThermoMPNNDouble, ...]
       Loaded model or 3-model ensemble tuple.
     """
+    given = checkpoint_id
+    checkpoint_id = given or DEFAULT_CHECKPOINT_ID
     if local_path is None:
       return self._load_named(checkpoint_id, local_path=None, key=key)
     try:
-      return self._load_named(checkpoint_id, local_path=local_path, key=key)
+      loaded = self._load_named(checkpoint_id, local_path=local_path, key=key)
     except FileNotFoundError:
       raise
     except Exception as error:
@@ -1177,6 +1223,9 @@ class ThermoMPNNDriver:
         f"or thermo_mpnn_d_ensemble). {error}"
       )
       raise ValueError(msg) from error
+    if given and Path(local_path).suffix.lower() in {".pt", ".ckpt", ".npz"}:
+      _warn_other_network(given, loaded, local_path)
+    return loaded
 
   def _load_named(
     self,
@@ -1229,9 +1278,9 @@ class ThermoMPNNDriver:
         Loaded :class:`ThermoMPNN`, :class:`ThermoMPNNDouble`, or :class:`ThermoMPNNEnsemble`.
     """
     opts = _options_for(spec)
-    checkpoint_id = _resolve_checkpoint_id(spec, opts)
+    given = opts.checkpoint_id or getattr(spec, "checkpoint_id", None)
     local_path = getattr(spec, "model_local_path", None)
-    loaded = self.load_model(checkpoint_id, local_path=local_path)
+    loaded = self.load_model(str(given) if given else None, local_path=local_path)
     # Weights keep the precision they were loaded in. stages() casts once to
     # opts.dtype, so a later float32 score() on this object is not upcast from float16.
     if isinstance(loaded, tuple):
@@ -1548,6 +1597,7 @@ class ThermoMPNNDriver:
     no_value: np.ndarray | None = None,
     no_pair_value: np.ndarray | None = None,
     pair_candidates: np.ndarray | None = None,
+    ca_float64: np.ndarray | None = None,
     include_distance_limit: bool = False,
   ) -> dict[str, jax.Array]:
     """Compute ΔΔG predictions for a single model or a 3-model ensemble.
@@ -1613,6 +1663,12 @@ class ThermoMPNNDriver:
       ``(L,)`` residues whose epistatic (ThermoMPNN-D) pair values are ``NaN``.
     pair_candidates : np.ndarray | None, optional
       ``(L,)`` residues that may form a pair by CA distance. ``None`` uses ``mask``.
+    ca_float64 : np.ndarray | None, optional
+      ``(L, 3)`` CA positions used only to choose pairs. The distances are always computed in
+      float64, as in the originals. ``None``, or positions that are not those of ``coords``,
+      takes them from ``coords``, so float32 ``coords`` carry their own rounding into the
+      choice. :meth:`prepare_structure` returns
+      this array for a PDB file read as the original reads it.
     include_distance_limit : bool, default=False
       A pair is chosen when ``0 < CA distance < distance_threshold``, as the original chooses.
       ``True`` is an aminx extension that takes ``CA distance <= distance_threshold``.
@@ -1695,6 +1751,8 @@ class ThermoMPNNDriver:
         )
         sg_arr_np[sg_valid] = raw_coords_np[sg_valid, _ATOM37_SG_INDEX, :]
       coords = jnp.asarray(raw_coords_np[:, (0, 1, 2, 4), :])
+    # Pairs are chosen from these, before ``coords`` is cast to the calculation dtype.
+    ca_pairs = _pair_positions(raw_coords_np[:, 1], ca_float64)
 
     if selected_chains:
       if chain_ids is None:
@@ -1716,6 +1774,7 @@ class ThermoMPNNDriver:
           msg = "Cannot combine explicit pair_indices with chains subsetting in score()."
           raise ValueError(msg)
         keep_j = jnp.asarray(keep_idx, dtype=jnp.int32)
+        ca_pairs = ca_pairs[keep_idx]
         coords = jnp.asarray(coords)[keep_j]
         mask = jnp.asarray(mask)[keep_j]
         residue_index = jnp.asarray(residue_index)[keep_j]
@@ -1748,21 +1807,18 @@ class ThermoMPNNDriver:
     if double_mutant:
       num_l = int(coords.shape[0])
       if pair_indices is None:
-        ca = coords[:, 1, :]
-        diff = ca[:, None, :] - ca[None, :, :]
-        dist_matrix = jnp.sqrt(jnp.maximum(jnp.sum(diff**2, axis=-1), 1e-12))
-        i_idx, j_idx = jnp.triu_indices(num_l, k=1)
-        pair_dists = dist_matrix[i_idx, j_idx]
-        paired = mask > 0 if pair_candidates is None else jnp.asarray(pair_candidates)
+        i_idx, j_idx = np.triu_indices(num_l, k=1)
+        # The originals' formula: Euclidean CA distance in float64 (ssm_utils.get_dmat, cdist).
+        pair_dists = np.sqrt(np.sum((ca_pairs[i_idx] - ca_pairs[j_idx]) ** 2, axis=-1))
+        paired = np.asarray(mask) > 0 if pair_candidates is None else np.asarray(pair_candidates)
         # A NaN CA gives a NaN distance, which is never within the threshold.
         if include_distance_limit:
           near = pair_dists <= distance_threshold
         else:
           # ThermoMPNN-D v2_ssm.py: (dmat < distance) and (dmat != 0).
-          apart = jnp.any(diff[i_idx, j_idx] != 0, axis=-1)
-          near = (pair_dists < distance_threshold) & apart
+          near = (pair_dists < distance_threshold) & (pair_dists != 0)
         valid_pair = paired[i_idx] & paired[j_idx] & near
-        p_idx = jnp.stack([i_idx, j_idx], axis=-1)[valid_pair]
+        p_idx = jnp.asarray(np.stack([i_idx, j_idx], axis=-1)[valid_pair], dtype=jnp.int32)
         if p_idx.shape[0] == 0:
           log.warning(
             "ThermoMPNN double-mutant scoring: no residue pair within distance_threshold=%.2f A; "
