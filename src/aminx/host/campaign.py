@@ -2284,6 +2284,21 @@ def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
   )
 
 
+def _scored_thermompnn_structure(result: Any) -> Mapping[str, Any]:  # noqa: ANN401
+  """The first scored structure of a row's ``score`` result, or ``ValueError`` when none was."""
+  result_map = result if isinstance(result, Mapping) else {}
+  structures = result_map.get("structures") or {}
+  first = next(iter(structures.values()), {})
+  if first.get("arrays", {}).get("ddg") is None:
+    skipped = "; ".join(
+      f"input {entry['input_index']}: {entry['reason']}"
+      for entry in result_map.get("skipped_inputs", ())
+    )
+    msg = f"No ThermoMPNN structure was scored. {skipped or 'No reason was recorded.'}"
+    raise ValueError(msg)
+  return first
+
+
 def _refuse_thermompnn_options(spec: Any) -> None:  # noqa: ANN401
   """Raise when a campaign row sets an option that ThermoMPNN ddG scoring would not apply."""
   driver = _family_driver_for(spec)
@@ -2767,12 +2782,10 @@ def run_manifest_row(  # noqa: PLR0915
         score_spec = _thermompnn_score_spec(sampling_spec)
         sample_result = score(score_spec)
         thermo_drv = FAMILY_DRIVERS.get("thermompnn")
-        structs = sample_result.get("structures", {}) if isinstance(sample_result, Mapping) else {}
-        first_struct = next(iter(structs.values()), {}) if isinstance(structs, Mapping) else {}
-        thermo_arrays = first_struct.get("arrays", {}) if isinstance(first_struct, Mapping) else {}
+        first_struct = _scored_thermompnn_structure(sample_result)
         thermo_drv.write_outputs(
           partial_path,
-          thermo_arrays,
+          first_struct["arrays"],
           structure_id=str(first_struct.get("structure_id", "structure_0")),
         )
       elif is_multistate_poe_row:

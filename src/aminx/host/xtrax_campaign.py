@@ -48,6 +48,7 @@ from aminx.host.campaign import (
   _resolve_arm,
   _resolve_campaign_output_settings,
   _resolve_state_weight_profile,
+  _scored_thermompnn_structure,
   _thermompnn_score_spec,
   _validate_max_length,
   _validate_sampling_spec_lengths,
@@ -1236,15 +1237,10 @@ class AminxCampaignUnitFn:
       if thermo_drv is None:
         msg = "thermompnn family driver is not registered."
         raise RuntimeError(msg)
-      structs: Mapping[str, Any] = (
-        result.get("structures", {}) if isinstance(result, Mapping) else {}
-      )
-      first_raw: Any = next(iter(structs.values()), {})
-      first_struct: Mapping[str, Any] = first_raw if isinstance(first_raw, Mapping) else {}
-      thermo_arrays = first_struct.get("arrays", {})
+      first_struct = _scored_thermompnn_structure(result)
       thermo_drv.write_outputs(
         output_target,
-        thermo_arrays,
+        first_struct["arrays"],
         structure_id=str(first_struct.get("structure_id", "structure_0")),
       )
     elif is_multistate_poe:

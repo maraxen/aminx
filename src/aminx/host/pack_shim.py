@@ -64,6 +64,7 @@ from aminx.host.campaign import (
   _quarantine_output,
   _read_done_marker,
   _select_row,
+  _scored_thermompnn_structure,
   _thermompnn_score_spec,
   _validate_done_marker,
   compute_unit_input_hash,
@@ -628,12 +629,10 @@ def _run_worker(
     if thermo_drv is None:
       msg = "No family driver registered for 'thermompnn'"
       raise RuntimeError(msg)
-    structs = sample_result.get("structures", {}) if isinstance(sample_result, Mapping) else {}
-    first_struct = next(iter(structs.values()), {}) if isinstance(structs, Mapping) else {}
-    thermo_arrays = first_struct.get("arrays", {}) if isinstance(first_struct, Mapping) else {}
+    first_struct = _scored_thermompnn_structure(sample_result)
     thermo_drv.write_outputs(
       partial_path,
-      thermo_arrays,
+      first_struct["arrays"],
       structure_id=str(first_struct.get("structure_id", "structure_0")),
     )
     return sample_result
