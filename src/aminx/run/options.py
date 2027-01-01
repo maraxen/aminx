@@ -500,7 +500,11 @@ class ThermoMPNNOptions:
       does (:mod:`aminx.families.thermo_mpnn.pdb_reading`). ``"aminx"`` is an aminx extension:
       aminx's structure parser, one row per residue in the file, every chain, and a residue that
       lacks N, C or O kept in the graph. mmCIF files and an ``altloc`` other than ``"first"``,
-      which the originals do not have, are always read this way.
+      which the originals do not have, are always read this way. With weights given by
+      ``model_local_path`` the network, and so the original, is read from the weights.
+  include_distance_limit : bool
+      Double-mutant pairs are those with ``0 < CA distance < distance_threshold``, as in
+      ``v2_ssm.py``. ``True`` is an aminx extension: ``CA distance <= distance_threshold``.
   """
 
   checkpoint_id: str | None = None
@@ -514,9 +518,13 @@ class ThermoMPNNOptions:
   threshold: float | None = None
   ss_penalty: bool = False
   reading: Literal["original", "aminx"] = "original"
+  include_distance_limit: bool = False
 
   def __post_init__(self) -> None:
     """Validate and normalize ThermoMPNN options at construction time."""
+    if not isinstance(self.include_distance_limit, bool):
+      msg = f"include_distance_limit must be a bool, got {type(self.include_distance_limit).__name__}"
+      raise TypeError(msg)
     if self.reading not in ("original", "aminx"):
       msg = f"Unknown ThermoMPNN reading {self.reading!r}. Use 'original' or 'aminx'."
       raise ValueError(msg)

@@ -31,21 +31,31 @@
   - v2 and D read `MSE` and `SEC` on `ATOM` records as `MET` and `CYS`.
   - A gap in the residue numbers has a row per missing number, so `ddg` has more rows and rows
     after a gap move. v1 gives `NaN` for a gap or unknown residue, as the original lists no
-    mutation for it. ThermoMPNN-D gives a value for each; an epistatic pair with an unknown residue
-    is `NaN`.
+    mutation for it. ThermoMPNN-D gives a value for each. An epistatic pair with an unknown residue
+    is `NaN`; the original stops with an error on such a structure. A `threshold` also writes
+    `NaN`, so `NaN` alone does not say which of the two happened.
   - A residue that lacks N, CA, C or O is hidden from the graph and still gets a value. It was
     used with the atom at the origin, or, without a CA, reported as `0.0`. For arrays read by
     `prepare_structure` or `batches`, rows that the caller's `mask` marks absent are `NaN`.
   - Without `chains`, v1 reads chain `A` only, and raises when there is none; v2 and D keep the
     chains in file order.
-  - A file with several models reads as its first model (it was recorded as skipped).
+  - A file with several models reads as its first model, plus residues that only a later model
+    holds (it was recorded as skipped).
+  - Double-mutant pairs are those with `0 < CA distance < distance_threshold`; a pair at exactly
+    the limit, and a pair of coinciding CA atoms, were included.
+    `ThermoMPNNOptions(include_distance_limit=True)` is an aminx extension that takes
+    `<= distance_threshold` as before.
+  - With `model_local_path`, whether a file is read as ThermoMPNN or ThermoMPNN-D reads it is
+    taken from the weights. Weights that do not load as `checkpoint_id` raise and ask for it.
 
   `ThermoMPNNOptions(reading="aminx")` is an aminx extension that reads as before for gaps,
-  residue names, chains and incomplete residues. mmCIF files, files not named `.pdb` or `.ent`
-  and an `altloc` other than `first` are always read that way. **`HETATM` selenomethionine in an
-  mmCIF file is therefore still read as unknown.** With this reading, a residue that lacks N, C
-  or O is placed at the origin and named in a warning, and the fallback line reader names the
-  `HETATM` `MSE` residues it leaves out.
+  residue names, chains and incomplete residues, except that a residue without CA is `NaN`, not
+  `0.0`. With it, a residue that lacks N, C or O is placed at the origin and named in a warning,
+  and the fallback line reader names the `HETATM` `MSE` residues it leaves out. mmCIF files,
+  files not named `.pdb` or `.ent` and an `altloc` other than `first` are always read by aminx's
+  parser: no gap rows, every chain, and residue names as that parser types them, except that the
+  default reading reads `MSE` as methionine there too. A direct `score()` call now gives a number,
+  not `0.0`, for a row with `mask` 0 unless `no_value` names it.
 
 ### Changed
 

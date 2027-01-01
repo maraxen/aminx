@@ -171,6 +171,21 @@ def _network(checkpoint_id: str) -> ThermoNetwork:
   return "v1"
 
 
+def _network_of_weights(model: object) -> ThermoNetwork | None:
+  """Which network ``model`` is, or ``None`` when its layers do not say.
+
+  ThermoMPNN's light attention has kernel 9 and its decoder order ignores the chain mask;
+  ThermoMPNN-D's v2 single-mutant network has kernel 1 and applies it.
+  """
+  member = model.models[0] if isinstance(model, ThermoMPNNEnsemble) else model
+  if isinstance(member, ThermoMPNNDouble):
+    return "d"
+  if not isinstance(member, ThermoMPNN):
+    return None
+  shape = (member.light_attention.kernel_size, member.apply_chain_mask_to_order)
+  return {(9, False): "v1", (1, True): "d"}.get(shape)
+
+
 def _prepare_original(
   path: Path,
   network: ThermoNetwork,
@@ -208,6 +223,26 @@ def _prepare_original(
     # The originals choose residue pairs by CA distance, whether or not the residue is masked.
     "pair_candidates": np.all(np.isfinite(read.coords[:, 1]), axis=-1),
   }
+
+
+def _selenomethionine_as_methionine(path: Path, prot: Any, sequence: np.ndarray) -> np.ndarray:  # noqa: ANN401
+  """``sequence`` with the residues the file names MSE read as MET, as the originals read them.
+
+  The parser types them unknown. Where it does not give a name per row, warn instead.
+  """
+  names = getattr(prot, "residue_names", None)
+  if names is not None and len(names) == sequence.size:
+    return np.where(np.asarray(names) == "MSE", THERMO_ALPHABET.index("M"), sequence).astype(
+      np.int32,
+    )
+  if path.is_file() and b"MSE" in path.read_bytes():
+    warnings.warn(
+      f"{path}: the file mentions MSE and the parser gave no residue names, so selenomethionine "
+      "may be read as unknown; the original ThermoMPNN reads it as MET.",
+      UserWarning,
+      stacklevel=3,
+    )
+  return sequence
 
 
 def _warn_dropped_selenomethionine(path: Path) -> None:
@@ -666,6 +701,7 @@ class _ThermoScoreStages:
         threshold=self._opts.threshold,
         ss_penalty=self._opts.ss_penalty,
         sg_coords=batch.arrays.get("sg_coords"),
+        include_distance_limit=self._opts.include_distance_limit,
       )
 
     ddg_rows: list[jax.Array] = []
@@ -694,6 +730,7 @@ class _ThermoScoreStages:
         no_value=item.get("no_value"),
         no_pair_value=item.get("no_pair_value"),
         pair_candidates=item.get("pair_candidates"),
+        include_distance_limit=self._opts.include_distance_limit,
       )
       ddg_rows.append(res["ddg"])
       if "ddg_double" in res:
@@ -776,6 +813,7 @@ class ThermoMPNNDriver:
     altloc: str = "first",
     checkpoint_id: str = DEFAULT_CHECKPOINT_ID,
     reading: str = "original",
+    network: ThermoNetwork | None = None,
   ) -> dict[str, Any]:
     """Parse a structure path or feature mapping into ThermoMPNN backbone arrays.
 
@@ -798,6 +836,9 @@ class ThermoMPNNDriver:
       file is followed (:mod:`aminx.families.thermo_mpnn.pdb_reading`).
     reading : str, default="original"
       ``ThermoMPNNOptions.reading``.
+    network : {"v1", "d"} | None, optional
+      The original to follow, when it is known from the weights themselves; ``None`` takes it
+      from ``checkpoint_id``. A direct caller must name the network its weights are.
 
     Returns
     -------
@@ -845,7 +886,6 @@ class ThermoMPNNDriver:
         pdb_path.get("mask", np.ones((num_l,), dtype=np.float32)),
         dtype=np.float32,
       )
-      # A row the caller marks absent gets NaN, never a number.
       res_idx = np.asarray(
         pdb_path.get("residue_index", np.arange(num_l, dtype=np.int32)),
         dtype=np.int32,
@@ -883,6 +923,7 @@ class ThermoMPNNDriver:
         "structure_id": str(pdb_path.get("structure_id", "structure_0")),
         "length": num_l,
       }
+      # A row the caller marks absent gets NaN, never a number.
       out_dict["no_value"] = mask_arr <= 0
       if sg_coords is not None:
         out_dict["sg_coords"] = sg_coords
@@ -897,7 +938,9 @@ class ThermoMPNNDriver:
       and path.suffix.lower() in (".pdb", ".ent")
       and path.is_file()
     ):
-      return _prepare_original(path, _network(checkpoint_id), selected_chains, numbering)
+      return _prepare_original(
+        path, network or _network(checkpoint_id), selected_chains, numbering,
+      )
     try:
       from aminx.io.parsing import parse_structure  # noqa: PLC0415
 
@@ -914,6 +957,8 @@ class ThermoMPNNDriver:
       # ``aatype`` is in AlphaFold order; THERMO_ALPHABET is the model's (ProteinMPNN) order.
       aatype_af = np.clip(np.asarray(prot.aatype, dtype=np.int32).reshape(-1), 0, 20)
       seq_arr = np.asarray(training_labels(aatype_af), dtype=np.int32)
+      if reading == "original":
+        seq_arr = _selenomethionine_as_methionine(path, prot, seq_arr)
       sg_coords = np.full((int(coords4.shape[0]), 3), np.nan, dtype=np.float32)
       raw_amask = getattr(prot, "atom_mask", None)
       amask = None if raw_amask is None else np.asarray(raw_amask, dtype=np.float32)
@@ -1102,6 +1147,28 @@ class ThermoMPNNDriver:
     ThermoMPNN | ThermoMPNNDouble | tuple[ThermoMPNN | ThermoMPNNDouble, ...]
       Loaded model or 3-model ensemble tuple.
     """
+    if local_path is None:
+      return self._load_named(checkpoint_id, local_path=None, key=key)
+    try:
+      return self._load_named(checkpoint_id, local_path=local_path, key=key)
+    except FileNotFoundError:
+      raise
+    except Exception as error:
+      msg = (
+        f"{local_path}: these weights do not load as checkpoint_id {checkpoint_id!r}. Set "
+        "checkpoint_id to the network they are (thermo_mpnn_v1_default, thermo_mpnn_v2_ensemble "
+        f"or thermo_mpnn_d_ensemble). {error}"
+      )
+      raise ValueError(msg) from error
+
+  def _load_named(
+    self,
+    checkpoint_id: str,
+    *,
+    local_path: str | Path | None,
+    key: jax.Array | None,
+  ) -> ThermoMPNN | ThermoMPNNDouble | tuple[ThermoMPNN | ThermoMPNNDouble, ...]:
+    """The loader for ``checkpoint_id`` (see :meth:`load_model`)."""
     if local_path is not None:
       path = Path(local_path)
       if path.suffix.lower() in {".pt", ".ckpt", ".npz"}:
@@ -1171,6 +1238,25 @@ class ThermoMPNNDriver:
       return model.models[0].mpnn
     return getattr(model, "mpnn", None)
 
+  def _local_network(self, spec: Any, opts: ThermoMPNNOptions) -> ThermoNetwork | None:  # noqa: ANN401
+    """The network of weights given by ``model_local_path``, read from the weights.
+
+    ``None`` for the published weights, whose id names the network, and for
+    ``reading="aminx"``, which does not depend on it. Raises when the weights do not say and no
+    ``checkpoint_id`` was given.
+    """
+    if getattr(spec, "model_local_path", None) is None or opts.reading != "original":
+      return None
+    network = _network_of_weights(self.load(spec))
+    if network is None and not (opts.checkpoint_id or getattr(spec, "checkpoint_id", None)):
+      msg = (
+        f"{spec.model_local_path}: these weights do not say whether they are ThermoMPNN or "
+        "ThermoMPNN-D, which read a structure differently. Set checkpoint_id "
+        "(thermo_mpnn_v1_default, thermo_mpnn_v2_ensemble or thermo_mpnn_d_ensemble)."
+      )
+      raise ValueError(msg)
+    return network
+
   def batches(self, spec: Any) -> Iterator[FamilyBatch]:  # noqa: ANN401
     """Yield one :class:`FamilyBatch` per input structure in ``spec.inputs``.
 
@@ -1187,6 +1273,7 @@ class ThermoMPNNDriver:
     opts = _options_for(spec)
     raw_inputs = getattr(spec, "inputs", ())
     inputs_list = [raw_inputs] if isinstance(raw_inputs, (str, Path, Mapping)) else list(raw_inputs)
+    network = self._local_network(spec, opts)
     pending: list[tuple[int, str]] = []
     for index, item in enumerate(inputs_list):
       try:
@@ -1197,6 +1284,7 @@ class ThermoMPNNDriver:
           altloc=getattr(spec, "altloc", "first"),
           checkpoint_id=_resolve_checkpoint_id(spec, opts),
           reading=opts.reading,
+          network=network,
         )
       except Exception as exc:  # noqa: BLE001
         pending.append((index, str(exc)))
@@ -1442,6 +1530,7 @@ class ThermoMPNNDriver:
     no_value: np.ndarray | None = None,
     no_pair_value: np.ndarray | None = None,
     pair_candidates: np.ndarray | None = None,
+    include_distance_limit: bool = False,
   ) -> dict[str, jax.Array]:
     """Compute ΔΔG predictions for a single model or a 3-model ensemble.
 
@@ -1506,6 +1595,10 @@ class ThermoMPNNDriver:
       ``(L,)`` residues whose epistatic (ThermoMPNN-D) pair values are ``NaN``.
     pair_candidates : np.ndarray | None, optional
       ``(L,)`` residues that may form a pair by CA distance. ``None`` uses ``mask``.
+    include_distance_limit : bool, default=False
+      A pair is chosen when ``0 < CA distance < distance_threshold``, as the original chooses.
+      ``True`` is an aminx extension that takes ``CA distance <= distance_threshold``.
+      Ignored when ``options`` is given.
 
     Returns
     -------
@@ -1531,6 +1624,7 @@ class ThermoMPNNDriver:
       chains = opts.chains
       threshold = opts.threshold
       ss_penalty = opts.ss_penalty
+      include_distance_limit = opts.include_distance_limit
     if dtype not in _VALID_DTYPES:
       msg = f"Unsupported ThermoMPNN dtype: {dtype!r}; expected 'float32' or 'float16'."
       raise ValueError(msg)
@@ -1643,7 +1737,13 @@ class ThermoMPNNDriver:
         pair_dists = dist_matrix[i_idx, j_idx]
         paired = mask > 0 if pair_candidates is None else jnp.asarray(pair_candidates)
         # A NaN CA gives a NaN distance, which is never within the threshold.
-        valid_pair = paired[i_idx] & paired[j_idx] & (pair_dists <= distance_threshold)
+        if include_distance_limit:
+          near = pair_dists <= distance_threshold
+        else:
+          # ThermoMPNN-D v2_ssm.py: (dmat < distance) and (dmat != 0).
+          apart = jnp.any(diff[i_idx, j_idx] != 0, axis=-1)
+          near = (pair_dists < distance_threshold) & apart
+        valid_pair = paired[i_idx] & paired[j_idx] & near
         p_idx = jnp.stack([i_idx, j_idx], axis=-1)[valid_pair]
         if p_idx.shape[0] == 0:
           log.warning(
