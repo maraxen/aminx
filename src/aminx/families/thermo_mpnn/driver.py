@@ -819,7 +819,7 @@ class ThermoMPNNDriver:
       else:
         n_chains = int(np.max(chain_idx)) + 1 if chain_idx.size else 0
         chain_ids_parsed = tuple(chr(ord("A") + i) for i in range(n_chains))
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
       if path.is_file():
         use_line_reader_or_refuse(path, residue_numbering, error)
         if altloc != "first":
@@ -891,6 +891,18 @@ class ThermoMPNNDriver:
       res_idx = res_idx[keep_idx]
       seq_arr = seq_arr[keep_idx]
       sg_coords = sg_coords[keep_idx]
+
+    # An absent atom is all zeros. The original hides such a residue from the graph.
+    at_origin = (mask_arr > 0) & np.any(np.all(coords4 == 0.0, axis=-1), axis=-1)
+    if np.any(at_origin):
+      per_res = _resolve_per_residue_chain_ids(chain_ids_parsed, chain_idx)
+      names = ", ".join(f"{per_res[i]}:{res_idx[i]}" for i in np.flatnonzero(at_origin))
+      warnings.warn(
+        f"{path}: N, C or O is missing and is placed at the origin, so predictions at and near "
+        f"these residues (chain:residue_index) differ from the original ThermoMPNN: {names}",
+        UserWarning,
+        stacklevel=2,
+      )
 
     return {
       "coords": coords4,

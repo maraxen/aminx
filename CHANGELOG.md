@@ -22,6 +22,9 @@
   `"first"`, so results for such files change. `altloc` (`"occupancy"`, `"all"`, `"last"`) is now
   applied by this driver, from campaign rows too, and is no longer refused. It is refused for
   inputs given as arrays.
+- **ThermoMPNN warns about a residue that lacks N, C or O.** The atom is placed at the origin and
+  the residue is used as if it were complete; the original hides such a residue from the graph. The
+  predicted values are unchanged.
 
 ### Changed
 
