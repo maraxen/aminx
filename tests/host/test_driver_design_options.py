@@ -411,7 +411,6 @@ def test_cli_refuses_a_chain_choice(no_load: None, family: str) -> None:  # noqa
 
 _THERMO_DROPPED = {
   "chain_id": "A",
-  "altloc": "all",
   "omit_aa": ("A",),
   "fixed_positions": [1, 2],
   "backbone_noise": 0.2,

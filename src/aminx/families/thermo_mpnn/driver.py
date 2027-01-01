@@ -632,11 +632,15 @@ class ThermoMPNNDriver:
   options_type = ThermoMPNNOptions
   mpnn_fallback_purposes: frozenset[str] = frozenset()
   design_support = DesignSupport(
-    honoured={"thermompnn": ("score:ddg",), "residue_numbering": ("score:ddg",)},
+    honoured={
+      "thermompnn": ("score:ddg",),
+      "residue_numbering": ("score:ddg",),
+      "altloc": ("score:ddg",),
+    },
     partial={},
     not_relevant={"ligand_ablation": "protein-only model; no ligand atoms are read"},
     refused=(
-      *REFUSED_BY_EVERY_DRIVER,
+      *(name for name in REFUSED_BY_EVERY_DRIVER if name != "altloc"),
       "sample_start",
       "num_samples",
       "num_samples_per_pdb",
@@ -656,9 +660,14 @@ class ThermoMPNNDriver:
   )
 
   def refused_design_options(self, spec: Any, purpose: str) -> dict[str, str]:  # noqa: ANN401
-    """``residue_numbering`` only reaches inputs that are read from a file."""
+    """``residue_numbering`` and ``altloc`` only reach inputs that are read from a file."""
     del purpose
-    return numbering_of_parsed_inputs(spec)
+    refused = numbering_of_parsed_inputs(spec)
+    inputs = getattr(spec, "inputs", ())
+    items = [inputs] if isinstance(inputs, (str, Path, Mapping)) else inputs
+    if not all(isinstance(item, (str, Path)) for item in items):
+      refused["altloc"] = "Arrays hold one position per atom; pass the structure file."
+    return refused
 
   def handles(self, spec: Any, purpose: str) -> bool:  # noqa: ANN401
     """Return True if purpose is supported by ThermoMPNNDriver."""
@@ -671,6 +680,7 @@ class ThermoMPNNDriver:
     *,
     chains: Sequence[str] | None = None,
     residue_numbering: str | None = None,
+    altloc: str = "first",
   ) -> dict[str, Any]:
     """Parse a structure path or feature mapping into ThermoMPNN backbone arrays.
 
@@ -681,6 +691,11 @@ class ThermoMPNNDriver:
     chains : Sequence[str] | None, optional
       Optional chain IDs to restrict loading/scoring to (upstream ``--chains``).
       ``None`` (or empty) retains all chains; requesting an absent chain raises ``ValueError``.
+    residue_numbering : str | None, optional
+      The position each residue gets in ``residue_index`` (:mod:`aminx.io.residue_numbering`).
+    altloc : str, default="first"
+      Which position to read for an atom listed at several alternate locations
+      (:mod:`aminx.io.altloc`). ``"first"`` is the original ThermoMPNN's rule. Files only.
 
     Returns
     -------
@@ -774,7 +789,7 @@ class ThermoMPNNDriver:
     try:
       from aminx.io.parsing import parse_structure  # noqa: PLC0415
 
-      prot = parse_structure(path, residue_numbering=numbering)
+      prot = parse_structure(path, residue_numbering=numbering, altloc=altloc)
       coords37 = np.asarray(prot.coordinates, dtype=np.float32)
       if coords37.ndim == 4:
         coords37 = coords37[0]
@@ -807,6 +822,12 @@ class ThermoMPNNDriver:
     except Exception as error:  # noqa: BLE001
       if path.is_file():
         use_line_reader_or_refuse(path, residue_numbering, error)
+        if altloc != "first":
+          msg = (
+            f"{path}: altloc={altloc!r} cannot be applied, because the structure parser failed "
+            f"({error}) and the fallback reader does not follow the setting."
+          )
+          raise ValueError(msg) from error
       residues: dict[tuple[str, int], dict[str, Any]] = {}
       chain_order: list[str] = []
       if path.is_file():
@@ -1034,6 +1055,7 @@ class ThermoMPNNDriver:
           item,
           chains=opts.chains,
           residue_numbering=getattr(spec, "residue_numbering", None),
+          altloc=getattr(spec, "altloc", "first"),
         )
       except Exception as exc:  # noqa: BLE001
         pending.append((index, str(exc)))

@@ -2277,6 +2277,7 @@ def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
     model_local_path=spec.model_local_path,
     checkpoint_registry_path=spec.checkpoint_registry_path,
     residue_numbering=spec.residue_numbering,
+    altloc=spec.altloc,
     output_kind="ddg",
     random_seed=spec.random_seed,
     return_logits=False,

@@ -17,6 +17,11 @@
 - **Campaigns compute their rows again (numerics epoch 10).** So that a resumed campaign does not
   keep ThermoMPNN outputs of the wrong sequence, stamps written by earlier versions are not reused.
   The epoch is one number for all families: rows of other families are computed again as well.
+- **ThermoMPNN reads the first listed position of an atom with alternate locations, as the original
+  does.** It took the position of highest occupancy although the specification's `altloc` was
+  `"first"`, so results for such files change. `altloc` (`"occupancy"`, `"all"`, `"last"`) is now
+  applied by this driver, from campaign rows too, and is no longer refused. It is refused for
+  inputs given as arrays.
 
 ### Changed
 
@@ -28,7 +33,7 @@
 - **Caliby uses a `temperature` of `0.1` when you give it.** A lone `0.1` used to count as unset and ran at `caliby.potts_temperature` (default `0.01`). Unset still means `potts_temperature`, and such a specification now stores that number. A specification file or manifest written by an earlier version may hold `[0.1]` for an unset temperature: it now runs at `0.1`, so remove the key to keep the old result. A given `0.1` with a different non-default `potts_temperature` is refused as conflicting. The same holds for any specification file of a non-Caliby family that is turned into a Caliby campaign arm: its stored `[0.1]` counts as given. `aminx campaign plan` passes no temperature.
 - **An unset `temperature` follows the family.** It is not carried from a Caliby or ProtonPottsMPNN specification to another family (through `dataclasses.replace` or a campaign arm), which runs at its usual `0.1`. This holds in Python objects; a specification file or manifest stores the number, and it counts as given when read back.
 - **ProtonPottsMPNN refuses a `temperature` it would not use.** It samples at `protonpotts.temperature` (default `0.05`), and a given `0.1` used to be accepted and ignored. Unset now stores that number, so ProtonPottsMPNN campaign rows get new row hashes and output paths. A specification file or manifest written by an earlier version may hold `[0.1]` for an unset temperature and is now refused: remove the key, or plan the campaign again without it. To change `protonpotts.temperature` on a specification rebuilt from such a file or row, set `temperature` to the same value.
-- **ThermoMPNN campaign rows refuse options they would drop.** A row is scored from its inputs, checkpoint (with `model_local_path` or `checkpoint_registry_path`, which were dropped before, so the default weights were scored), `thermompnn` block, `residue_numbering` and seed only, so `chain_id`, `altloc`, `omit_aa`, fixed positions, `backbone_noise`, `temperature`, tied positions and the other design options were lost and, for example, every chain was scored. Planning, `run_manifest_row`, the pack runner and the `xtrax` unit function now raise.
+- **ThermoMPNN campaign rows refuse options they would drop.** A row is scored from its inputs, checkpoint (with `model_local_path` or `checkpoint_registry_path`, which were dropped before, so the default weights were scored), `thermompnn` block, `residue_numbering`, `altloc` and seed only, so `chain_id`, `omit_aa`, fixed positions, `backbone_noise`, `temperature`, tied positions and the other design options were lost and, for example, every chain was scored. Planning, `run_manifest_row`, the pack runner and the `xtrax` unit function now raise.
 - **`samples_chunk_size` smaller than `num_samples` no longer multiplies the designs** on Caliby and FAMPNN, which drew all `num_samples` in every memory chunk.
 - **ThermoMPNN and FrustraMPNN apply `residue_numbering`**, and ThermoMPNN campaign rows carry it. Both refuse an explicit value for an input that is parsed already (a mapping keeps its own `residue_index`). The other family drivers refuse the setting; PottsMPNN and ProtonPottsMPNN `nll` and `logits`, which run the shared path, still take it.
 - A sampling stage called directly with a `chunk_count` below `num_samples` raises, unless `samples_chunk_size` is set.

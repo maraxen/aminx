@@ -19,7 +19,8 @@ import pytest
 
 from aminx.families.thermo_mpnn.driver import THERMO_ALPHABET, ThermoMPNNDriver
 from aminx.families.thermo_mpnn.model import ThermoMPNN
-from aminx.host.campaign import SAMPLING_NUMERICS_EPOCH
+from aminx.host.campaign import SAMPLING_NUMERICS_EPOCH, _thermompnn_score_spec
+from aminx.run.specs import SamplingSpecification, ScoringSpecification
 
 _UBQ_PDB = Path(__file__).resolve().parent.parent / "data" / "1ubq.pdb"
 _UBQ_SEQUENCE = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
@@ -72,6 +73,47 @@ def test_every_residue_type_and_an_unknown_one(tmp_path: Path) -> None:
   """All 20 residue types and an unknown one come out as their own letters."""
   prepared = _read(_write_pdb(tmp_path / "all.pdb", _THREE))
   assert _letters(prepared) == "ACDEFGHIKLMNPQRSTVWYX"
+
+
+def _write_two_positions(path: Path) -> Path:
+  """Two residues; the first CA has position A (occupancy 0.3) before position B (0.7)."""
+  lines = _write_pdb(path, ["ALA", "GLY"]).read_text().splitlines(keepends=True)
+  ca = lines[1]
+  first = f"{ca[:16]}A{ca[17:54]}  0.30{ca[60:]}"
+  second = f"{ca[:16]}B{ca[17:38]}{0.5:8.3f}{ca[46:54]}  0.70{ca[60:]}"
+  path.write_text("".join([lines[0], first, second, *lines[2:]]))
+  return path
+
+
+def _ca_y(prepared: dict[str, Any]) -> float:
+  return float(prepared["coords"][0, 1, 1])
+
+
+def test_the_first_listed_position_is_read_unless_asked_otherwise(tmp_path: Path) -> None:
+  """As the original ThermoMPNN; ``altloc`` names the other rule."""
+  path = _write_two_positions(tmp_path / "alt.pdb")
+  assert _ca_y(_read(path)) == 0.0
+  assert _ca_y(_read(path, altloc="occupancy")) == 0.5
+  driver = ThermoMPNNDriver()
+  for altloc, y in (("first", 0.0), ("occupancy", 0.5)):
+    spec = ScoringSpecification(
+      inputs=str(path), model_family="thermompnn", output_kind="ddg", altloc=altloc,
+    )
+    (batch,) = list(driver.batches(spec))
+    assert _ca_y(batch.arrays) == y
+
+
+def test_altloc_is_refused_where_it_cannot_be_applied(tmp_path: Path) -> None:
+  """Arrays have no positions to choose from, and a campaign row carries the choice."""
+  driver = ThermoMPNNDriver()
+  parsed = SimpleNamespace(inputs=_ubq_arrays(), altloc="all")
+  assert "altloc" in driver.refused_design_options(parsed, "score:ddg")
+  spec = SamplingSpecification(
+    inputs=str(_write_two_positions(tmp_path / "alt.pdb")),
+    model_family="thermompnn",
+    altloc="occupancy",
+  )
+  assert _thermompnn_score_spec(spec).altloc == "occupancy"
 
 
 def test_rows_stamped_before_the_letter_fix_are_computed_again() -> None:
