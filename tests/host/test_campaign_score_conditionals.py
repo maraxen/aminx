@@ -61,15 +61,16 @@ _MOVED = 1e-3
 # since 86a41a03; the input hashes were re-pinned for sha256-only checkpoint identity (#3737),
 # SAMPLING_NUMERICS_EPOCH 4 (#3501), SAMPLING_NUMERICS_EPOCH 5 (Caliby Wave 2: #3288/#3121/#3240/#3242/#3243)
 # SAMPLING_NUMERICS_EPOCH 7 (altloc honoured), SAMPLING_NUMERICS_EPOCH 8 (insertion codes) and
-# SAMPLING_NUMERICS_EPOCH 9 (design numbering and a given Caliby temperature).
+# SAMPLING_NUMERICS_EPOCH 9 (design numbering and a given Caliby temperature) and
+# SAMPLING_NUMERICS_EPOCH 10 (ThermoMPNN residue letters).
 _GOLDEN = {
   "sampling": (
     "927736fd2bbbff7d8e0b7084b0b8260ccadc2ead571db99117c49e31af0b1adf",
-    "1403ddb1658f7fb4fc5548ac827db18bc415c2e5caf589f0bc2ba573a9e80e3a",
+    "c2b631ee272aa373c350ee84db3c2d602ae755c12caa842f2742ac2d74ca9837",
   ),
   "thermompnn": (
     "56de24863539070943ac73a492b394bc267774af99938b1f98cc3aad30ca3c57",
-    "caa2d7c99395bd7d9d6357108f7879be92457ec6892ce0836da37ac4a95ae1f5",
+    "2b18b40ffb5eff0713c01e9a4be719532ced24ad6182b19d051060abfaba4991",
   ),
 }
 

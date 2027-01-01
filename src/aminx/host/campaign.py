@@ -90,7 +90,9 @@ ADOPT_LEGACY_REPORT_SCHEMA_VERSION = "campaign_adopt_legacy_report_v1"
 # (``residue_numbering``), so the same settings give other features for such files.
 # Epoch 9: family drivers number designs from ``sample_start``, so a later chunk no longer repeats
 # the first, and a given Caliby ``temperature`` of 0.1 is used.
-SAMPLING_NUMERICS_EPOCH = 9
+# Epoch 10: ThermoMPNN reads residue letters from a structure file in the model's order; stamps of
+# its rows from earlier epochs hold the values of another sequence. It also applies ``altloc`` now.
+SAMPLING_NUMERICS_EPOCH = 10
 _MAX_HASHED_DIR_FILES = 5000
 MANIFEST_ROW_SCHEMA_VERSION = "campaign_manifest_row_v1"
 MANIFEST_SCHEMA_VERSION = "campaign_manifest_v1"
@@ -2260,25 +2262,49 @@ def plan_campaign_manifest(  # noqa: PLR0915
   return rows
 
 
-def _thermompnn_score_spec(spec: Any) -> Any:  # noqa: ANN401
+def _thermompnn_score_spec(spec: Any, arm_id: str | None = None) -> Any:  # noqa: ANN401
   """The ddG specification of a ThermoMPNN row, after refusing what it would not carry.
 
   The row is run as a new ``ScoringSpecification`` that holds only the fields below, so an option
   on the row's sampling specification is refused here or it is lost.
+
+  The arm ``"thermompnn"`` fills in the v1 id for a caller who named none. With weights given by
+  path that id is not handed on: the network is read from the weights, and a warning about an
+  ignored id is for an id somebody gave.
   """
   _refuse_thermompnn_options(spec)
+  checkpoint_id = spec.checkpoint_id
+  family_default = _DRIVER_FAMILY_DEFAULTS["thermompnn"][1]
+  if arm_id == "thermompnn" and spec.model_local_path and checkpoint_id == family_default:
+    checkpoint_id = None
   return ScoringSpecification(
     inputs=spec.inputs,
     model_family="thermompnn",
-    checkpoint_id=spec.checkpoint_id,
+    checkpoint_id=checkpoint_id,
     thermompnn=spec.thermompnn,
     model_local_path=spec.model_local_path,
     checkpoint_registry_path=spec.checkpoint_registry_path,
     residue_numbering=spec.residue_numbering,
+    altloc=spec.altloc,
     output_kind="ddg",
     random_seed=spec.random_seed,
     return_logits=False,
   )
+
+
+def _scored_thermompnn_structure(result: Any) -> Mapping[str, Any]:  # noqa: ANN401
+  """The first scored structure of a row's ``score`` result, or ``ValueError`` when none was."""
+  result_map = result if isinstance(result, Mapping) else {}
+  structures = result_map.get("structures") or {}
+  first = next(iter(structures.values()), {})
+  if first.get("arrays", {}).get("ddg") is None:
+    skipped = "; ".join(
+      f"input {entry['input_index']}: {entry['reason']}"
+      for entry in result_map.get("skipped_inputs", ())
+    )
+    msg = f"No ThermoMPNN structure was scored. {skipped or 'No reason was recorded.'}"
+    raise ValueError(msg)
+  return first
 
 
 def _refuse_thermompnn_options(spec: Any) -> None:  # noqa: ANN401
@@ -2761,15 +2787,13 @@ def run_manifest_row(  # noqa: PLR0915
         msg = f"no executor for task {row_task!r}"
         raise RuntimeError(msg)
       elif sampling_spec.model_family == "thermompnn":
-        score_spec = _thermompnn_score_spec(sampling_spec)
+        score_spec = _thermompnn_score_spec(sampling_spec, row.get("backend_arm_id"))
         sample_result = score(score_spec)
         thermo_drv = FAMILY_DRIVERS.get("thermompnn")
-        structs = sample_result.get("structures", {}) if isinstance(sample_result, Mapping) else {}
-        first_struct = next(iter(structs.values()), {}) if isinstance(structs, Mapping) else {}
-        thermo_arrays = first_struct.get("arrays", {}) if isinstance(first_struct, Mapping) else {}
+        first_struct = _scored_thermompnn_structure(sample_result)
         thermo_drv.write_outputs(
           partial_path,
-          thermo_arrays,
+          first_struct["arrays"],
           structure_id=str(first_struct.get("structure_id", "structure_0")),
         )
       elif is_multistate_poe_row:

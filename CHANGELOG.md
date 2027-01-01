@@ -2,17 +2,78 @@
 
 ## Unreleased
 
+### Fixed
+
+- **ThermoMPNN scored the wrong sequence for structures read from a file (v0.4.0 to v0.6.2).**
+  The ThermoMPNN driver took the parser's residue types, which are in AlphaFold order
+  (`ARNDC...`), for the model's order (`ACDEF...`). Most residues were read as another amino acid
+  (only Ala, Ser, Thr and unknown residues were right: 12 of 76 on ubiquitin), so the predicted ddG values, which residue counts as
+  wild type in each row, and for ThermoMPNN-D the double-mutant values, were those of a different
+  sequence. **Recompute any ThermoMPNN or ThermoMPNN-D result that was made from a PDB or mmCIF
+  file**, including command-line and campaign outputs. Not affected: calls that passed a mapping of
+  arrays with `sequence` in `THERMO_ALPHABET` order, and files that the structure parser could not
+  read and the driver's fallback line reader read instead (that reader had the letters right; these
+  releases use it without a warning). Other model families are not affected.
+- **ThermoMPNN reads the first listed position of an atom with alternate locations, as the original
+  does.** It took the position of highest occupancy although the specification's `altloc` was
+  `"first"`, so results for such files change. `altloc` (`"occupancy"`, `"all"`, `"last"`) is now
+  applied by this driver, from campaign rows too, and is no longer refused. It is refused for
+  inputs given as arrays.
+- **A ThermoMPNN campaign row that scores no structure raises.** A file that could not be read
+  was recorded as skipped, and the row wrote an empty result and completed.
+- **ThermoMPNN reads a PDB file as the original does, so rows and values change.** The v1
+  checkpoint follows Kuhlman-Lab/ThermoMPNN, the v2 and D checkpoints follow
+  Kuhlman-Lab/ThermoMPNN-D. Earlier versions differed without saying so:
+  - `HETATM` selenomethionine is read as methionine (it was read as unknown).
+  - Other `HETATM` residues are skipped (they were unknown residues with coordinates).
+  - A residue name other than the 20 standard ones is unknown: `HIE`, `HID`, `CYX`, `ASH`, `GLH`,
+    `LYN`, `HSD` and `HSE` were read as a standard residue.
+  - v2 and D read `MSE` and `SEC` on `ATOM` records as `MET` and `CYS`.
+  - A gap in the residue numbers has a row per missing number, so `ddg` has more rows and rows
+    after a gap move. v1 gives `NaN` for a gap or unknown residue, as the original lists no
+    mutation for it. ThermoMPNN-D gives a value for each. An epistatic pair with an unknown residue
+    is `NaN`; the original stops with an error on such a structure. A `threshold` also writes
+    `NaN`, so `NaN` alone does not say which of the two happened.
+  - A residue that lacks N, CA, C or O is hidden from the graph and still gets a value. It was
+    used with the atom at the origin, or, without a CA, reported as `0.0`. For arrays read by
+    `prepare_structure` or `batches`, rows that the caller's `mask` marks absent are `NaN`.
+  - Without `chains`, v1 reads chain `A` only, and raises when there is none; v2 and D keep the
+    chains in file order.
+  - A file with several models reads as its first model, plus residues that only a later model
+    holds (it was recorded as skipped).
+  - Double-mutant pairs are those with `0 < CA distance < distance_threshold`; a pair at exactly
+    the limit, and a pair of coinciding CA atoms, were included.
+    `ThermoMPNNOptions(include_distance_limit=True)` is an aminx extension that takes
+    `<= distance_threshold` as before. Distances are now computed in float64, from the file's
+    coordinates for a PDB file read as the original reads it; for mmCIF, `reading="aminx"`,
+    another `altloc` and float32 arrays only float32 coordinates exist, so a pair within about
+    1e-5 A of the limit (more for coordinates of several hundred A) can differ from the
+    original.
+  - A `checkpoint_id` that names v1 given with v2 weights in a `.pt`, `.ckpt` or `.npz`
+    file, or the reverse, was ignored without notice; it now warns and names the network.
+  - With `model_local_path`, whether a file is read as ThermoMPNN or ThermoMPNN-D reads it is
+    taken from the weights. Weights that do not load as `checkpoint_id` raise and ask for it.
+
+  `ThermoMPNNOptions(reading="aminx")` is an aminx extension that reads as before for gaps,
+  residue names, chains and incomplete residues, except that a residue without CA is `NaN`, not
+  `0.0`. With it, a residue that lacks N, C or O is placed at the origin and named in a warning,
+  and the fallback line reader names the `HETATM` `MSE` residues it leaves out. mmCIF files,
+  files not named `.pdb` or `.ent` and an `altloc` other than `first` are always read by aminx's
+  parser: no gap rows, every chain, and residue names as that parser types them, except that the
+  default reading reads `MSE` as methionine there too. A direct `score()` call now gives a number,
+  not `0.0`, for a row with `mask` 0 unless `no_value` names it.
+
 ### Changed
 
 - **LigandMPNN refuses a ligand it would not use.** `sample` and `score` on a LigandMPNN checkpoint now raise when the structure file holds atoms the original LigandMPNN would use as context (non-protein, non-water, non-hydrogen, occupancy above 0, in a selected chain), no `ligand_context_path` is given and `ligand_conditioning` is unset. Such a run used an empty placeholder without saying so. Give `ligand_context_path`, or set `ligand_conditioning=False` to leave the ligand out on purpose. `ScoringSpecification.ligand_conditioning` now defaults to `None` (it scores as `False` did); a saved scoring specification that holds `false` reads as that deliberate choice. Scoring with `ligand_conditioning=False` together with a `ligand_context_path` now raises: it used to score with the ligand. A saved scoring specification from an earlier version that holds both (`false` was the default) is refused; remove the `ligand_conditioning` key to use the ligand. `run score` and `spec emit-score` gain `--ligand-conditioning/--no-ligand-conditioning` and `--ligand-context-path`. Only local PDB and mmCIF files are checked.
-- **Family drivers refuse design options they do not apply.** On Caliby, FAMPNN, LASErMPNN, ProtonPottsMPNN, PottsMPNN, ThermoMPNN and FrustraMPNN, a `sample`, `score` or `sidechain_pack` call that sets an option the driver never reads now raises `ValueError`. Such a call used to run and return results as if the option were unset, so **calls that used to run may now be refused**: the message names the option, the model and what to do instead. Examples: `chain_id` (every chain was designed or scored), `altloc` other than `first`, `backbone_noise` on Caliby and FAMPNN, `fixed_positions` and `bias` on ProtonPottsMPNN, `fixed_mask` on PottsMPNN and LASErMPNN, `tied_positions` when scoring with PottsMPNN, state weights and tie maps, a `frustrampnn` options block, `potts_mpnn.emit_dense_hJ`, and another family's options block. LASErMPNN refuses `ligand_conditioning=False` when scoring as well as when sampling, unless `laser.ignore_ligand` is set (a saved LASErMPNN specification or row from an earlier version that holds `false` did read the ligand: remove the key, or plan the campaign again without it; `laser.ignore_ligand=True` leaves the ligand out and changes the results). An option left at its default is never refused. Each driver declares its decisions (`design_support`), and a test fails when a specification gains a field without one (`aminx.host.design_options`).
+- **Family drivers refuse design options they do not apply.** On Caliby, FAMPNN, LASErMPNN, ProtonPottsMPNN, PottsMPNN, ThermoMPNN and FrustraMPNN, a `sample`, `score` or `sidechain_pack` call that sets an option the driver never reads now raises `ValueError`. Such a call used to run and return results as if the option were unset, so **calls that used to run may now be refused**: the message names the option, the model and what to do instead. Examples: `chain_id` (every chain was designed or scored), `altloc` other than `first` (ThermoMPNN applies it, see Fixed), `backbone_noise` on Caliby and FAMPNN, `fixed_positions` and `bias` on ProtonPottsMPNN, `fixed_mask` on PottsMPNN and LASErMPNN, `tied_positions` when scoring with PottsMPNN, state weights and tie maps, a `frustrampnn` options block, `potts_mpnn.emit_dense_hJ`, and another family's options block. LASErMPNN refuses `ligand_conditioning=False` when scoring as well as when sampling, unless `laser.ignore_ligand` is set (a saved LASErMPNN specification or row from an earlier version that holds `false` did read the ligand: remove the key, or plan the campaign again without it; `laser.ignore_ligand=True` leaves the ligand out and changes the results). An option left at its default is never refused. Each driver declares its decisions (`design_support`), and a test fails when a specification gains a field without one (`aminx.host.design_options`).
 - **Positions outside the structure are refused.** PottsMPNN and LASErMPNN skipped `fixed_positions` indices that were negative or past the last residue.
 - **Campaign rows with several designs run on the family drivers.** `plan_campaign_manifest` now writes each driver-arm row's own `num_samples`, and the drivers number designs from `sample_start` (before, a later chunk repeated the first one, and a row drew the base specification's `num_samples`). PottsMPNN, LASErMPNN, Caliby and FAMPNN draw design `i` with the same key however the designs are chunked, so the sequences of the rows of one plan together are those of one run of all designs. Two exceptions: `sample_rank` ranks within a row, and PottsMPNN's `refined_sequence` (written by default) differs for a row that holds one design (chunk size 1, or a remainder of 1), which follows the upstream single-sample refine order. A design count that a driver cannot number (ProtonPottsMPNN above one design, for more, set `protonpotts.samples_per_site` in a direct Python call) is refused at planning. ThermoMPNN scores, so its later rows repeat the same deterministic result. Outputs that an earlier version wrote for later chunks duplicate the first chunk; they were stamped with an older numerics epoch, so planning the campaign again computes them again. A manifest written by an earlier version should be planned again: a driver row whose `sample_count` differs from its `num_samples` is refused.
 - **LASErMPNN campaign rows no longer say `ligand_conditioning=False` while reading the ligand.** The planner writes `True` on them, refuses a base specification with an explicit `False`, and a row that says `False` without `laser.ignore_ligand` is refused when run (re-plan a manifest written by an earlier version). The row hashes and output paths of these rows change.
 - **Caliby uses a `temperature` of `0.1` when you give it.** A lone `0.1` used to count as unset and ran at `caliby.potts_temperature` (default `0.01`). Unset still means `potts_temperature`, and such a specification now stores that number. A specification file or manifest written by an earlier version may hold `[0.1]` for an unset temperature: it now runs at `0.1`, so remove the key to keep the old result. A given `0.1` with a different non-default `potts_temperature` is refused as conflicting. The same holds for any specification file of a non-Caliby family that is turned into a Caliby campaign arm: its stored `[0.1]` counts as given. `aminx campaign plan` passes no temperature.
 - **An unset `temperature` follows the family.** It is not carried from a Caliby or ProtonPottsMPNN specification to another family (through `dataclasses.replace` or a campaign arm), which runs at its usual `0.1`. This holds in Python objects; a specification file or manifest stores the number, and it counts as given when read back.
 - **ProtonPottsMPNN refuses a `temperature` it would not use.** It samples at `protonpotts.temperature` (default `0.05`), and a given `0.1` used to be accepted and ignored. Unset now stores that number, so ProtonPottsMPNN campaign rows get new row hashes and output paths. A specification file or manifest written by an earlier version may hold `[0.1]` for an unset temperature and is now refused: remove the key, or plan the campaign again without it. To change `protonpotts.temperature` on a specification rebuilt from such a file or row, set `temperature` to the same value.
-- **ThermoMPNN campaign rows refuse options they would drop.** A row is scored from its inputs, checkpoint (with `model_local_path` or `checkpoint_registry_path`, which were dropped before, so the default weights were scored), `thermompnn` block, `residue_numbering` and seed only, so `chain_id`, `altloc`, `omit_aa`, fixed positions, `backbone_noise`, `temperature`, tied positions and the other design options were lost and, for example, every chain was scored. Planning, `run_manifest_row`, the pack runner and the `xtrax` unit function now raise.
+- **ThermoMPNN campaign rows refuse options they would drop.** A row is scored from its inputs, checkpoint (with `model_local_path` or `checkpoint_registry_path`, which were dropped before, so the default weights were scored), `thermompnn` block, `residue_numbering`, `altloc` and seed only, so `chain_id`, `omit_aa`, fixed positions, `backbone_noise`, `temperature`, tied positions and the other design options were lost and, for example, every chain was scored. Planning, `run_manifest_row`, the pack runner and the `xtrax` unit function now raise.
 - **`samples_chunk_size` smaller than `num_samples` no longer multiplies the designs** on Caliby and FAMPNN, which drew all `num_samples` in every memory chunk.
 - **ThermoMPNN and FrustraMPNN apply `residue_numbering`**, and ThermoMPNN campaign rows carry it. Both refuse an explicit value for an input that is parsed already (a mapping keeps its own `residue_index`). The other family drivers refuse the setting; PottsMPNN and ProtonPottsMPNN `nll` and `logits`, which run the shared path, still take it.
 - A sampling stage called directly with a `chunk_count` below `num_samples` raises, unless `samples_chunk_size` is set.
@@ -179,7 +240,7 @@
 
 ### Changed: what has to be recomputed
 
-- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 9 (6, 7 and 8 were used by intermediate states with other numerics, so no stamp under them is reused). Outputs stamped before are set aside and computed again on resume.
+- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 10 (6 to 9 were used by intermediate states with other numerics, so no stamp under them is reused). Outputs stamped before are set aside and computed again on resume, so that a resumed campaign does not keep ThermoMPNN outputs of the wrong sequence. The epoch is one number for all families: rows of other families are computed again as well.
 - Multi-state results change where the Fixed entries say so; the same epoch covers them.
 - `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
 - Campaign rows with an `altloc` other than `first` have their own row hash and output path.

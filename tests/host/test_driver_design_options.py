@@ -411,7 +411,6 @@ def test_cli_refuses_a_chain_choice(no_load: None, family: str) -> None:  # noqa
 
 _THERMO_DROPPED = {
   "chain_id": "A",
-  "altloc": "all",
   "omit_aa": ("A",),
   "fixed_positions": [1, 2],
   "backbone_noise": 0.2,
@@ -515,6 +514,34 @@ def _score_inserted(family: str, numbering: str | None) -> np.ndarray:
     residue_numbering=numbering,
   )
   return _arrays(score(spec))["ddg" if family == "thermompnn" else "frustration_scores"]
+
+
+@pytest.mark.parametrize("route", ["manifest", "pack"])
+def test_a_thermompnn_row_that_scores_nothing_raises(
+  route: str,
+  tmp_path: Path,
+  random_models: None,  # noqa: ARG001
+) -> None:
+  unreadable = tmp_path / "no_atoms.pdb"
+  unreadable.write_text("REMARK no coordinates\nEND\n", encoding="utf-8")
+  rows = plan_campaign_manifest(
+    base_spec=SamplingSpecification(inputs=str(unreadable)),
+    campaign_id="t",
+    designs_per_library_type=1,
+    samples_chunk_size=1,
+    output_root=tmp_path / "out",
+    backends=["thermompnn"],
+  )
+  unsaved = {"output_path": None, "output_zarr_path": None, "output_h5_path": None}
+  with pytest.raises((ValueError, RuntimeError), match="No ThermoMPNN structure was scored. input 0"):
+    if route == "manifest":
+      run_manifest_row(rows, row_index=0)
+    else:
+      pack_shim._run_worker(  # noqa: SLF001
+        SamplingSpecification(**{**rows[0]["sampling_spec"], **unsaved}),
+        tmp_path / "partial",
+        is_multistate=False,
+      )
 
 
 @pytest.mark.parametrize("family", ["thermompnn", "frustrampnn"])

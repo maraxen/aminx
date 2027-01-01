@@ -166,7 +166,7 @@ def _run_structure(
   arrays: dict[str, np.ndarray],
 ) -> dict[str, Any]:
   """Score one structure and return its summary fields (arrays are stored in ``arrays``)."""
-  prepared = driver.prepare_structure(pdb_path)
+  prepared = driver.prepare_structure(pdb_path, checkpoint_id=DOUBLE_CHECKPOINT)
   inputs = {
     "coords": np.asarray(prepared["coords"], dtype=np.float32),
     "mask": np.asarray(prepared["mask"], dtype=np.float32),

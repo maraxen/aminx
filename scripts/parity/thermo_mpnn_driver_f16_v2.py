@@ -85,7 +85,7 @@ def _score_structure(
   d_model: Any,  # noqa: ANN401
 ) -> dict[str, Any]:
   """Score one structure in float32 and float16 and return its comparison fields."""
-  prepared = driver.prepare_structure(pdb_path)
+  prepared = driver.prepare_structure(pdb_path, checkpoint_id=DOUBLE_CHECKPOINT)
   inputs = {
     "coords": np.asarray(prepared["coords"], dtype=np.float32),
     "mask": np.asarray(prepared["mask"], dtype=np.float32),

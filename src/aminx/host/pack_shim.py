@@ -63,6 +63,7 @@ from aminx.host.campaign import (
   _partial_output_path,
   _quarantine_output,
   _read_done_marker,
+  _scored_thermompnn_structure,
   _select_row,
   _thermompnn_score_spec,
   _validate_done_marker,
@@ -619,21 +620,20 @@ def _run_worker(
   partial_path: Path,
   *,
   is_multistate: bool,
+  arm_id: str | None = None,
 ) -> Any:  # noqa: ANN401
   """The reference runner's family dispatch, writing into ``partial_path``."""
   if sampling_spec.model_family == "thermompnn":
-    score_spec = _thermompnn_score_spec(sampling_spec)
+    score_spec = _thermompnn_score_spec(sampling_spec, arm_id)
     sample_result = score(score_spec)
     thermo_drv = FAMILY_DRIVERS.get("thermompnn")
     if thermo_drv is None:
       msg = "No family driver registered for 'thermompnn'"
       raise RuntimeError(msg)
-    structs = sample_result.get("structures", {}) if isinstance(sample_result, Mapping) else {}
-    first_struct = next(iter(structs.values()), {}) if isinstance(structs, Mapping) else {}
-    thermo_arrays = first_struct.get("arrays", {}) if isinstance(first_struct, Mapping) else {}
+    first_struct = _scored_thermompnn_structure(sample_result)
     thermo_drv.write_outputs(
       partial_path,
-      thermo_arrays,
+      first_struct["arrays"],
       structure_id=str(first_struct.get("structure_id", "structure_0")),
     )
     return sample_result
@@ -739,7 +739,12 @@ def run_packed_manifest_row(  # noqa: PLR0915
 
     record_committed = False
     try:
-      sample_result = _run_worker(sampling_spec, partial_path, is_multistate=is_multistate)
+      sample_result = _run_worker(
+        sampling_spec,
+        partial_path,
+        is_multistate=is_multistate,
+        arm_id=row.get("backend_arm_id"),
+      )
       if heartbeat_errors:
         msg = (
           f"Lock heartbeat failed while executing manifest row {manifest_hash}: "
