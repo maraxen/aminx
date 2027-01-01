@@ -14,14 +14,13 @@
   arrays with `sequence` in `THERMO_ALPHABET` order, and files that the structure parser could not
   read and the driver's fallback line reader read instead (that reader had the letters right; these
   releases use it without a warning). Other model families are not affected.
-- **Campaigns compute their rows again (numerics epoch 10).** So that a resumed campaign does not
-  keep ThermoMPNN outputs of the wrong sequence, stamps written by earlier versions are not reused.
-  The epoch is one number for all families: rows of other families are computed again as well.
 - **ThermoMPNN reads the first listed position of an atom with alternate locations, as the original
   does.** It took the position of highest occupancy although the specification's `altloc` was
   `"first"`, so results for such files change. `altloc` (`"occupancy"`, `"all"`, `"last"`) is now
   applied by this driver, from campaign rows too, and is no longer refused. It is refused for
   inputs given as arrays.
+- **A ThermoMPNN campaign row that scores no structure raises.** A file that could not be read
+  was recorded as skipped, and the row wrote an empty result and completed.
 - **ThermoMPNN warns about a residue that lacks N, C or O.** The atom is placed at the origin and
   the residue is used as if it were complete; the original hides such a residue from the graph. The
   predicted values are unchanged.
@@ -203,7 +202,7 @@
 
 ### Changed: what has to be recomputed
 
-- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 9 (6, 7 and 8 were used by intermediate states with other numerics, so no stamp under them is reused). Outputs stamped before are set aside and computed again on resume.
+- **Every campaign unit recomputes, including units whose inputs have no alternate locations.** `SAMPLING_NUMERICS_EPOCH` goes from 5 to 10 (6 to 9 were used by intermediate states with other numerics, so no stamp under them is reused). Outputs stamped before are set aside and computed again on resume, so that a resumed campaign does not keep ThermoMPNN outputs of the wrong sequence. The epoch is one number for all families: rows of other families are computed again as well.
 - Multi-state results change where the Fixed entries say so; the same epoch covers them.
 - `campaign adopt-legacy` refuses (`altloc_last_position_output`) a v2 output unless the row's `altloc` reads its inputs as the old last-position rule did (`all`, `last`, or local files without alternates). Inputs it cannot read, such as PDB ids, are refused.
 - Campaign rows with an `altloc` other than `first` have their own row hash and output path.
