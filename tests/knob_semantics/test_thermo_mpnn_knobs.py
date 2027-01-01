@@ -703,7 +703,10 @@ def test_knob_semantics_chains(tmp_path: Path) -> None:
   with pytest.raises(TypeError, match="chains"):
     ThermoMPNNOptions(chains="A")  # type: ignore[arg-type]
 
-  full = driver.prepare_structure(pdb)
+  # Unset reads chain A for a v1 checkpoint (ThermoMPNN analysis/custom_inference.py --chain "A").
+  assert driver.prepare_structure(pdb)["chain_ids"] == ("A",)
+
+  full = driver.prepare_structure(pdb, chains=("A", "B"))
   assert full["length"] == 9
   assert full["chain_ids"] == ("A", "B")
 
@@ -723,7 +726,7 @@ def test_knob_semantics_chains(tmp_path: Path) -> None:
   np.testing.assert_array_equal(reordered["chain_index"][:4], 0)
   np.testing.assert_array_equal(reordered["chain_index"][4:], 1)
 
-  with pytest.raises(ValueError, match="Chain 'Z' not found"):
+  with pytest.raises(ValueError, match=r"\['Z'\] absent"):
     driver.prepare_structure(pdb, chains=("Z",))
 
   # End-to-end batches() -> stages() with options.chains=("B",) matches direct score() chain filtering
@@ -1099,7 +1102,7 @@ def test_the_line_reader_does_not_ignore_residue_numbering(monkeypatch: pytest.M
   prepare = ThermoMPNNDriver.prepare_structure
   for numbering in ("proteinmpnn", "ligandmpnn", "pdb_number"):
     with pytest.raises(ValueError, match="cannot be applied"):
-      prepare(None, str(_INSERTION_CODED_PDB), residue_numbering=numbering)
+      prepare(None, str(_INSERTION_CODED_PDB), residue_numbering=numbering, reading="aminx")
   with pytest.warns(UserWarning, match="merges residues"):
-    merged = prepare(None, str(_INSERTION_CODED_PDB))
+    merged = prepare(None, str(_INSERTION_CODED_PDB), reading="aminx")
   assert merged["length"] < 129

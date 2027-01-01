@@ -21,9 +21,29 @@
   inputs given as arrays.
 - **A ThermoMPNN campaign row that scores no structure raises.** A file that could not be read
   was recorded as skipped, and the row wrote an empty result and completed.
-- **ThermoMPNN warns about a residue that lacks N, C or O.** The atom is placed at the origin and
-  the residue is used as if it were complete; the original hides such a residue from the graph. The
-  predicted values are unchanged.
+- **ThermoMPNN reads a PDB file as the original does, so rows and values change.** The v1
+  checkpoint follows Kuhlman-Lab/ThermoMPNN, the v2 and D checkpoints follow
+  Kuhlman-Lab/ThermoMPNN-D. Earlier versions differed without saying so:
+  - `HETATM` selenomethionine is read as methionine (it was read as unknown).
+  - Other `HETATM` residues are skipped (they were unknown residues with coordinates).
+  - A residue name other than the 20 standard ones is unknown: `HIE`, `HID`, `CYX`, `ASH`, `GLH`,
+    `LYN`, `HSD` and `HSE` were read as a standard residue.
+  - v2 and D read `MSE` and `SEC` on `ATOM` records as `MET` and `CYS`.
+  - A gap in the residue numbers has a row per missing number, so `ddg` has more rows and rows
+    after a gap move. v1 gives `NaN` for a gap or unknown residue, as the original lists no
+    mutation for it. ThermoMPNN-D gives a value for each; a pair with an unknown residue is `NaN`.
+  - A residue that lacks N, CA, C or O is hidden from the graph and still gets a value. It was
+    used with the atom at the origin, or, without a CA, reported as `0.0`. Rows that a caller's
+    `mask` marks absent are `NaN` for array inputs.
+  - Without `chains`, v1 reads chain `A` only, and raises when there is none; v2 and D keep the
+    chains in file order.
+  - A file with several models reads as its first model.
+
+  `ThermoMPNNOptions(reading="aminx")` is an aminx extension that reads as before for gaps,
+  residue names, chains and incomplete residues. mmCIF files and an `altloc` other than `first`,
+  which the originals do not have, are always read that way. With it, a residue that lacks N, C
+  or O is placed at the origin and named in a warning, and the fallback line reader names the
+  `HETATM` `MSE` residues it leaves out.
 
 ### Changed
 

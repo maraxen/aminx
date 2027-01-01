@@ -3661,7 +3661,7 @@ ref = "thermo_model__chains"
 targets = ["chains"]
 equivalence = "identical"
 parity_test_ids = ["tests/knob_semantics/test_thermo_mpnn_knobs.py::test_knob_semantics_chains"]
-note = "Upstream --chains restricts load_pdb to the listed chains in order and fails on missing chains (v2_ssm.py:479, :556-560; ssm_utils.py:29-45); aminx ThermoMPNNOptions.chains (default None = all chains) applies the same restriction in prepare_structure/batches and score."
+note = "Upstream --chains restricts load_pdb to the listed chains in order and fails on missing chains (v2_ssm.py:479, :556-560; ssm_utils.py:29-45); aminx ThermoMPNNOptions.chains (default None follows the checkpoint's original: chain A for v1, every chain in file order for v2 and D) applies the same restriction in prepare_structure/batches and score."
 
 [[row]]
 ref = "thermo_model__threshold"

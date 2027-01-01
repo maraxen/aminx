@@ -76,13 +76,13 @@ def test_every_residue_type_and_an_unknown_one(tmp_path: Path) -> None:
 
 
 def test_a_residue_without_a_backbone_atom_is_named_in_a_warning(tmp_path: Path) -> None:
-  """A missing N, C or O is filled with the origin, so the reader says which residue it is."""
+  """``reading="aminx"`` fills a missing N, C or O with the origin, so it names the residue."""
   path = _write_pdb(tmp_path / "gap.pdb", ["ALA", "GLY", "SER"], first=41)
   lines = path.read_text().splitlines(keepends=True)
   del lines[7]  # O of the second residue
   path.write_text("".join(lines))
   with pytest.warns(UserWarning, match=r"N, C or O.*: A:42$"):
-    ThermoMPNNDriver().prepare_structure(path)
+    ThermoMPNNDriver().prepare_structure(path, reading="aminx")
 
 
 def _write_two_positions(path: Path) -> Path:
@@ -178,6 +178,6 @@ def test_cysteine_is_found_when_the_parser_gives_no_atom_mask(
     aatype=np.asarray([4, 1]),
   )
   monkeypatch.setattr("aminx.io.parsing.parse_structure", lambda *_a, **_k: parsed)
-  prepared = _read(_write_pdb(tmp_path / "cys.pdb", ["CYS", "ARG"]))
+  prepared = _read(_write_pdb(tmp_path / "cys.pdb", ["CYS", "ARG"]), reading="aminx")
   assert _letters(prepared) == "CR"
   assert np.isfinite(prepared["sg_coords"]).all(axis=-1).tolist() == [True, False]
